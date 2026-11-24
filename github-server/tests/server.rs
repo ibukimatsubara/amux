@@ -36,6 +36,10 @@ struct Fake {
     rest_status: Option<u16>,
     // GraphQL で reviewDecision を null にし、errors を付けて返す。
     gql_errors: bool,
+    // mutation にこのメッセージの errors を返す。
+    mutation_error: Option<String>,
+    // mutation の応答をこの時間だけ遅らせる。
+    mutation_delay_ms: u64,
 }
 
 struct GitHub {
@@ -129,7 +133,15 @@ fn serve_http(stream: TcpStream, state: Arc<Mutex<Fake>>) {
                 let q = v["query"].as_str().unwrap_or("").to_string();
                 if q.trim_start().starts_with("mutation") {
                     f.mutations.push(q);
-                    (200, String::new(), r#"{"data":{}}"#.to_string())
+                    let delay = f.mutation_delay_ms;
+                    let error = f.mutation_error.clone();
+                    drop(f);
+                    thread::sleep(Duration::from_millis(delay));
+                    f = state.lock().unwrap();
+                    match error {
+                        Some(m) => (200, String::new(), json!({"data": null, "errors": [{"message": m}]}).to_string()),
+                        None => (200, String::new(), r#"{"data":{}}"#.to_string()),
+                    }
                 } else {
                     f.graphql_calls += 1;
                     // 本物と同じく1ページ100件まで。endCursor は次の位置。
@@ -786,4 +798,75 @@ fn default_state_dir_is_private_and_pr_bodies_are_not_stored() {
         thread::sleep(Duration::from_millis(20));
     }
     assert!(!read_db().contains("SECRET-BODY"), "PR body must not be stored");
+}
+
+#[test]
+fn merge_shows_busy_until_github_answers_then_refetches_the_card() {
+    let mut s = setup(&[("me", "tok")], &["tok"]);
+    s.gh.with(|f| {
+        f.prs = vec![pr(10, "OPEN", false, json!("APPROVED"), "", &[], T1)];
+        f.mutation_delay_ms = 500;
+    });
+    s.conn.sync();
+    s.conn.wait_until("approved", |r| card(r, 10).map(|c| c["column"] == "approved").unwrap_or(false));
+
+    let start = Instant::now();
+    let r = s.conn.call(json!({"op": "action", "project": "p", "number": 10, "action": "merge"}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(start.elapsed() < Duration::from_millis(100), "action must not wait for GitHub");
+    let r = s.conn.list();
+    let c = card(&r, 10).expect("card stays while merging");
+    assert_eq!(c["pending"], "merge", "{r}");
+    assert_eq!(c["column"], "approved", "the card does not move before GitHub answers: {r}");
+
+    s.gh.with(|f| f.prs = vec![pr(10, "MERGED", false, json!("APPROVED"), "", &[], T2)]);
+    s.gh.touch();
+    s.conn.wait_until("merged card gone", |r| card(r, 10).is_none());
+    assert_eq!(s.gh.with(|f| f.mutations.len()), 1);
+}
+
+#[test]
+fn failed_action_shows_the_reason_until_the_next_action() {
+    let mut s = setup(&[("me", "tok")], &["tok"]);
+    s.gh.with(|f| {
+        f.prs = vec![pr(10, "OPEN", false, Value::Null, "", &[], T1)];
+        f.mutation_error = Some("Pull request is not mergeable".to_string());
+    });
+    s.conn.sync();
+    s.conn.wait_until("review", |r| card(r, 10).is_some());
+
+    let r = s.conn.call(json!({"op": "action", "project": "p", "number": 10, "action": "merge"}));
+    assert_eq!(r["ok"], true, "{r}");
+    let r = s.conn.wait_until("failed", |r| card(r, 10).map(|c| !c["failed"].is_null()).unwrap_or(false));
+    let c = card(&r, 10).unwrap();
+    assert!(c["failed"].as_str().unwrap().contains("not mergeable"), "{r}");
+    assert!(c["pending"].is_null(), "{r}");
+
+    s.gh.with(|f| f.mutation_error = None);
+    let r = s.conn.call(json!({"op": "action", "project": "p", "number": 10, "action": "approve"}));
+    assert_eq!(r["ok"], true, "{r}");
+    let r = s.conn.list();
+    assert!(card(&r, 10).unwrap()["failed"].is_null(), "the next action clears the failure: {r}");
+}
+
+#[test]
+fn close_and_approve_reach_github() {
+    let mut s = setup(&[("me", "tok")], &["tok"]);
+    s.gh.with(|f| {
+        f.issues = vec![issue(1, "OPEN", T1)];
+        f.prs = vec![pr(10, "OPEN", false, Value::Null, "", &[], T1)];
+    });
+    s.conn.sync();
+    s.conn.wait_until("2 cards", |r| r["cards"].as_array().unwrap().len() == 2);
+    for (number, action) in [(10, "approve"), (1, "close")] {
+        let r = s.conn.call(json!({"op": "action", "project": "p", "number": number, "action": action}));
+        assert_eq!(r["ok"], true, "{r}");
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while s.gh.with(|f| f.mutations.len()) < 2 {
+        assert!(Instant::now() < deadline, "mutations did not reach GitHub");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let r = s.conn.call(json!({"op": "action", "project": "p", "number": 10, "action": "explode"}));
+    assert_eq!(r["ok"], false, "unknown actions are refused: {r}");
 }

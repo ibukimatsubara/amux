@@ -2441,6 +2441,7 @@ struct client {
 #define CLIENT_NO_DETACH_ON_DESTROY 0x8000000000ULL
 #define CLIENT_CONTROL_DISCARD 0x10000000000ULL
 #define CLIENT_SIDESTATUSOFF 0x20000000000ULL
+#define CLIENT_TODO_WINDOW 0x40000000000ULL
 #define CLIENT_ALLREDRAWFLAGS		\
 	(CLIENT_REDRAWWINDOW|		\
 	 CLIENT_REDRAWSTATUS|		\
@@ -2549,6 +2550,7 @@ struct key_binding {
 
 	int			 flags;
 #define KEY_BINDING_REPEAT 0x1
+#define KEY_BINDING_TODO 0x2
 
 	RB_ENTRY(key_binding)	 entry;
 };
@@ -3371,10 +3373,14 @@ struct key_table *key_bindings_first_table(void);
 struct key_table *key_bindings_next_table(struct key_table *);
 void	 key_bindings_unref_table(struct key_table *);
 struct key_binding *key_bindings_get(struct key_table *, key_code);
+struct key_binding *key_bindings_get_client(struct client *, struct key_table *,
+	     key_code);
 struct key_binding *key_bindings_get_default(struct key_table *, key_code);
 struct key_binding *key_bindings_first(struct key_table *);
 struct key_binding *key_bindings_next(struct key_table *, struct key_binding *);
 void	 key_bindings_add(const char *, key_code, const char *, int,
+	     struct cmd_list *);
+void	 key_bindings_add_todo(const char *, key_code, int,
 	     struct cmd_list *);
 void	 key_bindings_remove(const char *, key_code);
 void	 key_bindings_reset(const char *, key_code);
@@ -4417,10 +4423,29 @@ struct hyperlinks	*hyperlinks_copy(struct hyperlinks *);
 void			 hyperlinks_reset(struct hyperlinks *);
 void			 hyperlinks_free(struct hyperlinks *);
 
+/* github.c */
+struct github_card {
+	int64_t		 number;
+	char		*title;
+	int		 needs_fix;
+	char		*pending;
+	char		*failed;
+};
+void		 github_start(void);
+void		 github_stop(void);
+void		 github_projects_changed(void);
+void		 github_action(int64_t, int64_t, const char *);
+const char	*github_banner(struct session *);
+u_int		 github_card_count(struct session *, u_int);
+int		 github_card_at(struct session *, u_int, u_int,
+		     struct github_card *);
+
 /* todo.c */
 void		 todo_start(void);
 void		 todo_reload_settings(void);
 void		 todo_add_project(const char *);
+void		 todo_redraw_project(int64_t);
+int		 todo_project_id(struct session *, int64_t *);
 char		*todo_project_path(struct client *, const char *);
 char		*todo_project_tabs(struct client *, struct session *);
 u_int		 todo_width(struct client *);
@@ -4428,6 +4453,8 @@ char		*todo_get(struct client *, struct session *);
 
 /* json.c */
 struct json_node	*json_parse(const char *, char **);
+/* Also accepts null and scalar array members. */
+struct json_node	*json_parse_extended(const char *, char **);
 void			 json_destroy_node(struct json_node *);
 char			*json_to_string(struct json_node *);
 struct json_node	*json_find(struct json_node *, const char *);

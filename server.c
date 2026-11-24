@@ -260,10 +260,12 @@ server_start(struct tmuxproc *client, uint64_t flags, struct event_base *base,
 
 	server_add_accept(0);
 	todo_start();
+	github_start();
 	proc_loop(server_proc, server_loop);
 
 	job_kill_all();
 	prompt_save_history();
+	github_stop();
 
 	exit(0);
 }
