@@ -113,12 +113,15 @@ static void	todo_disconnect(void);
 static void	todo_clear(void);
 static void	todo_redraw(int64_t, int);
 static void	todo_clamp_selection(struct client *);
+static void	todo_clamp_offset(struct client *, u_int, u_int);
 static void	todo_handle_line(const char *);
 static void	todo_update(int64_t, struct json_node *);
 static struct todo_project *todo_find_project(int64_t);
 static int	todo_project_id(struct session *, int64_t *);
 static u_int	todo_content_width(struct client *);
 static void	todo_column_widths(u_int, u_int *);
+static u_int	todo_items_count(struct todo_items *);
+static struct todo *todo_item_at(struct todo_items *, u_int);
 static u_int	todo_add_text(struct evbuffer *, const char *, u_int);
 static u_int	todo_add_card(struct evbuffer *, struct todo *, u_int);
 static void	todo_pad(struct evbuffer *, u_int, u_int);
@@ -237,6 +240,30 @@ todo_clamp_selection(struct client *c)
 		c->todo_row = max;
 }
 
+/*
+ * Move the first visible row so that the selected row is on screen, keeping the
+ * list within its bounds. The offset belongs to the client, like the selection.
+ */
+static void
+todo_clamp_offset(struct client *c, u_int count, u_int visible)
+{
+	u_int	max;
+
+	if (visible == 0 || count <= visible) {
+		c->todo_offset = 0;
+		return;
+	}
+	max = count - visible;
+	if (c->todo_offset > max)
+		c->todo_offset = max;
+	if (c->todo_row < c->todo_offset)
+		c->todo_offset = c->todo_row;
+	else if (c->todo_row >= c->todo_offset + visible)
+		c->todo_offset = c->todo_row - visible + 1;
+	if (c->todo_offset > max)
+		c->todo_offset = max;
+}
+
 static void
 todo_redraw(int64_t project_id, int all)
 {
@@ -293,31 +320,28 @@ todo_column_widths(u_int width, u_int *columns)
 static u_int
 todo_add_text(struct evbuffer *buffer, const char *text, u_int width)
 {
-	struct utf8_data	*ud;
-	u_int			 used = 0;
-	size_t			 i;
+	char	*trimmed;
+	u_int	 used;
 
 	if (text == NULL || width == 0)
 		return (0);
-	ud = utf8_fromcstr(text);
-	for (i = 0; ud[i].size != 0; i++) {
-		if (used + ud[i].width > width)
-			break;
-		evbuffer_add(buffer, ud[i].data, ud[i].size);
-		used += ud[i].width;
-	}
-	free(ud);
+	trimmed = format_trim_left(text, width);
+	used = format_width(trimmed);
+	evbuffer_add(buffer, trimmed, strlen(trimmed));
+	free(trimmed);
 	return (used);
 }
 
 static u_int
 todo_add_card(struct evbuffer *buffer, struct todo *todo, u_int width)
 {
-	struct utf8_data	*ud;
-	const char		*prefix;
-	u_int			 used = 0;
-	size_t			 i, n;
+	struct evbuffer	*card;
+	const char	*prefix, *cp;
+	char		*raw, *trimmed;
+	u_int		 used;
 
+	if (width == 0)
+		return (0);
 	switch (todo->status) {
 	case TODO_STATUS_DOING:
 		prefix = "[>] ";
@@ -329,28 +353,58 @@ todo_add_card(struct evbuffer *buffer, struct todo *todo, u_int width)
 		prefix = "[ ] ";
 		break;
 	}
-	for (n = 0; prefix[n] != '\0'; n++) {
-		if (used + 1 > width)
-			break;
-		evbuffer_add(buffer, &prefix[n], 1);
-		used++;
-	}
-	if (todo->title == NULL || used >= width)
-		return (used);
 
-	ud = utf8_fromcstr(todo->title);
-	for (i = 0; ud[i].size != 0; i++) {
-		if (used + ud[i].width > width)
-			break;
-		/* json_parse leaves string escapes in place. */
-		if (ud[i].size == 1 && ud[i].data[0] == '#')
-			evbuffer_add(buffer, "##", 2);
+	card = evbuffer_new();
+	if (card == NULL)
+		fatalx("out of memory");
+	evbuffer_add(card, prefix, strlen(prefix));
+	for (cp = todo->title; cp != NULL && *cp != '\0'; cp++) {
+		/* json_parse leaves string escapes in place, and format_draw
+		 * reads # as the start of a style. */
+		if (*cp == '#')
+			evbuffer_add(card, "##", 2);
 		else
-			evbuffer_add(buffer, ud[i].data, ud[i].size);
-		used += ud[i].width;
+			evbuffer_add(card, cp, 1);
 	}
-	free(ud);
+	raw = xmemdup(EVBUFFER_DATA(card), EVBUFFER_LENGTH(card));
+	evbuffer_free(card);
+
+	trimmed = format_trim_left(raw, width);
+	free(raw);
+	used = format_width(trimmed);
+	evbuffer_add(buffer, trimmed, strlen(trimmed));
+	free(trimmed);
+	todo_pad(buffer, used, width);
 	return (used);
+}
+
+static u_int
+todo_items_count(struct todo_items *items)
+{
+	struct todo	*t;
+	u_int		 count = 0;
+
+	if (items != NULL) {
+		TAILQ_FOREACH(t, items, entry)
+			count++;
+	}
+	return (count);
+}
+
+static struct todo *
+todo_item_at(struct todo_items *items, u_int row)
+{
+	struct todo	*t;
+	u_int		 i = 0;
+
+	if (items == NULL)
+		return (NULL);
+	TAILQ_FOREACH(t, items, entry) {
+		if (i == row)
+			return (t);
+		i++;
+	}
+	return (NULL);
 }
 
 static void
@@ -385,6 +439,12 @@ todo_get(struct client *c, struct session *s)
 	u_int			 columns[TODO_COLUMNS];
 	u_int			 width, column = 0, row = 0, i;
 	char			*out;
+	const char		*headings[TODO_COLUMNS] = {
+		"TODO", "実装", "レビュー", "承認済み"
+	};
+	struct todo_items	*items[TODO_COLUMNS] = { NULL };
+	u_int			 count = 0, visible = 0, limit, offset = 0, end;
+	u_int			 j;
 	int			 selected;
 
 	if (s == NULL)
@@ -399,32 +459,62 @@ todo_get(struct client *c, struct session *s)
 	width = todo_content_width(c);
 	if (width != 0) {
 		todo_column_widths(width, columns);
-		todo_add_heading(buffer, "TODO", columns[0]);
-		todo_add_heading(buffer, "実装", columns[1]);
-		todo_add_heading(buffer, "レビュー", columns[2]);
-		todo_add_heading(buffer, "承認済み", columns[3]);
-
-		if (todo_project_id(s, &project_id))
-			p = todo_find_project(project_id);
 		if (c != NULL) {
 			column = c->todo_column;
 			row = c->todo_row;
 		}
-		if (p != NULL) {
-			i = 0;
-			TAILQ_FOREACH(t, &p->todos, entry) {
-				selected = (i == row && column == 0);
-				evbuffer_add(buffer, "#[nl]", strlen("#[nl]"));
+		for (i = 0; i < TODO_COLUMNS; i++) {
+			selected = (c != NULL && i == column);
+			if (selected) {
+				evbuffer_add(buffer, "#[reverse]",
+				    strlen("#[reverse]"));
+			}
+			todo_add_heading(buffer, headings[i], columns[i]);
+			if (selected) {
+				evbuffer_add(buffer, "#[default]",
+				    strlen("#[default]"));
+			}
+		}
+
+		if (todo_project_id(s, &project_id))
+			p = todo_find_project(project_id);
+		if (p != NULL)
+			items[0] = &p->todos;
+		for (i = 0; i < TODO_COLUMNS; i++) {
+			j = todo_items_count(items[i]);
+			if (j > count)
+				count = j;
+		}
+		if (c != NULL) {
+			if (status_side_rows(c) > 1)
+				visible = status_side_rows(c) - 1;
+			todo_clamp_offset(c, count, visible);
+			offset = c->todo_offset;
+			limit = visible;
+		} else
+			limit = count;
+		end = offset + limit;
+		if (end > count)
+			end = count;
+
+		for (i = offset; i < end; i++) {
+			evbuffer_add(buffer, "#[nl]", strlen("#[nl]"));
+			for (j = 0; j < TODO_COLUMNS; j++) {
+				t = todo_item_at(items[j], i);
+				if (t == NULL) {
+					todo_pad(buffer, 0, columns[j]);
+					continue;
+				}
+				selected = (j == 0 && i == row && column == 0);
 				if (selected) {
 					evbuffer_add(buffer, "#[reverse]",
 					    strlen("#[reverse]"));
 				}
-				todo_add_card(buffer, t, width);
+				todo_add_card(buffer, t, columns[j]);
 				if (selected) {
 					evbuffer_add(buffer, "#[default]",
 					    strlen("#[default]"));
 				}
-				i++;
 			}
 		}
 	}

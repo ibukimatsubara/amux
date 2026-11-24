@@ -2392,6 +2392,7 @@ struct client {
 	struct side_status_line	 side_status;
 	u_int			 todo_column;
 	u_int			 todo_row;
+	u_int			 todo_offset;
 	struct event		 cycle_timer;
 	enum client_theme	 theme;
 	enum client_theme	 active_theme;

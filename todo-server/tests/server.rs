@@ -474,3 +474,63 @@ fn cli_commands_talk_to_the_server() {
     assert_eq!(bad.status.code(), Some(1));
 }
 
+
+#[test]
+fn second_server_with_another_socket_dir_is_refused() {
+    let env = Env::new("twice-db");
+    let server = env.start();
+    let mut c = server.connect();
+    c.call(json!({"op": "add", "project_id": 1, "title": "first"}));
+
+    let other_tmp = env.tmpdir.with_file_name("t2");
+    std::fs::create_dir_all(&other_tmp).unwrap();
+    let mut second = env
+        .command()
+        .env("TMUX_TMPDIR", &other_tmp)
+        .arg("serve")
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while second.try_wait().unwrap().is_none() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    if second.try_wait().unwrap().is_none() {
+        let _ = second.kill();
+    }
+    let out = second.wait_with_output().unwrap();
+    assert!(
+        !out.status.success(),
+        "a second serve on the same todo.db must exit: {out:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("already running"),
+        "{out:?}"
+    );
+
+    let r = c.call(json!({"op": "add", "project_id": 1, "title": "second"}));
+    assert_eq!(r["todo"]["id"], 2, "{r}");
+}
+
+#[test]
+fn out_of_range_project_id_is_refused_and_later_todos_are_saved() {
+    let env = Env::new("range");
+    {
+        let mut server = env.start();
+        let mut c = server.connect();
+        c.send_raw("{\"op\":\"add\",\"project_id\":9223372036854775808,\"title\":\"too big\"}\n");
+        let r = c.recv();
+        assert_eq!(r["ok"], false, "{r}");
+
+        let cli = env.run(&["add", "9223372036854775808", "too big"]);
+        assert!(!cli.status.success(), "{cli:?}");
+
+        let r = c.call(json!({"op": "add", "project_id": 1, "title": "kept"}));
+        assert_eq!(r["ok"], true, "{r}");
+        thread::sleep(Duration::from_millis(500));
+        server.kill();
+    }
+    let server = env.start();
+    let l = server.connect().call(json!({"op": "list", "project_id": 1}));
+    assert_eq!(titles(&l["todos"]), vec!["kept"]);
+}

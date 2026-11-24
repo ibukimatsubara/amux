@@ -3,9 +3,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process;
@@ -43,8 +44,8 @@ impl Status {
 
 #[derive(Debug, Clone, Serialize)]
 struct Todo {
-    id: u64,
-    project_id: u64,
+    id: i64,
+    project_id: i64,
     title: String,
     status: Status,
     created_at: u64,
@@ -54,9 +55,9 @@ struct Todo {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request {
-    Add { project_id: u64, title: String },
-    List { project_id: u64 },
-    SetStatus { id: u64, status: Status },
+    Add { project_id: i64, title: String },
+    List { project_id: i64 },
+    SetStatus { id: i64, status: Status },
     Subscribe,
 }
 
@@ -80,8 +81,8 @@ struct ErrorResponse<'a> {
 
 // Serialize a project's todos directly, without copying them into a new Vec.
 struct ProjectTodos<'a> {
-    todos: &'a BTreeMap<u64, Todo>,
-    project_id: u64,
+    todos: &'a BTreeMap<i64, Todo>,
+    project_id: i64,
 }
 
 impl Serialize for ProjectTodos<'_> {
@@ -100,13 +101,13 @@ impl Serialize for ProjectTodos<'_> {
 #[derive(Serialize)]
 struct TodosEvent<'a> {
     event: &'static str,
-    project_id: u64,
+    project_id: i64,
     todos: ProjectTodos<'a>,
 }
 
 struct State {
-    todos: BTreeMap<u64, Todo>,
-    next_todo_id: u64,
+    todos: BTreeMap<i64, Todo>,
+    next_todo_id: i64,
     subscribers: Vec<Sender<Todo>>,
 }
 
@@ -123,18 +124,27 @@ fn main() {
         },
         "add" => {
             let project_id = args.next().unwrap_or_else(|| usage());
-            let project_id: u64 = project_id.parse().unwrap_or_else(|_| usage());
+            let project_id: i64 = project_id.parse().unwrap_or_else(|_| usage());
+            if project_id < 1 {
+                usage();
+            }
             let title = args.next().unwrap_or_else(|| usage());
             run_client(json!({"op": "add", "project_id": project_id, "title": title}))
         }
         "list" => {
             let project_id = args.next().unwrap_or_else(|| usage());
-            let project_id: u64 = project_id.parse().unwrap_or_else(|_| usage());
+            let project_id: i64 = project_id.parse().unwrap_or_else(|_| usage());
+            if project_id < 1 {
+                usage();
+            }
             run_client(json!({"op": "list", "project_id": project_id}))
         }
         "set" => {
             let id = args.next().unwrap_or_else(|| usage());
-            let id: u64 = id.parse().unwrap_or_else(|_| usage());
+            let id: i64 = id.parse().unwrap_or_else(|_| usage());
+            if id < 1 {
+                usage();
+            }
             let status = args.next().unwrap_or_else(|| usage());
             run_client(json!({"op": "set_status", "id": id, "status": status}))
         }
@@ -222,7 +232,31 @@ fn ensure_parent(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn lock_db(path: &Path) -> io::Result<File> {
+    let mut lock_path = path.as_os_str().to_owned();
+    lock_path.push(".lock");
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .open(PathBuf::from(lock_path))?;
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(lock)
+}
+
 fn serve() -> Result<(), Box<dyn std::error::Error>> {
+    let db_path = db_path();
+    ensure_parent(&db_path)?;
+    let _lock = match lock_db(&db_path) {
+        Ok(lock) => lock,
+        Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+            return Err("already running".into());
+        }
+        Err(err) => return Err(err.into()),
+    };
+
     let socket_path = socket_path();
     if socket_path.exists() {
         if UnixStream::connect(&socket_path).is_ok() {
@@ -231,9 +265,6 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
         fs::remove_file(&socket_path)?;
     }
     ensure_socket_dir(&socket_path)?;
-
-    let db_path = db_path();
-    ensure_parent(&db_path)?;
 
     let conn = Connection::open(&db_path)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
@@ -277,7 +308,7 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn load(conn: &Connection) -> rusqlite::Result<(BTreeMap<u64, Todo>, u64)> {
+fn load(conn: &Connection) -> rusqlite::Result<(BTreeMap<i64, Todo>, i64)> {
     let mut todos = BTreeMap::new();
     let mut max_todo_id = 0;
     let mut stmt = conn.prepare(
@@ -380,7 +411,9 @@ fn handle_connection(
             Request::Add { project_id, title } => {
                 let result = {
                     let mut guard = state.lock().unwrap();
-                    if title.is_empty() {
+                    if project_id < 1 {
+                        Err(format!("project_id {project_id} is out of range"))
+                    } else if title.is_empty() {
                         Err("title is empty".to_string())
                     } else {
                         let now = now();
@@ -414,6 +447,17 @@ fn handle_connection(
                 }
             }
             Request::List { project_id } => {
+                if project_id < 1 {
+                    let error = format!("project_id {project_id} is out of range");
+                    reply(
+                        &mut writer,
+                        &ErrorResponse {
+                            ok: false,
+                            error: &error,
+                        },
+                    )?;
+                    continue;
+                }
                 let todos: Vec<Todo> = {
                     let guard = state.lock().unwrap();
                     guard
@@ -434,21 +478,25 @@ fn handle_connection(
             Request::SetStatus { id, status } => {
                 let result = {
                     let mut guard = state.lock().unwrap();
-                    let updated = match guard.todos.get_mut(&id) {
-                        Some(todo) => {
-                            todo.status = status;
-                            todo.updated_at = now();
-                            Some(todo.clone())
+                    if id < 1 {
+                        Err(format!("id {id} is out of range"))
+                    } else {
+                        let updated = match guard.todos.get_mut(&id) {
+                            Some(todo) => {
+                                todo.status = status;
+                                todo.updated_at = now();
+                                Some(todo.clone())
+                            }
+                            None => None,
+                        };
+                        match updated {
+                            Some(todo) => {
+                                publish(&mut guard, &todo);
+                                let _ = save_tx.send(todo.clone());
+                                Ok(todo)
+                            }
+                            None => Err(format!("todo {id} not found")),
                         }
-                        None => None,
-                    };
-                    match updated {
-                        Some(todo) => {
-                            publish(&mut guard, &todo);
-                            let _ = save_tx.send(todo.clone());
-                            Ok(todo)
-                        }
-                        None => Err(format!("todo {id} not found")),
                     }
                 };
                 match result {
@@ -486,7 +534,7 @@ fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) {
     };
 
     thread::spawn(move || {
-        let project_ids: BTreeSet<u64> = local
+        let project_ids: BTreeSet<i64> = local
             .values()
             .map(|todo| todo.project_id)
             .collect();
@@ -507,8 +555,8 @@ fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) {
 
 fn send_todos(
     stream: &mut UnixStream,
-    todos: &BTreeMap<u64, Todo>,
-    project_id: u64,
+    todos: &BTreeMap<i64, Todo>,
+    project_id: i64,
 ) -> io::Result<()> {
     let event = TodosEvent {
         event: "todos",

@@ -110,23 +110,23 @@ done
 $TEST_AMUX_TODO add 1 "first task" >/dev/null || fail "add failed"
 $TEST_AMUX_TODO add 2 "other task" >/dev/null || fail "add failed"
 
-$INNER new-session -d -s proj -x 80 -y 12 "exec sleep 100" || exit 1
+$INNER new-session -d -s proj -x 120 -y 12 "exec sleep 100" || exit 1
 $INNER set -t proj @project_id 1 || exit 1
 $INNER set -g status-interval 0 || exit 1
-$INNER new-session -d -s other -x 80 -y 12 "exec sleep 100" || exit 1
+$INNER new-session -d -s other -x 120 -y 12 "exec sleep 100" || exit 1
 $INNER set -t other @project_id 2 || exit 1
-$OUTER new-session -d -s outer -x 80 -y 12 \
+$OUTER new-session -d -s outer -x 120 -y 12 \
 	"$INNER attach -t proj" || exit 1
 $OUTER set -g status off || exit 1
 
 wait_screen "first task"
 screen | head -3 | grep "TODO" | grep "実装" | grep "レビュー" | \
 	grep -q "承認済み" || fail "the four column headings are not shown"
-screen | cut -c1-25 | grep -q "first task" || fail "TODO is not on the left"
+screen | cut -c1-30 | grep -q "first task" || fail "TODO is not on the left"
 screen | grep -q "other task" && fail "another project's TODO is shown"
 
-# 2/3 of 80 columns is the TODO side, the window gets the rest.
-wait_width proj 27
+# 2/3 of 120 columns is the TODO side, the window gets the rest.
+wait_width proj 40
 
 ID=$($TEST_AMUX_TODO add 1 "second task" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
 wait_screen "second task"
@@ -169,7 +169,7 @@ cat >"$HOME/.config/amux/settings.json" <<EOF
 {"keys": {"add": "n"}, "todo_width_percent": 50}
 EOF
 $INNER reload-settings || fail "reload-settings failed"
-wait_width renamed 40
+wait_width renamed 60
 keys n
 keys -l "from n"
 keys Enter
