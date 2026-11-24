@@ -1,4 +1,4 @@
-TESTS!= echo *.sh
+TESTS!= ls *.sh | grep -vxF -f amux-excluded
 LOGDIR=logs
 
 .PHONY: all prepare $(TESTS)

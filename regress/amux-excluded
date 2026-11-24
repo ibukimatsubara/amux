@@ -1,0 +1,17 @@
+# Upstream tests that amux does not run (#20). amux replaced the upstream side
+# status with the TODO side status: side-status-width, mouse resizing and the
+# window list format are gone, so these tests check behaviour amux removed.
+side-status.sh
+side-status-clamp.sh
+side-status-click.sh
+side-status-drag.sh
+side-status-format.sh
+side-status-margins.sh
+side-status-motion.sh
+side-status-mouse.sh
+side-status-off-redraw.sh
+side-status-pane-drag.sh
+side-status-prompt.sh
+side-status-resize.sh
+side-status-scroll.sh
+side-status-style.sh
