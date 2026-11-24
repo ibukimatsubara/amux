@@ -1607,7 +1607,8 @@ object mapping
 .Ql left ,
 .Ql right ,
 .Ql next ,
-.Ql add
+.Ql add ,
+.Ql project
 and
 .Ql cycle
 to keys.
@@ -1617,7 +1618,8 @@ The default keys are
 .Ql h ,
 .Ql l ,
 .Ql Tab ,
-.Ql a
+.Ql a ,
+.Ql P
 and
 .Ql Space .
 The previous TODO keys are removed and all clients are redrawn.
@@ -1841,7 +1843,8 @@ is one of
 .Ql left ,
 .Ql right ,
 .Ql next ,
-.Ql add
+.Ql add ,
+.Ql project
 or
 .Ql cycle .
 These actions are bound to the keys in
@@ -4031,6 +4034,10 @@ is created in it with the
 .Ql @project_id
 option.
 The command returns without waiting for the session to be created.
+The
+.Ql P
+key in the TODO side status prompts for a folder and registers it in the same
+way.
 .Tg renamew
 .It Xo Ic rename\-window
 .Op Fl t Ar target\-window
@@ -5836,11 +5843,19 @@ gives a status line one row in height;
 or
 .Cm 5
 more rows.
+The default is 3.
+.It Xo Ic status\-position
+.Op Cm top | bottom | split
+.Xc
+Set the position of the status line.
+.Cm split ,
+the default, puts the first two of its rows at the top of the terminal and the
+last row at the bottom.
 .It Ic status\-format[] Ar format
 Specify the format to be used for each line of the status line.
-The default first status line is built from the various individual status
-options below, the second shows the panes in the current window and the third
-the sessions.
+The default first status line shows the amux version, the second shows every
+project from the TODO server with the current project highlighted, and the
+third is empty.
 A default line may be extended rather than replaced by saving its default value
 in a user option and expanding that in the new value, for example:
 .Bd -literal -offset indent
@@ -7802,6 +7817,7 @@ The following variables are available, where appropriate:
 .It Li "pid" Ta "" Ta "Server PID"
 .It Li "prev_window_active" Ta "" Ta "1 if previous window in W: loop is active"
 .It Li "prev_window_index" Ta "" Ta "Index of previous window in W: loop"
+.It Li "project_tabs" Ta "" Ta "Projects with the current one highlighted"
 .It Li "rectangle_toggle" Ta "" Ta "1 if rectangle selection is activated"
 .It Li "refresh_active" Ta "" Ta "1 if copy mode refresh is active"
 .It Li "scroll_position" Ta "" Ta "Scroll position in copy mode"

@@ -4,7 +4,6 @@
 
 #include <sys/types.h>
 
-#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -28,25 +27,6 @@ const struct cmd_entry cmd_project_entry = {
 	.exec = cmd_project_exec
 };
 
-static char *
-cmd_project_path(const char *base, const char *dir)
-{
-	char	resolved[PATH_MAX];
-	char	*path;
-
-	if (*dir == '\0')
-		return (NULL);
-	if (*dir == '/')
-		path = xstrdup(dir);
-	else
-		xasprintf(&path, "%s/%s", base, dir);
-	if (realpath(path, resolved) != NULL) {
-		free(path);
-		return (xstrdup(resolved));
-	}
-	return (path);
-}
-
 static enum cmd_retval
 cmd_project_exec(struct cmd *self, struct cmdq_item *item)
 {
@@ -60,8 +40,7 @@ cmd_project_exec(struct cmd *self, struct cmdq_item *item)
 		cmdq_error(item, "unknown project action: %s", action);
 		return (CMD_RETURN_ERROR);
 	}
-	if ((path = cmd_project_path(server_client_get_cwd(c, NULL),
-	    dir)) == NULL) {
+	if ((path = todo_project_path(c, dir)) == NULL) {
 		cmdq_error(item, "empty directory");
 		return (CMD_RETURN_ERROR);
 	}
