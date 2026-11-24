@@ -4434,6 +4434,7 @@ struct github_card {
 void		 github_start(void);
 void		 github_stop(void);
 void		 github_projects_changed(void);
+void		 github_ai_state_changed(struct session *, const char *);
 void		 github_action(int64_t, int64_t, const char *);
 const char	*github_banner(struct session *);
 u_int		 github_card_count(struct session *, u_int);
@@ -4442,6 +4443,8 @@ int		 github_card_at(struct session *, u_int, u_int,
 
 /* todo.c */
 void		 todo_start(void);
+char		*todo_self_path(void);
+char		*todo_sibling_path(const char *);
 void		 todo_reload_settings(void);
 void		 todo_add_project(const char *);
 void		 todo_redraw_project(int64_t);

@@ -435,6 +435,19 @@ github_projects_changed(void)
 }
 
 void
+github_ai_state_changed(struct session *s, const char *state)
+{
+	int64_t	project_id;
+
+	if (state == NULL || strcmp(state, "replied") != 0)
+		return;
+	if (!todo_project_id(s, &project_id))
+		return;
+	github_send("{\"op\":\"sync\",\"project\":\"%lld\"}\n",
+	    (long long)project_id);
+}
+
+void
 github_action(int64_t project_id, int64_t number, const char *action)
 {
 	github_send("{\"op\":\"action\",\"project\":\"%lld\",\"number\":%lld,"
@@ -466,28 +479,12 @@ github_probe(const char *path)
 static char *
 github_program(void)
 {
-#ifdef __linux__
-	char		resolved[PATH_MAX];
-	const char	*slash;
-	ssize_t		n;
-#endif
 	const char	*path, *look;
 	char		*copy, *dir, *next;
 	char		*program;
 
-#ifdef __linux__
-	n = readlink("/proc/self/exe", resolved, sizeof resolved - 1);
-	if (n > 0) {
-		resolved[n] = '\0';
-		if ((slash = strrchr(resolved, '/')) != NULL) {
-			xasprintf(&program, "%.*s/amux-github",
-			    (int)(slash - resolved), resolved);
-			if (access(program, X_OK) == 0)
-				return (program);
-			free(program);
-		}
-	}
-#endif
+	if ((program = todo_sibling_path("amux-github")) != NULL)
+		return (program);
 
 	path = getenv("PATH");
 	if (path == NULL)

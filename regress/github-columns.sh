@@ -168,8 +168,15 @@ cards null null null
 wait_for '! screen | grep -q "GitHub に届きません"' "the banner does not go away"
 
 # Select the 承認済み column and open the menu on "Ship it".
-keys l l l m
+keys l l l
+$OUTER capture-pane -ept outer | grep "Ship it" | python3 -c '
+import re, sys
+line = sys.stdin.read()
+sys.exit(0 if re.search("\x1b\\[(?:[0-9;]*;)?7(?:;[0-9;]*)?m[^\x1b]*#11", line) else 1)
+' || fail "the selected GitHub card is not highlighted"
+keys m
 wait_for 'screen | grep -q "マージ"' "m does not open the action menu"
+screen | grep -q "(m).*(m)" && fail "the menu shows its keys twice"
 keys m
 wait_for 'grep "\"action\"" "$DIR/requests" | grep "\"number\":11" |
 	grep -q "\"action\":\"merge\""' "the merge choice did not reach amux-github"

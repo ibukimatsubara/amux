@@ -427,7 +427,8 @@ fn handle_connection(
     action_tx: Sender<ActionJob>,
 ) -> io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
-    let mut writer = stream;
+    let writer = Arc::new(Mutex::new(stream));
+    let mut subscribed = false;
     let mut line = String::new();
 
     loop {
@@ -440,7 +441,7 @@ fn handle_connection(
             Ok(request) => request,
             Err(err) => {
                 send_json(
-                    &mut writer,
+                    &writer,
                     &json!({"ok": false, "error": format!("invalid request: {err}")}),
                 )?;
                 continue;
@@ -483,7 +484,7 @@ fn handle_connection(
                 for job in to_resolve {
                     let _ = resolve_tx.send(job);
                 }
-                send_json(&mut writer, &json!({"ok": true}))?;
+                send_json(&writer, &json!({"ok": true}))?;
             }
             Request::List { project } => {
                 let (banner, cards) = {
@@ -491,8 +492,7 @@ fn handle_connection(
                     cards_snapshot(&guard, &project)
                 };
                 let line = cards_line(r#""ok":true"#, &project, banner.as_deref(), cards.as_deref());
-                writer.write_all(line.as_bytes())?;
-                writer.flush()?;
+                send_line(&writer, &line)?;
             }
             Request::Sync { project } => {
                 let should_check = {
@@ -516,7 +516,7 @@ fn handle_connection(
                 if should_check {
                     let _ = check_tx.send(project);
                 }
-                send_json(&mut writer, &json!({"ok": true}))?;
+                send_json(&writer, &json!({"ok": true}))?;
             }
             Request::Action {
                 project,
@@ -527,7 +527,7 @@ fn handle_connection(
                     Some(card_action) => card_action,
                     None => {
                         send_json(
-                            &mut writer,
+                            &writer,
                             &json!({"ok": false, "error": format!("unknown action: {action}")}),
                         )?;
                         continue;
@@ -540,17 +540,19 @@ fn handle_connection(
                 match job {
                     Some(job) => {
                         let _ = action_tx.send(job);
-                        send_json(&mut writer, &json!({"ok": true}))?;
+                        send_json(&writer, &json!({"ok": true}))?;
                     }
                     None => send_json(
-                        &mut writer,
+                        &writer,
                         &json!({"ok": false, "error": "card not found"}),
                     )?,
                 }
             }
             Request::Subscribe => {
-                subscribe(writer, &state);
-                return Ok(());
+                if !subscribed {
+                    subscribe(Arc::clone(&writer), &state);
+                    subscribed = true;
+                }
             }
         }
     }
@@ -845,11 +847,11 @@ fn build_cards(data: &RepoData, actions: &BTreeMap<u64, ActionStatus>) -> Vec<Ca
     cards
 }
 
-fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) {
+fn subscribe(writer: Arc<Mutex<UnixStream>>, state: &Arc<Mutex<State>>) {
     let (tx, rx) = mpsc::channel::<Arc<String>>();
     thread::spawn(move || {
         while let Ok(line) = rx.recv() {
-            if stream.write_all(line.as_bytes()).is_err() || stream.flush().is_err() {
+            if send_line(&writer, &line).is_err() {
                 break;
             }
         }
@@ -893,10 +895,17 @@ fn publish_repo(state: &mut State, repo: &str) {
     }
 }
 
-fn send_json<T: Serialize>(stream: &mut UnixStream, value: &T) -> io::Result<()> {
+fn send_json<T: Serialize>(writer: &Mutex<UnixStream>, value: &T) -> io::Result<()> {
     let mut line = serde_json::to_vec(value).map_err(io::Error::other)?;
     line.push(b'\n');
+    let mut stream = writer.lock().unwrap();
     stream.write_all(&line)?;
+    stream.flush()
+}
+
+fn send_line(writer: &Mutex<UnixStream>, line: &str) -> io::Result<()> {
+    let mut stream = writer.lock().unwrap();
+    stream.write_all(line.as_bytes())?;
     stream.flush()
 }
 
