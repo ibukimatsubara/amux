@@ -1702,7 +1702,7 @@ struct session {
 	struct winlink_stack lastw;
 	struct winlinks	 windows;
 
-	int		 statusat;
+	int		 statusat; /* -1 off, 0 top, 1 bottom, 2 split */
 	u_int		 statuslines;
 	int		 sidestatusat; /* -1 off, 0 left, 1 right */
 
@@ -3518,6 +3518,8 @@ void	 status_update_cache(struct session *);
 u_int	 status_prompt_line_at(struct client *);
 int	 status_at_line(struct client *);
 u_int	 status_line_size(struct client *);
+u_int	 status_top_size(struct client *);
+u_int	 status_bottom_size(struct client *);
 u_int	 status_side_size(struct client *);
 int	 status_side_at_column(struct client *);
 u_int	 status_side_rows(struct client *);
@@ -4444,6 +4446,8 @@ void		 todo_reload_settings(void);
 void		 todo_add_project(const char *);
 void		 todo_redraw_project(int64_t);
 int		 todo_project_id(struct session *, int64_t *);
+char		*todo_project_path(struct client *, const char *);
+char		*todo_project_tabs(struct client *, struct session *);
 u_int		 todo_width(struct client *);
 char		*todo_get(struct client *, struct session *);
 

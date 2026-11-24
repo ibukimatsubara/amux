@@ -38,6 +38,7 @@ enum todo_action {
 	TODO_ACTION_RIGHT,
 	TODO_ACTION_NEXT,
 	TODO_ACTION_ADD,
+	TODO_ACTION_PROJECT,
 	TODO_ACTION_CYCLE,
 	TODO_ACTION_OPEN,
 	TODO_ACTION_BACK,
@@ -52,6 +53,7 @@ static const char *todo_action_names[] = {
 	"right",
 	"next",
 	"add",
+	"project",
 	"cycle",
 	"open",
 	"back",
@@ -67,6 +69,7 @@ static const char *todo_action_defaults[TODO_ACTION_COUNT][TODO_KEYS_MAX] = {
 	{ "l" },
 	{ "Tab" },
 	{ "a" },
+	{ "P" },
 	{ "Space" },
 	{ "Enter" },
 	{ "C-]", "C-q", "M-q" },
@@ -89,6 +92,7 @@ TAILQ_HEAD(todo_items, todo);
 /* TODOs for a project. */
 struct todo_project {
 	int64_t			 project_id;
+	char			*name;
 	struct todo_items	 todos;
 
 	RB_ENTRY(todo_project)	 entry;
@@ -167,7 +171,10 @@ static void	todo_back(struct client *);
 static void	todo_menu(struct client *);
 static void	todo_action(struct client *, const char *);
 static void	todo_prompt_add(struct client *);
+static void	todo_prompt_project(struct client *);
 static enum prompt_result todo_add_callback(struct client *, void *,
+		    const char *, enum prompt_key_result);
+static enum prompt_result todo_project_callback(struct client *, void *,
 		    const char *, enum prompt_key_result);
 static void	todo_add_free(void *);
 static void	todo_settings_defaults(void);
@@ -222,6 +229,7 @@ todo_clear(void)
 			free(t->title);
 			free(t);
 		}
+		free(p->name);
 		free(p);
 	}
 }
@@ -638,6 +646,49 @@ todo_get(struct client *c, struct session *s)
 	return (out);
 }
 
+/* Build the project row: every project, with the current one reversed. */
+char *
+todo_project_tabs(struct client *c, struct session *s)
+{
+	struct evbuffer		*buffer;
+	struct todo_project	*p;
+	const char		*cp;
+	char			*out;
+	int64_t			 project_id;
+	int			 current = 0, first = 1;
+
+	if (s == NULL && c != NULL)
+		s = c->session;
+	if (s != NULL)
+		current = todo_project_id(s, &project_id);
+
+	buffer = evbuffer_new();
+	if (buffer == NULL)
+		fatalx("out of memory");
+	RB_FOREACH(p, todo_projects, &todo_projects) {
+		if (p->name == NULL || *p->name == '\0')
+			continue;
+		if (!first)
+			evbuffer_add(buffer, "  ", 2);
+		first = 0;
+		if (current && p->project_id == project_id)
+			evbuffer_add(buffer, "#[reverse]",
+			    strlen("#[reverse]"));
+		for (cp = p->name; *cp != '\0'; cp++) {
+			if (*cp == '#')
+				evbuffer_add(buffer, "##", 2);
+			else
+				evbuffer_add(buffer, cp, 1);
+		}
+		if (current && p->project_id == project_id)
+			evbuffer_add(buffer, "#[default]",
+			    strlen("#[default]"));
+	}
+	out = xmemdup(EVBUFFER_DATA(buffer), EVBUFFER_LENGTH(buffer));
+	evbuffer_free(buffer);
+	return (out);
+}
+
 static int
 todo_status_parse(const char *name, enum todo_status *status)
 {
@@ -723,9 +774,10 @@ todo_ensure_session(int64_t project_id, const char *name, const char *dir)
 static void
 todo_project_update(struct json_node *project)
 {
-	const char	*name, *dir;
-	char		*name_copy, *dir_copy;
-	int64_t		 id;
+	struct todo_project	*p;
+	const char		*name, *dir;
+	char			*name_copy, *dir_copy;
+	int64_t			 id;
 
 	if (json_find_number(project, "id", &id, NULL) != 0 ||
 	    json_find_string(project, "name", &name, NULL) != 0 ||
@@ -733,8 +785,19 @@ todo_project_update(struct json_node *project)
 		return;
 	name_copy = todo_string_decode(name);
 	dir_copy = todo_string_decode(dir);
-	todo_ensure_session(id, name_copy, dir_copy);
-	free(name_copy);
+
+	p = todo_find_project(id);
+	if (p == NULL) {
+		p = xmalloc(sizeof *p);
+		p->project_id = id;
+		p->name = NULL;
+		TAILQ_INIT(&p->todos);
+		RB_INSERT(todo_projects, &todo_projects, p);
+	}
+	free(p->name);
+	p->name = name_copy;
+
+	todo_ensure_session(id, p->name, dir_copy);
 	free(dir_copy);
 }
 
@@ -752,6 +815,7 @@ todo_update(int64_t project_id, struct json_node *todos)
 	if (p == NULL) {
 		p = xmalloc(sizeof *p);
 		p->project_id = project_id;
+		p->name = NULL;
 		TAILQ_INIT(&p->todos);
 		RB_INSERT(todo_projects, &todo_projects, p);
 	}
@@ -802,9 +866,12 @@ todo_handle_line(const char *line)
 			for (node = json_array_first(array); node != NULL;
 			    node = json_array_next(node))
 				todo_project_update(node);
+			todo_redraw(0, 1);
 		}
-	} else if (json_find_object(root, "project", &project, NULL) == 0)
+	} else if (json_find_object(root, "project", &project, NULL) == 0) {
 		todo_project_update(project);
+		todo_redraw(0, 1);
+	}
 	json_destroy_node(root);
 }
 
@@ -1137,6 +1204,27 @@ todo_send_add_project(const char *dir)
 	free(escaped);
 }
 
+/* Resolve a project folder the same way as "project add". */
+char *
+todo_project_path(struct client *c, const char *dir)
+{
+	char	 resolved[PATH_MAX];
+	char	*path;
+
+	if (dir == NULL || *dir == '\0')
+		return (NULL);
+	if (*dir == '/')
+		path = xstrdup(dir);
+	else {
+		xasprintf(&path, "%s/%s", server_client_get_cwd(c, NULL), dir);
+	}
+	if (realpath(path, resolved) != NULL) {
+		free(path);
+		return (xstrdup(resolved));
+	}
+	return (path);
+}
+
 static void
 todo_queue_project(const char *dir)
 {
@@ -1407,6 +1495,30 @@ todo_action(struct client *c, const char *action)
 	github_action(project_id, card.number, action);
 }
 
+static enum prompt_result
+todo_project_callback(struct client *c, __unused void *data, const char *s,
+    __unused enum prompt_key_result key)
+{
+	char	*path;
+
+	if (s == NULL || *s == '\0' || (c->flags & CLIENT_DEAD))
+		return (PROMPT_CLOSE);
+	if ((path = todo_project_path(c, s)) != NULL) {
+		todo_add_project(path);
+		free(path);
+	}
+	return (PROMPT_CLOSE);
+}
+
+static void
+todo_prompt_project(struct client *c)
+{
+	if (c == NULL || c->session == NULL)
+		return;
+	status_prompt_set(c, NULL, "Folder: ", NULL, todo_project_callback,
+	    NULL, NULL, 0, PROMPT_TYPE_COMMAND);
+}
+
 static enum cmd_retval
 cmd_todo_exec(struct cmd *self, struct cmdq_item *item)
 {
@@ -1429,6 +1541,8 @@ cmd_todo_exec(struct cmd *self, struct cmdq_item *item)
 		todo_move(c, TODO_COLUMNS, 0);
 	else if (strcmp(action, "add") == 0)
 		todo_prompt_add(c);
+	else if (strcmp(action, "project") == 0)
+		todo_prompt_project(c);
 	else if (strcmp(action, "cycle") == 0)
 		todo_cycle(c);
 	else if (strcmp(action, "open") == 0)

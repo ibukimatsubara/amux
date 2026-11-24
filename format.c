@@ -3196,6 +3196,15 @@ format_cb_session_todos(struct format_tree *ft)
 	return (todo_get(ft->c, ft->s));
 }
 
+/* Callback for project_tabs. */
+static void *
+format_cb_project_tabs(struct format_tree *ft)
+{
+	if (ft->s == NULL)
+		return (NULL);
+	return (todo_project_tabs(ft->c, ft->s));
+}
+
 /* Callback for session_windows. */
 static void *
 format_cb_session_windows(struct format_tree *ft)
@@ -4177,6 +4186,9 @@ static const struct format_table_entry format_table[] = {
 	},
 	{ "pid", FORMAT_TABLE_STRING,
 	  format_cb_pid
+	},
+	{ "project_tabs", FORMAT_TABLE_STRING,
+	  format_cb_project_tabs
 	},
 	{ "scroll_region_lower", FORMAT_TABLE_STRING,
 	  format_cb_scroll_region_lower
