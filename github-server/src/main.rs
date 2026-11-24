@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
@@ -32,8 +33,6 @@ struct PullRequest {
     is_draft: bool,
     review_decision: Option<String>,
     #[serde(default)]
-    body: String,
-    #[serde(default)]
     issues: Vec<u64>,
 }
 
@@ -55,6 +54,16 @@ struct RepoData {
     account: Option<String>,
     #[serde(skip)]
     banner: Option<String>,
+    // list と通知で返すカードの JSON。項目が変わったときにロックの外で作り直す。
+    #[serde(skip)]
+    cards_json: Option<Arc<String>>,
+}
+
+impl RepoData {
+    fn refresh_cards(&mut self) {
+        let text = serde_json::to_string(&build_cards(self)).expect("cards serialize");
+        self.cards_json = Some(Arc::new(text));
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -75,7 +84,7 @@ struct ProjectRow {
 struct State {
     projects: BTreeMap<String, ProjectState>,
     repos: BTreeMap<String, RepoData>,
-    subscribers: Vec<Sender<CardsEvent>>,
+    subscribers: Vec<Sender<Arc<String>>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -107,14 +116,6 @@ struct Card {
     column: &'static str,
     needs_fix: bool,
     issues: Vec<u64>,
-}
-
-#[derive(Clone, Serialize)]
-struct CardsEvent {
-    event: &'static str,
-    project: String,
-    banner: Option<String>,
-    cards: Vec<Card>,
 }
 
 enum SaveOp {
@@ -169,6 +170,10 @@ fn ensure_parent(path: &Path) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
+            // 既定の場所には private repo のタイトルなどが入るので、所有者だけが読めるようにする。
+            if parent == state_dir() {
+                fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
+            }
         }
     }
     Ok(())
@@ -288,6 +293,7 @@ fn load_state(
             match serde_json::from_str::<RepoData>(&data) {
                 Ok(mut data) => {
                     data.banner = None;
+                    data.refresh_cards();
                     repos.insert(repo, data);
                 }
                 Err(err) => eprintln!("amux-github: database: {repo}: {err}"),
@@ -387,12 +393,11 @@ fn handle_connection(
                             .filter(|project| project.dir == spec.dir);
                         let repo = old.and_then(|project| project.repo.clone());
                         let pending_sync = old.map(|project| project.pending_sync).unwrap_or(false);
-                        if repo.is_none() {
-                            to_resolve.push(ResolveJob {
-                                id: spec.id.clone(),
-                                dir: spec.dir.clone(),
-                            });
-                        }
+                        // origin が変わっているかもしれないので、前の repo を出しつつ裏で読み直す。
+                        to_resolve.push(ResolveJob {
+                            id: spec.id.clone(),
+                            dir: spec.dir.clone(),
+                        });
                         new_projects.insert(
                             spec.id,
                             ProjectState {
@@ -414,11 +419,13 @@ fn handle_connection(
                 send_json(&mut writer, &json!({"ok": true}))?;
             }
             Request::List { project } => {
-                let response = {
+                let (banner, cards) = {
                     let guard = state.lock().unwrap();
-                    cards_response(&guard, &project)
+                    cards_snapshot(&guard, &project)
                 };
-                send_json(&mut writer, &response)?;
+                let line = cards_line(r#""ok":true"#, &project, banner.as_deref(), cards.as_deref());
+                writer.write_all(line.as_bytes())?;
+                writer.flush()?;
             }
             Request::Sync { project } => {
                 let should_check = {
@@ -452,24 +459,22 @@ fn handle_connection(
     }
 }
 
-fn cards_response(state: &State, project: &str) -> Value {
-    let (banner, cards) = cards_snapshot(state, project);
-    json!({
-        "ok": true,
-        "project": project,
-        "banner": banner,
-        "cards": cards,
-    })
-}
-
-fn cards_snapshot(state: &State, project: &str) -> (Option<String>, Vec<Card>) {
+fn cards_snapshot(state: &State, project: &str) -> (Option<String>, Option<Arc<String>>) {
     state
         .projects
         .get(project)
         .and_then(|project| project.repo.as_ref())
         .and_then(|repo| state.repos.get(repo))
-        .map(|data| (data.banner.clone(), build_cards(data)))
-        .unwrap_or((None, Vec::new()))
+        .map(|data| (data.banner.clone(), data.cards_json.clone()))
+        .unwrap_or((None, None))
+}
+
+// list の応答（head は "ok":true）と cards の通知（head は "event":"cards"）の1行。
+fn cards_line(head: &str, project: &str, banner: Option<&str>, cards: Option<&String>) -> String {
+    let project = serde_json::to_string(project).expect("string serializes");
+    let banner = serde_json::to_string(&banner).expect("string serializes");
+    let cards = cards.map(String::as_str).unwrap_or("[]");
+    format!("{{{head},\"project\":{project},\"banner\":{banner},\"cards\":{cards}}}\n")
 }
 
 fn build_cards(data: &RepoData) -> Vec<Card> {
@@ -520,10 +525,10 @@ fn build_cards(data: &RepoData) -> Vec<Card> {
 }
 
 fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) {
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = mpsc::channel::<Arc<String>>();
     thread::spawn(move || {
-        while let Ok(event) = rx.recv() {
-            if send_json(&mut stream, &event).is_err() {
+        while let Ok(line) = rx.recv() {
+            if stream.write_all(line.as_bytes()).is_err() || stream.flush().is_err() {
                 break;
             }
         }
@@ -533,14 +538,23 @@ fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) {
     let projects: Vec<String> = guard.projects.keys().cloned().collect();
     for project in projects {
         let (banner, cards) = cards_snapshot(&guard, &project);
-        let _ = tx.send(CardsEvent {
-            event: "cards",
-            project,
-            banner,
-            cards,
-        });
+        let line = cards_line(EVENT_HEAD, &project, banner.as_deref(), cards.as_deref());
+        let _ = tx.send(Arc::new(line));
     }
     guard.subscribers.push(tx);
+}
+
+const EVENT_HEAD: &str = r#""event":"cards""#;
+
+fn publish_project(state: &mut State, project: &str) {
+    if state.subscribers.is_empty() {
+        return;
+    }
+    let (banner, cards) = cards_snapshot(state, project);
+    let line = Arc::new(cards_line(EVENT_HEAD, project, banner.as_deref(), cards.as_deref()));
+    state
+        .subscribers
+        .retain(|subscriber| subscriber.send(Arc::clone(&line)).is_ok());
 }
 
 fn publish_repo(state: &mut State, repo: &str) {
@@ -553,25 +567,8 @@ fn publish_repo(state: &mut State, repo: &str) {
         .filter(|(_, project)| project.repo.as_deref() == Some(repo))
         .map(|(id, _)| id.clone())
         .collect();
-    if projects.is_empty() {
-        return;
-    }
-    let data = match state.repos.get(repo) {
-        Some(data) => data,
-        None => return,
-    };
-    let banner = data.banner.clone();
-    let cards = build_cards(data);
     for project in projects {
-        let event = CardsEvent {
-            event: "cards",
-            project,
-            banner: banner.clone(),
-            cards: cards.clone(),
-        };
-        state
-            .subscribers
-            .retain(|subscriber| subscriber.send(event.clone()).is_ok());
+        publish_project(state, &project);
     }
 }
 
@@ -599,14 +596,17 @@ fn resolver(
                 Some(project) if project.dir == job.dir => project,
                 _ => continue,
             };
+            let changed = project.repo.as_deref() != Some(repo.as_str());
             project.repo = Some(repo);
             let should_check = project.pending_sync;
-            if should_check {
-                project.pending_sync = false;
+            project.pending_sync = false;
+            if changed {
+                // 割り当てが変わったら、すでに持っているカードをすぐ知らせる。
+                publish_project(&mut guard, &job.id);
+                let rows = project_rows(&guard.projects);
+                drop(guard);
+                let _ = save_tx.send(SaveOp::Projects(rows));
             }
-            let rows = project_rows(&guard.projects);
-            drop(guard);
-            let _ = save_tx.send(SaveOp::Projects(rows));
             should_check
         };
         if should_check {
@@ -729,89 +729,44 @@ fn check_project(
             data.map(|data| data.initialized).unwrap_or(false),
         )
     };
-    let initial = !initialized || cursor.is_none();
+    let since = if initialized { cursor } else { None };
+    let check = Check {
+        repo: &repo,
+        etag: etag.as_deref(),
+        since: since.as_deref(),
+    };
 
-    let accounts = match remembered {
+    // 覚えているアカウントを先に試し、読めなければ gh auth status の残りを順に試す。
+    let mut listed = remembered.is_none();
+    let mut accounts: Vec<String> = match remembered {
         Some(login) => vec![login],
         None => gh_accounts(),
     };
-    if accounts.is_empty() {
-        set_banner(state, &repo, Some(login_banner()));
-        return;
-    }
-
+    let mut index = 0;
     let mut attempted = 0;
     let mut all_unauthorized = true;
-    for login in accounts {
-        let mut token = match token_for(&login, tokens) {
-            Some(token) => token,
-            None => continue,
-        };
-        attempted += 1;
-
-        let mut rest = rest_check(agent, api, &repo, &token, etag.as_deref());
-        if matches!(rest, RestOutcome::Unauthorized) {
-            token = match refresh_token(&login, tokens) {
-                Some(token) => token,
-                None => continue,
-            };
-            rest = rest_check(agent, api, &repo, &token, etag.as_deref());
-        }
-
-        match rest {
-            RestOutcome::Offline => {
-                set_offline_banner(state, &repo);
-                return;
+    loop {
+        if index == accounts.len() {
+            if listed {
+                break;
             }
-            RestOutcome::Unauthorized => continue,
-            RestOutcome::NotFound => {
-                all_unauthorized = false;
-                continue;
-            }
-            RestOutcome::Other => {
-                set_banner(state, &repo, None);
-                return;
-            }
-            RestOutcome::NotModified { etag: new_etag } => {
-                note_reachable(state, save_tx, &repo, &login, new_etag);
-                return;
-            }
-            RestOutcome::Changed { etag: new_etag } => {
-                let since = if initial { None } else { cursor.as_deref() };
-                match fetch_graphql(agent, api, &repo, &token, since, initial) {
-                    GqlOutcome::Ok(data) => {
-                        apply_graphql_update(state, save_tx, &repo, &login, new_etag, data);
-                        return;
-                    }
-                    GqlOutcome::Offline => {
-                        set_offline_banner(state, &repo);
-                        return;
-                    }
-                    GqlOutcome::Other => {
-                        set_banner(state, &repo, None);
-                        return;
-                    }
-                    GqlOutcome::Unauthorized => {
-                        let token = match refresh_token(&login, tokens) {
-                            Some(token) => token,
-                            None => {
-                                set_banner(state, &repo, Some(login_banner()));
-                                return;
-                            }
-                        };
-                        match fetch_graphql(agent, api, &repo, &token, since, initial) {
-                            GqlOutcome::Ok(data) => {
-                                apply_graphql_update(state, save_tx, &repo, &login, new_etag, data);
-                            }
-                            GqlOutcome::Offline => set_offline_banner(state, &repo),
-                            GqlOutcome::Unauthorized => {
-                                set_banner(state, &repo, Some(login_banner()));
-                            }
-                            GqlOutcome::Other => set_banner(state, &repo, None),
-                        }
-                        return;
-                    }
+            listed = true;
+            for login in gh_accounts() {
+                if !accounts.contains(&login) {
+                    accounts.push(login);
                 }
+            }
+            continue;
+        }
+        let login = accounts[index].clone();
+        index += 1;
+        match try_account(state, save_tx, agent, api, tokens, &login, &check) {
+            Attempt::Done => return,
+            Attempt::NoToken => {}
+            Attempt::Unauthorized => attempted += 1,
+            Attempt::NotFound => {
+                attempted += 1;
+                all_unauthorized = false;
             }
         }
     }
@@ -819,8 +774,79 @@ fn check_project(
     if attempted == 0 || all_unauthorized {
         set_banner(state, &repo, Some(login_banner()));
     } else {
-        set_banner(state, &repo, None);
+        set_banner(state, &repo, Some(format!("どのアカウントでも {repo} を読めません")));
     }
+}
+
+struct Check<'a> {
+    repo: &'a str,
+    etag: Option<&'a str>,
+    // 前回までに見た最新の更新時刻。None なら open なものを全部取る。
+    since: Option<&'a str>,
+}
+
+enum Attempt {
+    Done,
+    NoToken,
+    Unauthorized,
+    NotFound,
+}
+
+fn try_account(
+    state: &Arc<Mutex<State>>,
+    save_tx: &Sender<SaveOp>,
+    agent: &ureq::Agent,
+    api: &str,
+    tokens: &mut BTreeMap<String, String>,
+    login: &str,
+    check: &Check,
+) -> Attempt {
+    let repo = check.repo;
+    let mut token = match token_for(login, tokens) {
+        Some(token) => token,
+        None => return Attempt::NoToken,
+    };
+
+    let mut rest = rest_check(agent, api, repo, &token, check.etag);
+    if matches!(rest, RestOutcome::Unauthorized) {
+        token = match refresh_token(login, tokens) {
+            Some(token) => token,
+            None => return Attempt::Unauthorized,
+        };
+        rest = rest_check(agent, api, repo, &token, check.etag);
+    }
+
+    let new_etag = match rest {
+        RestOutcome::Offline => {
+            set_offline_banner(state, repo);
+            return Attempt::Done;
+        }
+        RestOutcome::Unauthorized => return Attempt::Unauthorized,
+        RestOutcome::NotFound => return Attempt::NotFound,
+        RestOutcome::Failed(reason) => {
+            set_failure_banner(state, repo, &reason);
+            return Attempt::Done;
+        }
+        RestOutcome::NotModified { etag } => {
+            note_reachable(state, save_tx, repo, login, etag);
+            return Attempt::Done;
+        }
+        RestOutcome::Changed { etag } => etag,
+    };
+
+    let mut fetched = fetch_graphql(agent, api, repo, &token, check.since);
+    if matches!(fetched, GqlOutcome::Unauthorized) {
+        if let Some(token) = refresh_token(login, tokens) {
+            fetched = fetch_graphql(agent, api, repo, &token, check.since);
+        }
+    }
+    match fetched {
+        GqlOutcome::Ok(items) => apply_graphql_update(state, save_tx, repo, login, new_etag, items),
+        GqlOutcome::Offline => set_offline_banner(state, repo),
+        GqlOutcome::Failed(reason) => set_failure_banner(state, repo, &reason),
+        GqlOutcome::Unauthorized => return Attempt::Unauthorized,
+    }
+    Attempt::Done
 }
 
 enum RestOutcome {
@@ -829,7 +855,7 @@ enum RestOutcome {
     Unauthorized,
     NotFound,
     Offline,
-    Other,
+    Failed(String),
 }
 
 fn rest_check(
@@ -867,21 +893,25 @@ fn rest_check(
         },
         Err(ureq::Error::Status(401, _)) => RestOutcome::Unauthorized,
         Err(ureq::Error::Status(404, _)) => RestOutcome::NotFound,
-        Err(ureq::Error::Status(_, _)) => RestOutcome::Other,
+        Err(ureq::Error::Status(code, _)) => RestOutcome::Failed(format!("HTTP {code}")),
         Err(ureq::Error::Transport(_)) => RestOutcome::Offline,
     }
 }
 
+// 1回に Issue と PR を100件ずつ取る。続きがある側だけ @include で次のページを取る。
 const GRAPHQL_QUERY: &str = r#"
-query($owner: String!, $name: String!, $since: DateTime, $issueStates: [IssueState!], $prStates: [PullRequestState!]) {
+query($owner: String!, $name: String!, $since: DateTime, $issueStates: [IssueState!], $prStates: [PullRequestState!],
+      $withIssues: Boolean!, $issuesAfter: String, $withPrs: Boolean!, $prsAfter: String) {
   repository(owner: $owner, name: $name) {
-    issues(first: 100, filterBy: {since: $since, states: $issueStates}) {
+    issues(first: 100, after: $issuesAfter, filterBy: {since: $since, states: $issueStates}) @include(if: $withIssues) {
+      pageInfo { hasNextPage endCursor }
       nodes { number title state updatedAt }
     }
-    pullRequests(first: 100, orderBy: {field: UPDATED_AT, direction: DESC}, states: $prStates) {
+    pullRequests(first: 100, after: $prsAfter, orderBy: {field: UPDATED_AT, direction: DESC}, states: $prStates) @include(if: $withPrs) {
+      pageInfo { hasNextPage endCursor }
       nodes {
         number title state updatedAt isDraft reviewDecision body
-        closingIssuesReferences(first: 50) { nodes { number } }
+        closingIssuesReferences(first: 50) { nodes { number repository { nameWithOwner } } }
       }
     }
   }
@@ -891,6 +921,8 @@ query($owner: String!, $name: String!, $since: DateTime, $issueStates: [IssueSta
 #[derive(Deserialize)]
 struct GqlResponse {
     data: Option<GqlData>,
+    #[serde(default)]
+    errors: Vec<Value>,
 }
 
 #[derive(Deserialize)]
@@ -898,23 +930,26 @@ struct GqlData {
     repository: Option<GqlRepo>,
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize)]
 struct GqlRepo {
     #[serde(default)]
-    issues: GqlNodes<GqlIssue>,
+    issues: Option<GqlPage<GqlIssue>>,
     #[serde(default, rename = "pullRequests")]
-    pull_requests: GqlNodes<GqlPullRequest>,
+    pull_requests: Option<GqlPage<GqlPullRequest>>,
 }
 
 #[derive(Deserialize)]
-struct GqlNodes<T> {
+#[serde(rename_all = "camelCase")]
+struct GqlPage<T> {
     nodes: Vec<T>,
+    page_info: GqlPageInfo,
 }
 
-impl<T> Default for GqlNodes<T> {
-    fn default() -> Self {
-        GqlNodes { nodes: Vec::new() }
-    }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GqlPageInfo {
+    has_next_page: bool,
+    end_cursor: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -937,35 +972,105 @@ struct GqlPullRequest {
     review_decision: Option<String>,
     #[serde(default)]
     body: String,
-    #[serde(default)]
     closing_issues_references: GqlNodes<GqlLinkedIssue>,
 }
 
 #[derive(Deserialize)]
+struct GqlNodes<T> {
+    nodes: Vec<T>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct GqlLinkedIssue {
     number: u64,
+    repository: GqlRepoName,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GqlRepoName {
+    name_with_owner: String,
+}
+
+#[derive(Default)]
+struct Fetched {
+    issues: Vec<GqlIssue>,
+    prs: Vec<GqlPullRequest>,
 }
 
 enum GqlOutcome {
-    Ok(GqlRepo),
+    Ok(Fetched),
     Unauthorized,
     Offline,
-    Other,
+    Failed(String),
 }
 
+// 変わった分を全ページ取る。1ページでも失敗したら何も返さない。
 fn fetch_graphql(
     agent: &ureq::Agent,
     api: &str,
     repo: &str,
     token: &str,
     since: Option<&str>,
-    initial: bool,
 ) -> GqlOutcome {
-    let (owner, name) = match repo.split_once('/') {
-        Some(parts) => parts,
-        None => return GqlOutcome::Other,
-    };
-    let states = if initial {
+    let mut fetched = Fetched::default();
+    let mut issues_after: Option<String> = None;
+    let mut prs_after: Option<String> = None;
+    let mut with_issues = true;
+    let mut with_prs = true;
+    while with_issues || with_prs {
+        let page = match fetch_page(
+            agent,
+            api,
+            repo,
+            token,
+            since,
+            with_issues.then_some(issues_after.as_deref()),
+            with_prs.then_some(prs_after.as_deref()),
+        ) {
+            Ok(page) => page,
+            Err(outcome) => return outcome,
+        };
+        if with_issues {
+            let Some(issues) = page.issues else {
+                return GqlOutcome::Failed("Issue が返りませんでした".to_string());
+            };
+            fetched.issues.extend(issues.nodes);
+            with_issues = issues.page_info.has_next_page && issues.page_info.end_cursor.is_some();
+            issues_after = issues.page_info.end_cursor;
+        }
+        if with_prs {
+            let Some(prs) = page.pull_requests else {
+                return GqlOutcome::Failed("PR が返りませんでした".to_string());
+            };
+            // PR は更新の新しい順なので、前回より古いものまで来たら先は読まない。
+            let reached_old = match (since, prs.nodes.last()) {
+                (Some(since), Some(last)) => last.updated_at.as_str() < since,
+                _ => false,
+            };
+            fetched.prs.extend(prs.nodes);
+            with_prs = !reached_old && prs.page_info.has_next_page && prs.page_info.end_cursor.is_some();
+            prs_after = prs.page_info.end_cursor;
+        }
+    }
+    GqlOutcome::Ok(fetched)
+}
+
+// issues_after・prs_after が None の側は取らない（Some(None) は1ページ目）。
+fn fetch_page(
+    agent: &ureq::Agent,
+    api: &str,
+    repo: &str,
+    token: &str,
+    since: Option<&str>,
+    issues_after: Option<Option<&str>>,
+    prs_after: Option<Option<&str>>,
+) -> Result<GqlRepo, GqlOutcome> {
+    let (owner, name) = repo
+        .split_once('/')
+        .ok_or_else(|| GqlOutcome::Failed(format!("repo 名が不正です: {repo}")))?;
+    let states = if since.is_none() {
         json!(["OPEN"])
     } else {
         Value::Null
@@ -978,6 +1083,10 @@ fn fetch_graphql(
             "since": since,
             "issueStates": states,
             "prStates": states,
+            "withIssues": issues_after.is_some(),
+            "issuesAfter": issues_after.flatten(),
+            "withPrs": prs_after.is_some(),
+            "prsAfter": prs_after.flatten(),
         },
     });
     let body = serde_json::to_string(&payload).expect("graphql request serializes");
@@ -992,28 +1101,23 @@ fn fetch_graphql(
         .send_string(&body)
     {
         Ok(response) => response,
-        Err(ureq::Error::Status(401, _)) => return GqlOutcome::Unauthorized,
-        Err(ureq::Error::Status(_, _)) => return GqlOutcome::Other,
-        Err(ureq::Error::Transport(_)) => return GqlOutcome::Offline,
+        Err(ureq::Error::Status(401, _)) => return Err(GqlOutcome::Unauthorized),
+        Err(ureq::Error::Status(code, _)) => return Err(GqlOutcome::Failed(format!("HTTP {code}"))),
+        Err(ureq::Error::Transport(_)) => return Err(GqlOutcome::Offline),
     };
-    if response.status() == 401 {
-        return GqlOutcome::Unauthorized;
+    let text = response
+        .into_string()
+        .map_err(|_| GqlOutcome::Failed("応答を読めませんでした".to_string()))?;
+    let response = serde_json::from_str::<GqlResponse>(&text)
+        .map_err(|_| GqlOutcome::Failed("応答の形が違います".to_string()))?;
+    // 一部のフィールドだけ失敗した応答（null と errors）は、取れたことにしない。
+    if !response.errors.is_empty() {
+        return Err(GqlOutcome::Failed("GraphQL のエラー".to_string()));
     }
-    if response.status() != 200 {
-        return GqlOutcome::Other;
-    }
-    let text = match response.into_string() {
-        Ok(text) => text,
-        Err(_) => return GqlOutcome::Other,
-    };
-    match serde_json::from_str::<GqlResponse>(&text) {
-        Ok(GqlResponse {
-            data: Some(GqlData {
-                repository: Some(repository),
-            }),
-        }) => GqlOutcome::Ok(repository),
-        _ => GqlOutcome::Other,
-    }
+    response
+        .data
+        .and_then(|data| data.repository)
+        .ok_or_else(|| GqlOutcome::Failed("repo が返りませんでした".to_string()))
 }
 
 fn apply_graphql_update(
@@ -1022,7 +1126,7 @@ fn apply_graphql_update(
     repo: &str,
     login: &str,
     etag: Option<String>,
-    gql: GqlRepo,
+    fetched: Fetched,
 ) {
     let mut data = {
         let guard = state.lock().unwrap();
@@ -1037,7 +1141,7 @@ fn apply_graphql_update(
         data.prs.clear();
     }
 
-    for issue in gql.issues.nodes {
+    for issue in fetched.issues {
         advance_cursor(&mut max_updated, &issue.updated_at);
         if issue.state == "OPEN" {
             data.issues.insert(
@@ -1054,7 +1158,7 @@ fn apply_graphql_update(
         }
     }
 
-    for pr in gql.pull_requests.nodes {
+    for pr in fetched.prs {
         if !initial {
             if let Some(previous) = previous_cursor.as_deref() {
                 if pr.updated_at.as_str() < previous {
@@ -1064,7 +1168,8 @@ fn apply_graphql_update(
         }
         advance_cursor(&mut max_updated, &pr.updated_at);
         if pr.state == "OPEN" {
-            let issues = linked_issues(&pr.body, &pr.closing_issues_references.nodes);
+            // 本文は紐づけを読むためだけに使い、持たない。
+            let issues = linked_issues(repo, &pr.body, &pr.closing_issues_references.nodes);
             data.prs.insert(
                 pr.number,
                 PullRequest {
@@ -1074,7 +1179,6 @@ fn apply_graphql_update(
                     updated_at: pr.updated_at,
                     is_draft: pr.is_draft,
                     review_decision: pr.review_decision,
-                    body: pr.body,
                     issues,
                 },
             );
@@ -1089,6 +1193,7 @@ fn apply_graphql_update(
     data.account = Some(login.to_string());
     data.last_fetched = Some(now_epoch());
     data.banner = None;
+    data.refresh_cards();
 
     let snapshot = data.clone();
     let _ = save_tx.send(SaveOp::Repo(repo.to_string(), snapshot));
@@ -1107,8 +1212,13 @@ fn advance_cursor(current: &mut Option<String>, updated_at: &str) {
     }
 }
 
-fn linked_issues(body: &str, closing: &[GqlLinkedIssue]) -> Vec<u64> {
-    let mut numbers: BTreeSet<u64> = closing.iter().map(|issue| issue.number).collect();
+fn linked_issues(repo: &str, body: &str, closing: &[GqlLinkedIssue]) -> Vec<u64> {
+    // 別の repo の Issue を閉じる PR は、この repo の同じ番号の Issue と関係がない。
+    let mut numbers: BTreeSet<u64> = closing
+        .iter()
+        .filter(|issue| issue.repository.name_with_owner.eq_ignore_ascii_case(repo))
+        .map(|issue| issue.number)
+        .collect();
     let mut rest = body;
     while let Some(position) = rest.find("Refs #") {
         let after = &rest[position + "Refs #".len()..];
@@ -1171,14 +1281,20 @@ fn set_banner(state: &Arc<Mutex<State>>, repo: &str, banner: Option<String>) {
 }
 
 fn set_offline_banner(state: &Arc<Mutex<State>>, repo: &str) {
+    set_stale_banner(state, repo, "GitHub に届きません（オフライン）");
+}
+
+// 取れなかったときは前回のカード・ETag・カーソルをそのまま残し、理由を出す。
+fn set_failure_banner(state: &Arc<Mutex<State>>, repo: &str, reason: &str) {
+    set_stale_banner(state, repo, &format!("GitHub から取れませんでした（{reason}）"));
+}
+
+fn set_stale_banner(state: &Arc<Mutex<State>>, repo: &str, message: &str) {
     let last_fetched = {
         let guard = state.lock().unwrap();
         guard.repos.get(repo).and_then(|data| data.last_fetched)
     };
-    let banner = format!(
-        "GitHub に届きません（オフライン）・最終 {}",
-        format_local_time(last_fetched)
-    );
+    let banner = format!("{message}・最終 {}", format_local_time(last_fetched));
     set_banner(state, repo, Some(banner));
 }
 

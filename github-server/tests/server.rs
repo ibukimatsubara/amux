@@ -30,6 +30,12 @@ struct Fake {
     graphql_calls: usize,
     tokens_seen: Vec<String>,
     mutations: Vec<String>,
+    // REST の要求のパス（repo ごと）。
+    rest_paths: Vec<String>,
+    // REST の確認にこの状態を返す（503 など）。
+    rest_status: Option<u16>,
+    // GraphQL で reviewDecision を null にし、errors を付けて返す。
+    gql_errors: bool,
 }
 
 struct GitHub {
@@ -98,11 +104,18 @@ fn serve_http(stream: TcpStream, state: Arc<Mutex<Fake>>) {
         let (status, extra, payload) = {
             let mut f = state.lock().unwrap();
             f.tokens_seen.push(token.clone());
-            let path = request_line.split_whitespace().nth(1).unwrap_or("");
+            let path = request_line.split_whitespace().nth(1).unwrap_or("").to_string();
+            let path = path.as_str();
+            if path.starts_with("/repos/") {
+                f.rest_paths.push(path.to_string());
+            }
             if f.revoked.contains(&token) {
                 (401, String::new(), r#"{"message":"Bad credentials"}"#.to_string())
             } else if !f.tokens.contains(&token) {
                 (404, String::new(), r#"{"message":"Not Found"}"#.to_string())
+            } else if path.starts_with("/repos/o/r/issues") && f.rest_status.is_some() {
+                f.rest_calls += 1;
+                (f.rest_status.unwrap(), String::new(), r#"{"message":"unavailable"}"#.to_string())
             } else if path.starts_with("/repos/o/r/issues") {
                 f.rest_calls += 1;
                 let etag = format!("\"e{}\"", f.etag);
@@ -119,10 +132,33 @@ fn serve_http(stream: TcpStream, state: Arc<Mutex<Fake>>) {
                     (200, String::new(), r#"{"data":{}}"#.to_string())
                 } else {
                     f.graphql_calls += 1;
-                    let data = json!({"data": {"repository": {
-                        "issues": {"nodes": f.issues},
-                        "pullRequests": {"nodes": f.prs},
-                    }}});
+                    // 本物と同じく1ページ100件まで。endCursor は次の位置。
+                    let vars = &v["variables"];
+                    let page = |items: &[Value], after: &Value| {
+                        let start = after.as_str().map(|s| s.parse::<usize>().unwrap()).unwrap_or(0);
+                        let end = (start + 100).min(items.len());
+                        json!({
+                            "nodes": items[start..end],
+                            "pageInfo": {"hasNextPage": end < items.len(), "endCursor": end.to_string()},
+                        })
+                    };
+                    let mut repo = serde_json::Map::new();
+                    if vars["withIssues"] != false {
+                        repo.insert("issues".into(), page(&f.issues, &vars["issuesAfter"]));
+                    }
+                    if vars["withPrs"] != false {
+                        let mut prs = page(&f.prs, &vars["prsAfter"]);
+                        if f.gql_errors {
+                            for node in prs["nodes"].as_array_mut().unwrap() {
+                                node["reviewDecision"] = Value::Null;
+                            }
+                        }
+                        repo.insert("pullRequests".into(), prs);
+                    }
+                    let mut data = json!({"data": {"repository": repo}});
+                    if f.gql_errors {
+                        data["errors"] = json!([{"message": "Something went wrong", "path": ["repository", "pullRequests"]}]);
+                    }
                     (200, String::new(), data.to_string())
                 }
             } else {
@@ -133,6 +169,7 @@ fn serve_http(stream: TcpStream, state: Arc<Mutex<Fake>>) {
             200 => "OK",
             304 => "Not Modified",
             401 => "Unauthorized",
+            503 => "Service Unavailable",
             _ => "Not Found",
         };
         let resp = format!(
@@ -153,7 +190,7 @@ fn pr(number: u64, state: &str, draft: bool, decision: Value, body: &str, closes
     json!({
         "number": number, "title": format!("pr {number}"), "state": state,
         "isDraft": draft, "reviewDecision": decision, "body": body, "updatedAt": updated,
-        "closingIssuesReferences": {"nodes": closes.iter().map(|n| json!({"number": n})).collect::<Vec<_>>()},
+        "closingIssuesReferences": {"nodes": closes.iter().map(|n| json!({"number": n, "repository": {"nameWithOwner": "o/r"}})).collect::<Vec<_>>()},
     })
 }
 
@@ -213,17 +250,26 @@ struct Server {
 
 impl Server {
     fn start(dir: &Path, api: &str, gh_bin: &Path) -> Server {
+        Server::start_with(dir, api, gh_bin, false)
+    }
+
+    // default_db なら DB を HOME（= dir）の下の既定の場所に置く。
+    fn start_with(dir: &Path, api: &str, gh_bin: &Path, default_db: bool) -> Server {
         let socket = dir.join("github.sock");
         let _ = std::fs::remove_file(&socket);
         let path = format!("{}:{}", gh_bin.display(), std::env::var("PATH").unwrap());
-        let child = Command::new(env!("CARGO_BIN_EXE_amux-github"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_amux-github"));
+        command
             .arg("serve")
             .env("AMUX_GITHUB_SOCKET", &socket)
-            .env("AMUX_GITHUB_DB", dir.join("github.db"))
             .env("AMUX_GITHUB_API", api)
-            .env("PATH", path)
-            .spawn()
-            .expect("spawn amux-github serve");
+            .env("PATH", path);
+        if default_db {
+            command.env("HOME", dir).env_remove("AMUX_GITHUB_DB");
+        } else {
+            command.env("AMUX_GITHUB_DB", dir.join("github.db"));
+        }
+        let child = command.spawn().expect("spawn amux-github serve");
         let deadline = Instant::now() + Duration::from_secs(5);
         while UnixStream::connect(&socket).is_err() {
             assert!(Instant::now() < deadline, "server did not listen");
@@ -262,6 +308,13 @@ impl Conn {
         let mut line = String::new();
         self.reader.read_line(&mut line).unwrap();
         serde_json::from_str(&line).unwrap_or_else(|e| panic!("bad json {line:?}: {e}"))
+    }
+
+    fn call_raw(&mut self, v: Value) -> String {
+        self.send(v);
+        let mut line = String::new();
+        self.reader.read_line(&mut line).unwrap();
+        line
     }
 
     fn call(&mut self, v: Value) -> Value {
@@ -516,4 +569,221 @@ fn responses_return_within_100_microseconds() {
     times.sort();
     let median = times[times.len() / 2];
     assert!(median < Duration::from_micros(100), "median sync response {median:?}");
+}
+
+// ---------- レビュー指摘（F-001〜F-007）の回帰テスト ----------
+
+#[test]
+fn first_sync_reads_every_page() {
+    let mut s = setup(&[("me", "tok")], &["tok"]);
+    s.gh.with(|f| {
+        f.issues = (1..=150).map(|n| issue(n, "OPEN", T1)).collect();
+        f.prs = (1001..=1120).map(|n| pr(n, "OPEN", false, Value::Null, "", &[], T1)).collect();
+    });
+    s.conn.sync();
+    let r = s.conn.wait_until("270 cards", |r| r["cards"].as_array().unwrap().len() == 270);
+    assert!(card(&r, 150).is_some() && card(&r, 1120).is_some(), "{}", numbers(&r).len());
+}
+
+#[test]
+fn later_sync_reads_every_page_of_changes() {
+    let mut s = setup(&[("me", "tok")], &["tok"]);
+    s.gh.with(|f| {
+        f.issues = (1..=150).map(|n| issue(n, "OPEN", T1)).collect();
+        f.prs = (1001..=1120).map(|n| pr(n, "OPEN", false, Value::Null, "", &[], T1)).collect();
+    });
+    s.conn.sync();
+    s.conn.wait_until("270 cards", |r| r["cards"].as_array().unwrap().len() == 270);
+    // 2ページ目（101件目以降）で閉じた Issue とマージされた PR。
+    s.gh.with(|f| {
+        f.issues = (1..=150).map(|n| issue(n, if n == 150 { "CLOSED" } else { "OPEN" }, T2)).collect();
+        f.prs = (1001..=1120)
+            .map(|n| pr(n, if n == 1120 { "MERGED" } else { "OPEN" }, false, Value::Null, "", &[], T2))
+            .collect();
+    });
+    s.gh.touch();
+    s.conn.sync();
+    let r = s.conn.wait_until("268 cards", |r| r["cards"].as_array().unwrap().len() == 268);
+    assert!(card(&r, 150).is_none() && card(&r, 1120).is_none());
+}
+
+#[test]
+fn another_account_is_tried_when_the_remembered_one_is_revoked() {
+    let mut s = setup(&[("work", "tok-work"), ("home", "tok-home")], &["tok-work", "tok-home"]);
+    s.gh.with(|f| f.issues = vec![issue(1, "OPEN", T1)]);
+    s.conn.sync();
+    s.conn.wait_until("card via work", |r| card(r, 1).is_some());
+    s.gh.with(|f| {
+        f.revoked = vec!["tok-work".into()];
+        f.issues = vec![issue(1, "OPEN", T1), issue(2, "OPEN", T2)];
+    });
+    s.gh.touch();
+    s.conn.sync();
+    let r = s.conn.wait_until("card via home", |r| card(r, 2).is_some());
+    assert!(r["banner"].is_null(), "{r}");
+}
+
+#[test]
+fn links_to_other_repos_do_not_hide_issues() {
+    let mut s = setup(&[("me", "tok")], &["tok"]);
+    s.gh.with(|f| {
+        f.issues = vec![issue(42, "OPEN", T1)];
+        let mut p = pr(10, "OPEN", false, Value::Null, "", &[], T1);
+        p["closingIssuesReferences"] = json!({"nodes": [{"number": 42, "repository": {"nameWithOwner": "other/repo"}}]});
+        f.prs = vec![p];
+    });
+    s.conn.sync();
+    let r = s.conn.wait_until("cards", |r| card(r, 10).is_some());
+    assert_eq!(numbers(&r), vec![10, 42], "{r}");
+    assert_eq!(card(&r, 10).unwrap()["issues"], json!([]));
+}
+
+#[test]
+fn graphql_errors_keep_the_previous_cards() {
+    let mut s = setup(&[("me", "tok")], &["tok"]);
+    s.gh.with(|f| f.prs = vec![pr(10, "OPEN", false, json!("APPROVED"), "", &[], T1)]);
+    s.conn.sync();
+    s.conn.wait_until("approved", |r| card(r, 10).map(|c| c["column"] == "approved").unwrap_or(false));
+    s.gh.with(|f| {
+        f.gql_errors = true;
+        f.prs = vec![pr(10, "OPEN", false, json!("APPROVED"), "", &[], T2)];
+    });
+    s.gh.touch();
+    s.conn.sync();
+    let r = s.conn.wait_until("failure banner", |r| r["banner"].is_string());
+    assert_eq!(card(&r, 10).unwrap()["column"], "approved", "{r}");
+    // 直ったら、次の確認で取り直す（ETag を進めていないので 304 にならない）。
+    s.gh.with(|f| f.gql_errors = false);
+    s.conn.sync();
+    let r = s.conn.wait_until("banner cleared", |r| r["banner"].is_null());
+    assert_eq!(card(&r, 10).unwrap()["column"], "approved", "{r}");
+}
+
+#[test]
+fn rest_failures_show_a_banner_and_keep_cards() {
+    let mut s = setup(&[("me", "tok")], &["tok"]);
+    s.gh.with(|f| f.issues = vec![issue(1, "OPEN", T1)]);
+    s.conn.sync();
+    s.conn.wait_until("card", |r| card(r, 1).is_some());
+    s.gh.with(|f| f.rest_status = Some(503));
+    s.conn.sync();
+    let r = s.conn.wait_until("failure banner", |r| r["banner"].is_string());
+    assert!(r["banner"].as_str().unwrap().contains("503"), "{r}");
+    assert_eq!(numbers(&r), vec![1]);
+}
+
+#[test]
+fn changed_origin_is_picked_up_on_set_projects() {
+    let mut s = setup(&[("me", "tok")], &["tok"]);
+    s.gh.with(|f| f.issues = vec![issue(1, "OPEN", T1)]);
+    s.conn.sync();
+    s.conn.wait_until("card", |r| card(r, 1).is_some());
+    let project = s.dir.join("project");
+    let out = Command::new("git")
+        .args(["remote", "set-url", "origin", "git@github.com:o/s.git"])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let r = s.conn.call(json!({"op": "set_projects", "projects": [{"id": "p", "dir": project}]}));
+    assert_eq!(r["ok"], true, "{r}");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !s.gh.with(|f| f.rest_paths.iter().any(|p| p.starts_with("/repos/o/s/"))) {
+        assert!(Instant::now() < deadline, "new origin was never checked");
+        s.conn.sync();
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn subscribers_hear_about_a_new_project_on_a_cached_repo() {
+    let mut s = setup(&[("me", "tok")], &["tok"]);
+    s.gh.with(|f| f.issues = vec![issue(1, "OPEN", T1)]);
+    s.conn.sync();
+    s.conn.wait_until("card", |r| card(r, 1).is_some());
+    let mut sub = s.server.connect();
+    sub.send(json!({"op": "subscribe"}));
+    let project = s.dir.join("project");
+    let r = s.conn.call(json!({"op": "set_projects", "projects": [
+        {"id": "p", "dir": project}, {"id": "q", "dir": project}]}));
+    assert_eq!(r["ok"], true, "{r}");
+    loop {
+        let ev = sub.recv();
+        if ev["project"] == "q" && card(&ev, 1).is_some() {
+            break;
+        }
+    }
+}
+
+fn median_list_time(conn: &mut Conn) -> Duration {
+    let mut times: Vec<Duration> = (0..200)
+        .map(|_| {
+            let t = Instant::now();
+            conn.call_raw(json!({"op": "list", "project": "p"}));
+            t.elapsed()
+        })
+        .collect();
+    times.sort();
+    times[times.len() / 2]
+}
+
+#[test]
+fn list_returns_within_100_microseconds_even_while_syncing() {
+    let mut s = setup(&[("me", "tok")], &["tok"]);
+    s.gh.with(|f| f.issues = (1..=200).map(|n| issue(n, "OPEN", T1)).collect());
+    s.conn.sync();
+    s.conn.wait_until("200 cards", |r| r["cards"].as_array().unwrap().len() == 200);
+    let median = median_list_time(&mut s.conn);
+    assert!(median < Duration::from_micros(100), "median list response {median:?}");
+
+    // 別の接続で取り直しを続けさせながら測る。
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut other = s.server.connect();
+    let fake = s.gh.state.clone();
+    let stop2 = stop.clone();
+    let hammer = thread::spawn(move || {
+        while !stop2.load(Ordering::SeqCst) {
+            fake.lock().unwrap().etag += 1;
+            other.call(json!({"op": "sync", "project": "p"}));
+            thread::sleep(Duration::from_millis(2));
+        }
+    });
+    let median = median_list_time(&mut s.conn);
+    stop.store(true, Ordering::SeqCst);
+    hammer.join().unwrap();
+    assert!(median < Duration::from_micros(100), "median list response while syncing {median:?}");
+}
+
+#[test]
+fn default_state_dir_is_private_and_pr_bodies_are_not_stored() {
+    let dir = temp_dir();
+    let state = dir.join(".local/state/amux");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let gh = GitHub::start(&["tok"]);
+    let gh_bin = fake_gh(&dir, &[("me", "tok")]);
+    let server = Server::start_with(&dir, &gh.url, &gh_bin, true);
+    let mut conn = server.connect();
+    let project = project_dir(&dir);
+    conn.call(json!({"op": "set_projects", "projects": [{"id": "p", "dir": project}]}));
+    gh.with(|f| f.prs = vec![pr(10, "OPEN", false, Value::Null, "SECRET-BODY\nRefs #2\n", &[], T1)]);
+    conn.sync();
+    conn.wait_until("card", |r| card(r, 10).is_some());
+
+    let mode = std::fs::metadata(&state).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700, "state dir mode {mode:o}");
+
+    let read_db = || {
+        ["github.db", "github.db-wal"]
+            .iter()
+            .filter_map(|name| std::fs::read(state.join(name)).ok())
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .collect::<String>()
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !read_db().contains("pr 10") {
+        assert!(Instant::now() < deadline, "PR was never saved");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!read_db().contains("SECRET-BODY"), "PR body must not be stored");
 }
