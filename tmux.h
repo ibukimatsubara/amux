@@ -4443,6 +4443,8 @@ int		 github_card_at(struct session *, u_int, u_int,
 
 /* todo.c */
 void		 todo_start(void);
+char		*todo_self_path(void);
+char		*todo_sibling_path(const char *);
 void		 todo_reload_settings(void);
 void		 todo_add_project(const char *);
 void		 todo_redraw_project(int64_t);

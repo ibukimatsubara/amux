@@ -14,11 +14,13 @@ wodker の看板（TODO・Issue・PR）と Claude Code を、amux の上で使�
 
 ```sh
 sh autogen.sh && ./configure && make
+# macOS（Homebrew）では次のように configure する
+# PKG_CONFIG_PATH=$(brew --prefix libevent)/lib/pkgconfig:$(brew --prefix ncurses)/lib/pkgconfig ./configure --disable-jemalloc
 (cd todo-server && cargo build --release)
 (cd github-server && cargo build --release)
 ```
 
-amux は、自分と同じフォルダ（Linux）か `PATH` から `amux-todo` と `amux-github` を探して起動します。
+amux は、自分と同じフォルダか `PATH` から `amux-todo` と `amux-github` を探して起動します。
 3つを `PATH` の通った同じフォルダに置きます。
 
 ```sh

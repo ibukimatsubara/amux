@@ -15,6 +15,10 @@
 #include <string.h>
 #include <unistd.h>
 
+#ifdef __APPLE__
+#include <libproc.h>
+#endif
+
 #include "tmux.h"
 
 /* TODO item status. */
@@ -1407,17 +1411,52 @@ todo_find_window(struct session *s, int64_t id)
 	return (NULL);
 }
 
-static char *
-todo_amux_path(void)
+/* The absolute path of the running amux, or NULL. */
+char *
+todo_self_path(void)
 {
 	char	path[PATH_MAX];
+#ifdef __APPLE__
+	if (proc_pidpath(getpid(), path, sizeof path) > 0)
+		return (xstrdup(path));
+#elif defined(__linux__)
 	ssize_t	n;
 
 	n = readlink("/proc/self/exe", path, sizeof path - 1);
-	if (n <= 0)
-		return (xstrdup(getprogname()));
-	path[n] = '\0';
-	return (xstrdup(path));
+	if (n > 0) {
+		path[n] = '\0';
+		return (xstrdup(path));
+	}
+#endif
+	return (NULL);
+}
+
+/* A program installed next to amux, or NULL. */
+char *
+todo_sibling_path(const char *name)
+{
+	char	*self, *slash, *path;
+
+	if ((self = todo_self_path()) == NULL)
+		return (NULL);
+	if ((slash = strrchr(self, '/')) != NULL)
+		*slash = '\0';
+	xasprintf(&path, "%s/%s", self, name);
+	free(self);
+	if (access(path, X_OK) == 0)
+		return (path);
+	free(path);
+	return (NULL);
+}
+
+static char *
+todo_amux_path(void)
+{
+	char	*path;
+
+	if ((path = todo_self_path()) != NULL)
+		return (path);
+	return (xstrdup(getprogname()));
 }
 
 static char *
@@ -1672,22 +1711,10 @@ const struct cmd_entry cmd_todo_entry = {
 static char *
 todo_server_path(void)
 {
-#ifdef __linux__
-	char	 resolved[PATH_MAX], *copy, *slash;
-	ssize_t	 n;
+	char	*path;
 
-	if ((n = readlink("/proc/self/exe", resolved,
-	    sizeof resolved - 1)) != -1) {
-		resolved[n] = '\0';
-		if ((slash = strrchr(resolved, '/')) != NULL) {
-			*slash = '\0';
-			xasprintf(&copy, "%s/amux-todo", resolved);
-			if (access(copy, X_OK) == 0)
-				return (copy);
-			free(copy);
-		}
-	}
-#endif
+	if ((path = todo_sibling_path("amux-todo")) != NULL)
+		return (path);
 	return (xstrdup("amux-todo"));
 }
 

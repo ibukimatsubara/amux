@@ -85,7 +85,7 @@ wait_for '$AMUX has-session -t myproj 2>/dev/null' "no myproj session"
 ID=$($AMUX show -v -t myproj @project_id)
 
 wait_for 'grep "\"set_projects\"" "$DIR/requests" | tail -1 |
-	grep -q "\"id\":\"$ID\",\"dir\":\"$HOME/myproj\""' \
+	grep -q "\"id\":\"$ID\",\"dir\":\"$(cd "$HOME/myproj" && pwd -P)\""' \
 	"the new project was not handed to amux-github"
 
 $AMUX set -w -t myproj @ai_state replied || exit 1
