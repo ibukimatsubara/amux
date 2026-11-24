@@ -163,21 +163,21 @@ check_fail "can't find window: -foo" "alpha:-foo"
 
 # --- combined and empty forms ---------------------------------------------
 #
-# Empty targets use the current pane from TMUX_PANE when there is no client.
+# Empty targets use the current pane from AMUX_PANE when there is no client.
 # This keeps the test independent of the best-session fallback.
 check_ok select-window -t alpha:0
 pane=$($TMUX display-message -p -t alpha:0 '#{pane_id}')
-TMUX_PANE=$pane check "" "alpha" '#{session_name}'	# empty target is current
-TMUX_PANE=$pane check "" "alpha:0" '#{session_name}:#{window_index}'
-TMUX_PANE=$pane check ":shell" "alpha:2" '#{session_name}:#{window_index}'
+AMUX_PANE=$pane check "" "alpha" '#{session_name}'	# empty target is current
+AMUX_PANE=$pane check "" "alpha:0" '#{session_name}:#{window_index}'
+AMUX_PANE=$pane check ":shell" "alpha:2" '#{session_name}:#{window_index}'
 check "alpha:shell.0" "alpha:2" '#{session_name}:#{window_index}'
-TMUX_PANE=$pane check "alpha:.0" "alpha:0" '#{session_name}:#{window_index}'	# empty window part
+AMUX_PANE=$pane check "alpha:.0" "alpha:0" '#{session_name}:#{window_index}'	# empty window part
 
 # --- bare-name fallbacks --------------------------------------------------
 #
 # A bare pane target that is not a pane falls back to a window, then to a
 # session, using the current session (alpha).
-TMUX_PANE=$pane check "editor" "0" '#{window_index}'	# bare window name
+AMUX_PANE=$pane check "editor" "0" '#{window_index}'	# bare window name
 check "beta" "beta" '#{session_name}'			# bare session name
 
 # --- whole-target special tokens ------------------------------------------
@@ -214,12 +214,12 @@ check_ok rename-window -t beta:1 bw1
 check_ok select-window -t beta:0
 
 # An empty session part is the current session.
-TMUX_PANE=$pane
-export TMUX_PANE
+AMUX_PANE=$pane
+export AMUX_PANE
 check_ok rename-window -t ':@' colon-form
 check "alpha:0" "colon-form" '#{window_name}'
 check_ok rename-window -t alpha:0 editor
-unset TMUX_PANE
+unset AMUX_PANE
 
 # --- CMD_FIND_WINDOW_INDEX rejects a pane part ----------------------------
 out=$($TMUX new-window -d -t 'alpha:1.%0' 2>&1)
