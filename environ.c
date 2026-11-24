@@ -275,11 +275,14 @@ environ_for_session(struct session *s, int no_TERM)
 	environ_clear(env, "LISTEN_FDNAMES");
 #endif
 
+	environ_unset(env, "TMUX");
+	environ_unset(env, "TMUX_PANE");
+
 	if (s != NULL)
 		idx = s->id;
 	else
 		idx = -1;
-	environ_set(env, "TMUX", 0, "%s,%ld,%d", socket_path, (long)getpid(),
+	environ_set(env, "AMUX", 0, "%s,%ld,%d", socket_path, (long)getpid(),
 	    idx);
 
 	return (env);

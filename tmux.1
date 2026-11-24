@@ -15,13 +15,13 @@
 .\" OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 .\"
 .Dd $Mdocdate: November 23 2026 $
-.Dt TMUX 1
+.Dt AMUX 1
 .Os
 .Sh NAME
-.Nm tmux
+.Nm amux
 .Nd terminal multiplexer
 .Sh SYNOPSIS
-.Nm tmux
+.Nm amux
 .Bk -words
 .Op Fl 2CDhlNuVv
 .Op Fl c Ar shell\-command
@@ -138,11 +138,11 @@ Specify an alternative configuration file.
 By default,
 .Nm
 loads the system configuration file from
-.Pa @SYSCONFDIR@/tmux.conf ,
+.Pa @SYSCONFDIR@/amux.conf ,
 if present, then looks for a user configuration file at
-.Pa \[ti]/.tmux.conf
+.Pa \[ti]/.amux.conf
 or
-.Pa $XDG_CONFIG_HOME/tmux/tmux.conf .
+.Pa $XDG_CONFIG_HOME/amux/amux.conf .
 .Pp
 The configuration file is a set of
 .Nm
@@ -174,13 +174,13 @@ servers to be run.
 Unlike
 .Fl S
 a full path is not necessary: the sockets are all created in a directory
-.Pa tmux\-UID
+.Pa amux\-UID
 under the directory given by
 .Ev TMUX_TMPDIR
 or in
 .Pa /tmp .
 The
-.Pa tmux\-UID
+.Pa amux\-UID
 directory is created by
 .Nm
 and must not be world readable, writable or executable.
@@ -933,7 +933,7 @@ in the
 .Nm
 server.
 The pane ID is passed to the child process of the pane in the
-.Ev TMUX_PANE
+.Ev AMUX_PANE
 environment variable.
 IDs may be displayed using the
 .Ql session_id ,
@@ -8151,7 +8151,7 @@ session option may be used to update the session environment from the client
 when a new session is created or an old reattached.
 .Nm
 also initialises the
-.Ev TMUX
+.Ev AMUX
 variable with some internal information to allow commands to be executed
 from inside, and the
 .Ev TERM
@@ -9521,14 +9521,14 @@ and
 options.
 .El
 .Sh FILES
-.Bl -tag -width "@SYSCONFDIR@/tmux.confXXX" -compact
-.It Pa \[ti]/.tmux.conf
-.It Pa $XDG_CONFIG_HOME/tmux/tmux.conf
-.It Pa \[ti]/.config/tmux/tmux.conf
+.Bl -tag -width "@SYSCONFDIR@/amux.confXXX" -compact
+.It Pa \[ti]/.amux.conf
+.It Pa $XDG_CONFIG_HOME/amux/amux.conf
+.It Pa \[ti]/.config/amux/amux.conf
 Default
 .Nm
 configuration file.
-.It Pa @SYSCONFDIR@/tmux.conf
+.It Pa @SYSCONFDIR@/amux.conf
 System-wide configuration file.
 .El
 .Sh EXAMPLES

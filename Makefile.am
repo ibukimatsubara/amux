@@ -11,7 +11,7 @@ dist_EXTRA_tmux_SOURCES = compat/*.[ch]
 # Preprocessor flags.
 AM_CPPFLAGS += @XOPEN_DEFINES@ \
 	-DTMUX_VERSION='"@VERSION@"' \
-	-DTMUX_CONF='"$(sysconfdir)/tmux.conf:~/.tmux.conf:$$XDG_CONFIG_HOME/tmux/tmux.conf:~/.config/tmux/tmux.conf"' \
+	-DTMUX_CONF='"$(sysconfdir)/amux.conf:~/.amux.conf:$$XDG_CONFIG_HOME/amux/amux.conf:~/.config/amux/amux.conf"' \
 	-DTMUX_LOCK_CMD='"@DEFAULT_LOCK_CMD@"' \
 	-DTMUX_TERM='"@DEFAULT_TERM@"' \
 	-DTMUX_MOUSE=1
@@ -304,17 +304,20 @@ endif
 
 # Install tmux.1 in the right format.
 install-exec-hook:
+	prog="`echo tmux | sed '$(transform)'`"; \
+	man_sed="s|@SYSCONFDIR@|$(sysconfdir)|g; s|\$$ tmux |\$$ $$prog |g; s|\.tmux\.conf|.$$prog.conf|g"; \
 	if test x@MANFORMAT@ = xmdoc; then \
-		sed -e "s|@SYSCONFDIR@|$(sysconfdir)|g" $(srcdir)/tmux.1 \
+		sed -e "$$man_sed" $(srcdir)/tmux.1 \
 			>$(srcdir)/tmux.1.mdoc; \
 	else \
-		sed -e "s|@SYSCONFDIR@|$(sysconfdir)|g" $(srcdir)/tmux.1| \
+		sed -e "$$man_sed" $(srcdir)/tmux.1| \
 			$(AWK) -f $(srcdir)/mdoc2man.awk >$(srcdir)/tmux.1.man; \
-	fi
-	$(mkdir_p) $(DESTDIR)$(mandir)/man1
+	fi; \
+	$(mkdir_p) $(DESTDIR)$(mandir)/man1; \
 	$(INSTALL_DATA) $(srcdir)/tmux.1.@MANFORMAT@ \
-		$(DESTDIR)$(mandir)/man1/tmux.1
+		$(DESTDIR)$(mandir)/man1/$$prog.1
 
 # And uninstall it.
 uninstall-hook:
-	rm -f $(DESTDIR)$(mandir)/man1/tmux.1
+	prog="`echo tmux | sed '$(transform)'`"; \
+	rm -f $(DESTDIR)$(mandir)/man1/$$prog.1
