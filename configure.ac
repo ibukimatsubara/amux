@@ -3,6 +3,13 @@
 AC_INIT([tmux], next-3.9)
 AC_PREREQ([2.60])
 
+# Install as amux by default, but respect an explicit --program-* option.
+if test "x$program_transform_name" = "xs,x,x," &&
+    test "x$program_prefix" = "xNONE" &&
+    test "x$program_suffix" = "xNONE"; then
+	program_transform_name='s,^tmux$,amux,'
+fi
+
 AC_CONFIG_AUX_DIR(etc)
 AC_CONFIG_LIBOBJ_DIR(compat)
 AM_INIT_AUTOMAKE([foreign subdir-objects])
