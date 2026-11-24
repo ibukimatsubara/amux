@@ -4012,6 +4012,25 @@ Move to the previous window in the session.
 With
 .Fl a ,
 move to the previous window with an alert.
+.Tg project
+.It Xo Ic project
+.Cm add
+.Ar directory
+.Xc
+Register
+.Ar directory
+as a project.
+A relative
+.Ar directory
+is resolved against the working directory of the client.
+The project is saved by the
+.Nm
+TODO server and a session named after the last part of
+.Ar directory
+is created in it with the
+.Ql @project_id
+option.
+The command returns without waiting for the session to be created.
 .Tg renamew
 .It Xo Ic rename\-window
 .Op Fl t Ar target\-window

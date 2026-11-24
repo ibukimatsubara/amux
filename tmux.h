@@ -4418,6 +4418,7 @@ void			 hyperlinks_free(struct hyperlinks *);
 /* todo.c */
 void		 todo_start(void);
 void		 todo_reload_settings(void);
+void		 todo_add_project(const char *);
 u_int		 todo_width(struct client *);
 char		*todo_get(struct client *, struct session *);
 

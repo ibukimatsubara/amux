@@ -100,6 +100,9 @@ static struct bufferevent	*todo_event;
 static struct event		 todo_retry;
 static int			 todo_fd = -1;
 
+static char			**todo_pending_projects;
+static u_int			  todo_pending_project_count;
+
 struct todo_add_data {
 	int64_t			 project_id;
 };
@@ -130,6 +133,14 @@ static char	*todo_json_escape(const char *);
 static void printflike(1, 2) todo_send(const char *, ...);
 static void	todo_send_add(int64_t, const char *);
 static void	todo_send_status(int64_t, enum todo_status);
+static void	todo_send_add_project(const char *);
+static void	todo_queue_project(const char *);
+static void	todo_flush_projects(void);
+static void	todo_spawn_server(void);
+static char	*todo_server_path(void);
+static void	todo_project_update(struct json_node *);
+static void	todo_ensure_session(int64_t, const char *, const char *);
+static struct session *todo_find_project_session(int64_t);
 static void	todo_move(struct client *, int, int);
 static void	todo_cycle(struct client *);
 static void	todo_prompt_add(struct client *);
@@ -539,13 +550,13 @@ todo_status_parse(const char *name, enum todo_status *status)
 }
 
 static char *
-todo_title_decode(const char *title)
+todo_string_decode(const char *value)
 {
 	const char	*cp;
 	char		*out, *p;
 
-	p = out = xmalloc(strlen(title) + 1);
-	for (cp = title; *cp != '\0'; cp++) {
+	p = out = xmalloc(strlen(value) + 1);
+	for (cp = value; *cp != '\0'; cp++) {
 		/* json_parse leaves string escapes in place. */
 		if (*cp == '\\' && cp[1] != '\0')
 			cp++;
@@ -553,6 +564,75 @@ todo_title_decode(const char *title)
 	}
 	*p = '\0';
 	return (out);
+}
+
+static struct session *
+todo_find_project_session(int64_t project_id)
+{
+	struct session	*s;
+	int64_t		 id;
+
+	RB_FOREACH(s, sessions, &sessions) {
+		if (todo_project_id(s, &id) && id == project_id)
+			return (s);
+	}
+	return (NULL);
+}
+
+static void
+todo_ensure_session(int64_t project_id, const char *name, const char *dir)
+{
+	struct session		*s;
+	struct options		*oo;
+	struct environ		*env;
+	struct spawn_context	 sc = { 0 };
+	char			*cause = NULL, *sname;
+
+	if (project_id < 1 || *name == '\0' || *dir == '\0')
+		return;
+	if (todo_find_project_session(project_id) != NULL)
+		return;
+	if ((sname = clean_name(name, 0)) == NULL)
+		return;
+	if (session_find(sname) != NULL) {
+		free(sname);
+		return;
+	}
+
+	oo = options_create(global_s_options);
+	env = environ_create();
+	s = session_create(NULL, sname, dir, env, oo, NULL);
+	free(sname);
+	options_set_string(s->options, "@project_id", 0, "%lld",
+	    (long long)project_id);
+
+	sc.s = s;
+	sc.idx = -1;
+	if (spawn_window(&sc, &cause) == NULL) {
+		session_destroy(s, 0, __func__);
+		free(cause);
+		return;
+	}
+	events_fire_session("session-created", s);
+	server_redraw_session_group(s);
+}
+
+static void
+todo_project_update(struct json_node *project)
+{
+	const char	*name, *dir;
+	char		*name_copy, *dir_copy;
+	int64_t		 id;
+
+	if (json_find_number(project, "id", &id, NULL) != 0 ||
+	    json_find_string(project, "name", &name, NULL) != 0 ||
+	    json_find_string(project, "dir", &dir, NULL) != 0)
+		return;
+	name_copy = todo_string_decode(name);
+	dir_copy = todo_string_decode(dir);
+	todo_ensure_session(id, name_copy, dir_copy);
+	free(name_copy);
+	free(dir_copy);
 }
 
 static void
@@ -591,7 +671,7 @@ todo_update(int64_t project_id, struct json_node *todos)
 
 		todo = xmalloc(sizeof *todo);
 		todo->id = id;
-		todo->title = todo_title_decode(title);
+		todo->title = todo_string_decode(title);
 		todo->status = st;
 		TAILQ_INSERT_TAIL(&p->todos, todo, entry);
 	}
@@ -601,18 +681,27 @@ todo_update(int64_t project_id, struct json_node *todos)
 static void
 todo_handle_line(const char *line)
 {
-	struct json_node	*root, *todos;
+	struct json_node	*root, *array, *node, *project;
 	const char		*event;
 	int64_t			 project_id;
 
 	if ((root = json_parse(line, NULL)) == NULL)
 		return;
 
-	if (json_find_string(root, "event", &event, NULL) == 0 &&
-	    strcmp(event, "todos") == 0 &&
-	    json_find_number(root, "project_id", &project_id, NULL) == 0 &&
-	    json_find_array(root, "todos", &todos, NULL) == 0)
-		todo_update(project_id, todos);
+	if (json_find_string(root, "event", &event, NULL) == 0) {
+		if (strcmp(event, "todos") == 0 &&
+		    json_find_number(root, "project_id", &project_id,
+		    NULL) == 0 &&
+		    json_find_array(root, "todos", &array, NULL) == 0)
+			todo_update(project_id, array);
+		else if (strcmp(event, "projects") == 0 &&
+		    json_find_array(root, "projects", &array, NULL) == 0) {
+			for (node = json_array_first(array); node != NULL;
+			    node = json_array_next(node))
+				todo_project_update(node);
+		}
+	} else if (json_find_object(root, "project", &project, NULL) == 0)
+		todo_project_update(project);
 	json_destroy_node(root);
 }
 
@@ -648,6 +737,8 @@ todo_connect(void)
 	char			*path;
 	int			 fd;
 
+	if (todo_event != NULL)
+		return;
 	if (socket_path == NULL ||
 	    (slash = strrchr(socket_path, '/')) == NULL)
 		goto fail;
@@ -679,6 +770,7 @@ todo_connect(void)
 	}
 	bufferevent_enable(todo_event, EV_READ|EV_WRITE);
 	todo_send("{\"op\":\"subscribe\"}\n");
+	todo_flush_projects();
 
 	free(path);
 	return;
@@ -900,6 +992,51 @@ todo_send_add(int64_t project_id, const char *title)
 }
 
 static void
+todo_send_add_project(const char *dir)
+{
+	char	*escaped;
+
+	escaped = todo_json_escape(dir);
+	todo_send("{\"op\":\"add_project\",\"dir\":\"%s\"}\n", escaped);
+	free(escaped);
+}
+
+static void
+todo_queue_project(const char *dir)
+{
+	todo_pending_projects = xreallocarray(todo_pending_projects,
+	    todo_pending_project_count + 1, sizeof *todo_pending_projects);
+	todo_pending_projects[todo_pending_project_count++] = xstrdup(dir);
+}
+
+static void
+todo_flush_projects(void)
+{
+	u_int	i;
+
+	for (i = 0; i < todo_pending_project_count; i++) {
+		todo_send_add_project(todo_pending_projects[i]);
+		free(todo_pending_projects[i]);
+	}
+	free(todo_pending_projects);
+	todo_pending_projects = NULL;
+	todo_pending_project_count = 0;
+}
+
+void
+todo_add_project(const char *dir)
+{
+	if (todo_event == NULL) {
+		todo_connect();
+		if (todo_event == NULL) {
+			todo_queue_project(dir);
+			return;
+		}
+	}
+	todo_send_add_project(dir);
+}
+
+static void
 todo_send_status(int64_t id, enum todo_status status)
 {
 	todo_send("{\"op\":\"set_status\",\"id\":%lld,\"status\":\"%s\"}\n",
@@ -1065,10 +1202,49 @@ const struct cmd_entry cmd_todo_entry = {
 	.exec = cmd_todo_exec
 };
 
+static char *
+todo_server_path(void)
+{
+#ifdef __linux__
+	char	 resolved[PATH_MAX], *copy, *slash;
+	ssize_t	 n;
+
+	if ((n = readlink("/proc/self/exe", resolved,
+	    sizeof resolved - 1)) != -1) {
+		resolved[n] = '\0';
+		if ((slash = strrchr(resolved, '/')) != NULL) {
+			*slash = '\0';
+			xasprintf(&copy, "%s/amux-todo", resolved);
+			if (access(copy, X_OK) == 0)
+				return (copy);
+			free(copy);
+		}
+	}
+#endif
+	return (xstrdup("amux-todo"));
+}
+
+static void
+todo_spawn_server(void)
+{
+	char	*path;
+	char	*argv[3];
+
+	path = todo_server_path();
+	argv[0] = path;
+	argv[1] = (char *)"serve";
+	argv[2] = NULL;
+	if (job_run(NULL, 2, argv, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+	    JOB_NOWAIT, -1, -1) == NULL)
+		log_debug("could not start amux-todo");
+	free(path);
+}
+
 void
 todo_start(void)
 {
 	evtimer_set(&todo_retry, todo_retry_callback, NULL);
 	todo_reload_settings();
+	todo_spawn_server();
 	todo_connect();
 }
