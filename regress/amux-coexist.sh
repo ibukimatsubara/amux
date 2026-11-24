@@ -38,7 +38,8 @@ fail()
 echo 'set -g @amux_conf yes' >"$OUT/.amux.conf"
 echo 'set -g @tmux_conf yes' >"$OUT/.tmux.conf"
 
-$TEST_TMUX new -d "env >$OUT/env; sleep 60" || fail "new-session failed"
+$TEST_TMUX new -d "env >$OUT/env.tmp && mv $OUT/env.tmp $OUT/env; sleep 60" || \
+	fail "new-session failed"
 [ -S "$SOCK" ] || fail "no socket at $SOCK"
 
 wait_until [ -s "$OUT/env" ] || fail "pane did not write its environment"

@@ -303,19 +303,20 @@ endif
 
 # Install tmux.1 in the right format.
 install-exec-hook:
-	man_name="`echo tmux | sed '$(transform)'`.1"; \
+	prog="`echo tmux | sed '$(transform)'`"; \
+	man_sed="s|@SYSCONFDIR@|$(sysconfdir)|g; s|\$$ tmux |\$$ $$prog |g; s|\.tmux\.conf|.$$prog.conf|g"; \
 	if test x@MANFORMAT@ = xmdoc; then \
-		sed -e "s|@SYSCONFDIR@|$(sysconfdir)|g" $(srcdir)/tmux.1 \
+		sed -e "$$man_sed" $(srcdir)/tmux.1 \
 			>$(srcdir)/tmux.1.mdoc; \
 	else \
-		sed -e "s|@SYSCONFDIR@|$(sysconfdir)|g" $(srcdir)/tmux.1| \
+		sed -e "$$man_sed" $(srcdir)/tmux.1| \
 			$(AWK) -f $(srcdir)/mdoc2man.awk >$(srcdir)/tmux.1.man; \
 	fi; \
 	$(mkdir_p) $(DESTDIR)$(mandir)/man1; \
 	$(INSTALL_DATA) $(srcdir)/tmux.1.@MANFORMAT@ \
-		$(DESTDIR)$(mandir)/man1/$$man_name
+		$(DESTDIR)$(mandir)/man1/$$prog.1
 
 # And uninstall it.
 uninstall-hook:
-	man_name="`echo tmux | sed '$(transform)'`.1"; \
-	rm -f $(DESTDIR)$(mandir)/man1/$$man_name
+	prog="`echo tmux | sed '$(transform)'`"; \
+	rm -f $(DESTDIR)$(mandir)/man1/$$prog.1
