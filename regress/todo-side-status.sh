@@ -87,6 +87,9 @@ SIDE=$($INNER show -gv side-status-width)
 ID=$($TEST_AMUX_TODO add proj "second task" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
 wait_screen "second task"
 
+$TEST_AMUX_TODO add proj 'say "hi" \ #1' >/dev/null || fail "add failed"
+wait_screen 'say "hi" \\ #1'
+
 $INNER new-window -t proj "exec sleep 100" || exit 1
 $INNER select-window -t proj:1 || exit 1
 sleep 0.2

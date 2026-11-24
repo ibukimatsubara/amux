@@ -156,6 +156,9 @@ todo_handle_line(const char *line)
 			else
 				evbuffer_add(buffer, "[ ] ", 4);
 			for (; *title != '\0'; title++) {
+				/* json_parse leaves string escapes in place. */
+				if (*title == '\\' && title[1] != '\0')
+					title++;
 				if (*title == '#')
 					evbuffer_add(buffer, "#", 1);
 				evbuffer_add(buffer, title, 1);
