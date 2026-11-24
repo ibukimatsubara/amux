@@ -39,6 +39,8 @@ enum todo_action {
 	TODO_ACTION_NEXT,
 	TODO_ACTION_ADD,
 	TODO_ACTION_CYCLE,
+	TODO_ACTION_OPEN,
+	TODO_ACTION_BACK,
 	TODO_ACTION_COUNT
 };
 
@@ -49,17 +51,23 @@ static const char *todo_action_names[] = {
 	"right",
 	"next",
 	"add",
-	"cycle"
+	"cycle",
+	"open",
+	"back"
 };
 
-static const char *todo_action_defaults[] = {
-	"j",
-	"k",
-	"h",
-	"l",
-	"Tab",
-	"a",
-	"Space"
+#define TODO_KEYS_MAX 3
+
+static const char *todo_action_defaults[TODO_ACTION_COUNT][TODO_KEYS_MAX] = {
+	{ "j" },
+	{ "k" },
+	{ "h" },
+	{ "l" },
+	{ "Tab" },
+	{ "a" },
+	{ "Space" },
+	{ "Enter" },
+	{ "C-]", "C-q", "M-q" }
 };
 
 #define TODO_COLUMNS		4
@@ -88,7 +96,7 @@ RB_GENERATE_STATIC(todo_projects, todo_project, entry, todo_project_cmp);
 
 /* TODO settings from settings.json. */
 struct todo_settings {
-	key_code	keys[TODO_ACTION_COUNT];
+	key_code	keys[TODO_ACTION_COUNT][TODO_KEYS_MAX];
 	u_int		width_percent;
 };
 
@@ -132,6 +140,10 @@ static void	todo_send_add(int64_t, const char *);
 static void	todo_send_status(int64_t, enum todo_status);
 static void	todo_move(struct client *, int, int);
 static void	todo_cycle(struct client *);
+static struct todo *todo_selected(struct client *);
+static struct winlink *todo_find_window(struct session *, int64_t);
+static void	todo_open(struct client *, struct cmdq_item *);
+static void	todo_back(struct client *);
 static void	todo_prompt_add(struct client *);
 static enum prompt_result todo_add_callback(struct client *, void *,
 		    const char *, enum prompt_key_result);
@@ -698,11 +710,17 @@ todo_retry_callback(__unused int fd, __unused short events, __unused void *data)
 static void
 todo_settings_defaults(void)
 {
-	u_int	i;
+	u_int	i, j;
 
 	for (i = 0; i < TODO_ACTION_COUNT; i++) {
-		todo_settings.keys[i] =
-		    key_string_lookup_string(todo_action_defaults[i]);
+		for (j = 0; j < TODO_KEYS_MAX; j++) {
+			if (todo_action_defaults[i][j] == NULL)
+				todo_settings.keys[i][j] = KEYC_NONE;
+			else {
+				todo_settings.keys[i][j] = key_string_lookup_string(
+				    todo_action_defaults[i][j]);
+			}
+		}
 	}
 	todo_settings.width_percent = TODO_WIDTH_DEFAULT;
 }
@@ -713,18 +731,31 @@ todo_settings_parse(struct json_node *root)
 	struct json_node	*keys;
 	const char		*value;
 	key_code		 key;
+	char			*copy, *cp;
 	int64_t			 width;
-	u_int			 i;
+	u_int			 i, j;
 
 	if (json_find_object(root, "keys", &keys, NULL) == 0) {
 		for (i = 0; i < TODO_ACTION_COUNT; i++) {
 			if (json_find_string(keys, todo_action_names[i],
 			    &value, NULL) != 0)
 				continue;
-			key = key_string_lookup_string(value);
-			if (key == KEYC_UNKNOWN || key == KEYC_NONE)
-				continue;
-			todo_settings.keys[i] = key;
+			for (j = 0; j < TODO_KEYS_MAX; j++)
+				todo_settings.keys[i][j] = KEYC_NONE;
+			copy = xstrdup(value);
+			j = 0;
+			for (cp = strsep(&copy, " \t"); cp != NULL;
+			    cp = strsep(&copy, " \t")) {
+				if (*cp == '\0')
+					continue;
+				if (j == TODO_KEYS_MAX)
+					break;
+				key = key_string_lookup_string(cp);
+				if (key == KEYC_UNKNOWN || key == KEYC_NONE)
+					continue;
+				todo_settings.keys[i][j++] = key;
+			}
+			free(copy);
 		}
 	}
 	if (json_find_number(root, "todo_width_percent", &width, NULL) == 0 &&
@@ -773,36 +804,50 @@ static void
 todo_unbind_keys(void)
 {
 	key_code	key;
-	u_int		i;
+	u_int		i, j;
 
 	for (i = 0; i < TODO_ACTION_COUNT; i++) {
-		key = todo_settings.keys[i];
-		if (key == KEYC_NONE || key == KEYC_UNKNOWN)
-			continue;
-		key_bindings_remove("root", key);
+		for (j = 0; j < TODO_KEYS_MAX; j++) {
+			key = todo_settings.keys[i][j];
+			if (key == KEYC_NONE || key == KEYC_UNKNOWN)
+				continue;
+			key_bindings_remove("root", key);
+		}
 	}
+}
+
+static void
+todo_bind_key(enum todo_action action, key_code key)
+{
+	struct cmd_parse_result	*pr;
+	char			*line;
+
+	xasprintf(&line, "todo %s", todo_action_names[action]);
+	pr = cmd_parse_from_string(line, NULL);
+	free(line);
+	if (pr->status != CMD_PARSE_SUCCESS) {
+		free(pr->error);
+		return;
+	}
+	if (action == TODO_ACTION_BACK)
+		key_bindings_add("root", key, NULL, 0, pr->cmdlist);
+	else
+		key_bindings_add_todo("root", key, 0, pr->cmdlist);
 }
 
 static void
 todo_bind_keys(void)
 {
-	struct cmd_parse_result	*pr;
-	key_code		 key;
-	char			*line;
-	u_int			 i;
+	key_code	key;
+	u_int		i, j;
 
 	for (i = 0; i < TODO_ACTION_COUNT; i++) {
-		key = todo_settings.keys[i];
-		if (key == KEYC_NONE || key == KEYC_UNKNOWN)
-			continue;
-		xasprintf(&line, "todo %s", todo_action_names[i]);
-		pr = cmd_parse_from_string(line, NULL);
-		free(line);
-		if (pr->status != CMD_PARSE_SUCCESS) {
-			free(pr->error);
-			continue;
+		for (j = 0; j < TODO_KEYS_MAX; j++) {
+			key = todo_settings.keys[i][j];
+			if (key == KEYC_NONE || key == KEYC_UNKNOWN)
+				continue;
+			todo_bind_key(i, key);
 		}
-		key_bindings_add("root", key, NULL, 0, pr->cmdlist);
 	}
 }
 
@@ -952,25 +997,10 @@ todo_move(struct client *c, int dcolumn, int drow)
 static void
 todo_cycle(struct client *c)
 {
-	struct todo_project	*p;
-	struct todo		*t = NULL;
-	int64_t			 project_id;
-	u_int			 row = 0;
+	struct todo		*t;
 	enum todo_status	 status;
 
-	if (c == NULL || c->session == NULL || c->todo_column != 0)
-		return;
-	todo_clamp_selection(c);
-	if (!todo_project_id(c->session, &project_id))
-		return;
-	p = todo_find_project(project_id);
-	if (p == NULL)
-		return;
-	TAILQ_FOREACH(t, &p->todos, entry) {
-		if (row == c->todo_row)
-			break;
-		row++;
-	}
+	t = todo_selected(c);
 	if (t == NULL)
 		return;
 
@@ -988,6 +1018,100 @@ todo_cycle(struct client *c)
 	t->status = status;
 	todo_send_status(t->id, status);
 	c->flags |= CLIENT_REDRAWSTATUS;
+}
+
+static struct todo *
+todo_selected(struct client *c)
+{
+	struct todo_project	*p;
+	struct todo		*t;
+	int64_t			 project_id;
+	u_int			 row = 0;
+
+	if (c == NULL || c->session == NULL || c->todo_column != 0)
+		return (NULL);
+	todo_clamp_selection(c);
+	if (!todo_project_id(c->session, &project_id))
+		return (NULL);
+	p = todo_find_project(project_id);
+	if (p == NULL)
+		return (NULL);
+	TAILQ_FOREACH(t, &p->todos, entry) {
+		if (row == c->todo_row)
+			return (t);
+		row++;
+	}
+	return (NULL);
+}
+
+static struct winlink *
+todo_find_window(struct session *s, int64_t id)
+{
+	struct winlink		*wl;
+	const char		*value, *errstr;
+	long long		 number;
+
+	RB_FOREACH(wl, winlinks, &s->windows) {
+		if (options_get_only(wl->window->options, "@todo_id") == NULL)
+			continue;
+		value = options_get_string(wl->window->options, "@todo_id");
+		number = strtonum(value, 0, LLONG_MAX, &errstr);
+		if (errstr == NULL && number == id)
+			return (wl);
+	}
+	return (NULL);
+}
+
+static void
+todo_open(struct client *c, struct cmdq_item *item)
+{
+	struct session		*s = c->session;
+	struct spawn_context	 sc = { 0 };
+	struct environ		*env;
+	struct winlink		*wl;
+	struct todo		*t;
+	char			*cause = NULL, **argv;
+
+	t = todo_selected(c);
+	if (t == NULL)
+		return;
+
+	wl = todo_find_window(s, t->id);
+	if (wl == NULL) {
+		argv = xcalloc(2, sizeof *argv);
+		argv[0] = xstrdup("claude");
+		env = environ_create();
+		sc.item = item;
+		sc.s = s;
+		sc.tc = c;
+		sc.argc = 1;
+		sc.argv = argv;
+		sc.environ = env;
+		sc.idx = -1;
+		sc.cwd = s->cwd;
+		wl = spawn_window(&sc, &cause);
+		cmd_free_argv(sc.argc, sc.argv);
+		environ_free(env);
+		if (wl == NULL) {
+			cmdq_error(item, "create window failed: %s", cause);
+			free(cause);
+			return;
+		}
+		options_set_string(wl->window->options, "@todo_id", 0, "%lld",
+		    (long long)t->id);
+		server_redraw_session_group(s);
+	} else if (session_set_current(s, wl) == 0)
+		server_redraw_session(s);
+
+	s->curw->window->latest = c;
+	recalculate_sizes();
+	c->flags |= CLIENT_TODO_WINDOW;
+}
+
+static void
+todo_back(struct client *c)
+{
+	c->flags &= ~CLIENT_TODO_WINDOW;
 }
 
 static enum prompt_result
@@ -1048,6 +1172,10 @@ cmd_todo_exec(struct cmd *self, struct cmdq_item *item)
 		todo_prompt_add(c);
 	else if (strcmp(action, "cycle") == 0)
 		todo_cycle(c);
+	else if (strcmp(action, "open") == 0)
+		todo_open(c, item);
+	else if (strcmp(action, "back") == 0)
+		todo_back(c);
 	else
 		return (CMD_RETURN_ERROR);
 	return (CMD_RETURN_NORMAL);
