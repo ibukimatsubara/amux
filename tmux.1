@@ -1857,6 +1857,23 @@ opens a window running
 .Ic claude
 for the selected TODO in the session's path, or selects its existing window,
 and gives the keys to that window.
+It starts
+.Ic claude
+with
+.Fl -settings
+hooks for
+.Ql UserPromptSubmit ,
+.Ql Notification
+and
+.Ql Stop
+which set the window user option
+.Ql @ai_state
+to
+.Ql working ,
+.Ql waiting
+or
+.Ql replied .
+The user's Claude Code settings are not changed.
 .Ic back
 gives the keys back to the TODO side status without passing the key to the
 window.
@@ -5812,6 +5829,18 @@ that window.
 The window has the user option
 .Ql @todo_id
 set to the TODO's ID.
+The card shows the state of that window:
+.Ql working
+is shown as
+.Ql 作業中 ,
+.Ql waiting
+as
+.Ql 確認待ち
+and
+.Ql replied
+as
+.Ql 返答済み .
+The state is not saved and goes away with the window.
 The back keys return the keys to the TODO side status.
 .It Ic side\-status\-style Ar style
 Set the style of the side status line.
