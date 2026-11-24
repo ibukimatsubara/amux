@@ -1,0 +1,597 @@
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
+use std::env;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::io::AsRawFd;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Status {
+    Todo,
+    Doing,
+    Done,
+}
+
+impl Status {
+    fn as_str(self) -> &'static str {
+        match self {
+            Status::Todo => "todo",
+            Status::Doing => "doing",
+            Status::Done => "done",
+        }
+    }
+
+    fn from_db(value: &str) -> Status {
+        match value {
+            "todo" => Status::Todo,
+            "doing" => Status::Doing,
+            "done" => Status::Done,
+            other => panic!("unknown status in database: {other}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct Todo {
+    id: i64,
+    project_id: i64,
+    title: String,
+    status: Status,
+    created_at: u64,
+    updated_at: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum Request {
+    Add { project_id: i64, title: String },
+    List { project_id: i64 },
+    SetStatus { id: i64, status: Status },
+    Subscribe,
+}
+
+#[derive(Serialize)]
+struct TodoResponse<'a> {
+    ok: bool,
+    todo: &'a Todo,
+}
+
+#[derive(Serialize)]
+struct TodosResponse<'a> {
+    ok: bool,
+    todos: &'a [Todo],
+}
+
+#[derive(Serialize)]
+struct ErrorResponse<'a> {
+    ok: bool,
+    error: &'a str,
+}
+
+// Serialize a project's todos directly, without copying them into a new Vec.
+struct ProjectTodos<'a> {
+    todos: &'a BTreeMap<i64, Todo>,
+    project_id: i64,
+}
+
+impl Serialize for ProjectTodos<'_> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.collect_seq(
+            self.todos
+                .values()
+                .filter(|todo| todo.project_id == self.project_id),
+        )
+    }
+}
+
+#[derive(Serialize)]
+struct TodosEvent<'a> {
+    event: &'static str,
+    project_id: i64,
+    todos: ProjectTodos<'a>,
+}
+
+struct State {
+    todos: BTreeMap<i64, Todo>,
+    next_todo_id: i64,
+    subscribers: Vec<Sender<Todo>>,
+}
+
+fn main() {
+    let mut args = env::args().skip(1);
+    let command = args.next().unwrap_or_else(|| usage());
+    let code = match command.as_str() {
+        "serve" => match serve() {
+            Ok(()) => 0,
+            Err(err) => {
+                eprintln!("amux-todo: {err}");
+                1
+            }
+        },
+        "add" => {
+            let project_id = args.next().unwrap_or_else(|| usage());
+            let project_id: i64 = project_id.parse().unwrap_or_else(|_| usage());
+            if project_id < 1 {
+                usage();
+            }
+            let title = args.next().unwrap_or_else(|| usage());
+            run_client(json!({"op": "add", "project_id": project_id, "title": title}))
+        }
+        "list" => {
+            let project_id = args.next().unwrap_or_else(|| usage());
+            let project_id: i64 = project_id.parse().unwrap_or_else(|_| usage());
+            if project_id < 1 {
+                usage();
+            }
+            run_client(json!({"op": "list", "project_id": project_id}))
+        }
+        "set" => {
+            let id = args.next().unwrap_or_else(|| usage());
+            let id: i64 = id.parse().unwrap_or_else(|_| usage());
+            if id < 1 {
+                usage();
+            }
+            let status = args.next().unwrap_or_else(|| usage());
+            run_client(json!({"op": "set_status", "id": id, "status": status}))
+        }
+        _ => usage(),
+    };
+    process::exit(code);
+}
+
+fn usage() -> ! {
+    eprintln!("usage: amux-todo serve");
+    eprintln!("       amux-todo add <project_id> <title>");
+    eprintln!("       amux-todo list <project_id>");
+    eprintln!("       amux-todo set <id> <status>");
+    process::exit(2);
+}
+
+fn run_client(request: serde_json::Value) -> i32 {
+    let path = socket_path();
+    let mut stream = match UnixStream::connect(&path) {
+        Ok(stream) => stream,
+        Err(err) => {
+            eprintln!("amux-todo: connect {}: {err}", path.display());
+            return 1;
+        }
+    };
+
+    let mut line = serde_json::to_vec(&request).expect("request serializes");
+    line.push(b'\n');
+    if let Err(err) = stream.write_all(&line).and_then(|()| stream.flush()) {
+        eprintln!("amux-todo: send: {err}");
+        return 1;
+    }
+
+    let mut response = String::new();
+    match BufReader::new(stream).read_line(&mut response) {
+        Ok(0) => {
+            eprintln!("amux-todo: receive: connection closed");
+            return 1;
+        }
+        Ok(_) => {}
+        Err(err) => {
+            eprintln!("amux-todo: receive: {err}");
+            return 1;
+        }
+    }
+    let mut stdout = io::stdout().lock();
+    let _ = stdout.write_all(response.as_bytes());
+    let _ = stdout.flush();
+
+    match serde_json::from_str::<serde_json::Value>(&response) {
+        Ok(value) if value["ok"] == false => 1,
+        Ok(_) => 0,
+        Err(_) => 1,
+    }
+}
+
+fn socket_path() -> PathBuf {
+    let base = env::var_os("TMUX_TMPDIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    let uid = unsafe { libc::getuid() };
+    base.join(format!("amux-{uid}")).join("todo.sock")
+}
+
+fn db_path() -> PathBuf {
+    PathBuf::from(env::var_os("HOME").expect("HOME is not set")).join(".local/state/amux/todo.db")
+}
+
+fn ensure_socket_dir(path: &Path) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        if !dir.exists() {
+            fs::DirBuilder::new().mode(0o700).create(dir)?;
+        }
+    }
+    Ok(())
+}
+
+fn ensure_parent(path: &Path) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    Ok(())
+}
+
+fn lock_db(path: &Path) -> io::Result<File> {
+    let mut lock_path = path.as_os_str().to_owned();
+    lock_path.push(".lock");
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .open(PathBuf::from(lock_path))?;
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(lock)
+}
+
+fn serve() -> Result<(), Box<dyn std::error::Error>> {
+    let db_path = db_path();
+    ensure_parent(&db_path)?;
+    let _lock = match lock_db(&db_path) {
+        Ok(lock) => lock,
+        Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+            return Err("already running".into());
+        }
+        Err(err) => return Err(err.into()),
+    };
+
+    let socket_path = socket_path();
+    if socket_path.exists() {
+        if UnixStream::connect(&socket_path).is_ok() {
+            return Err("already running".into());
+        }
+        fs::remove_file(&socket_path)?;
+    }
+    ensure_socket_dir(&socket_path)?;
+
+    let conn = Connection::open(&db_path)?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.busy_timeout(Duration::from_millis(100))?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS todos (
+            id INTEGER PRIMARY KEY,
+            project_id INTEGER NOT NULL,
+            title TEXT NOT NULL,
+            status TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )",
+    )?;
+    let (todos, next_todo_id) = load(&conn)?;
+
+    let (save_tx, save_rx) = mpsc::channel();
+    thread::spawn(move || saver(conn, save_rx));
+
+    let state = Arc::new(Mutex::new(State {
+        todos,
+        next_todo_id,
+        subscribers: Vec::new(),
+    }));
+
+    let listener = UnixListener::bind(&socket_path)?;
+    for stream in listener.incoming() {
+        match stream {
+            Ok(stream) => {
+                let state = Arc::clone(&state);
+                let save_tx = save_tx.clone();
+                thread::spawn(move || {
+                    if let Err(err) = handle_connection(stream, state, save_tx) {
+                        eprintln!("amux-todo: connection: {err}");
+                    }
+                });
+            }
+            Err(err) => eprintln!("amux-todo: accept: {err}"),
+        }
+    }
+    Ok(())
+}
+
+fn load(conn: &Connection) -> rusqlite::Result<(BTreeMap<i64, Todo>, i64)> {
+    let mut todos = BTreeMap::new();
+    let mut max_todo_id = 0;
+    let mut stmt = conn.prepare(
+        "SELECT id, project_id, title, status, created_at, updated_at
+         FROM todos ORDER BY id",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        let status: String = row.get(3)?;
+        Ok(Todo {
+            id: row.get(0)?,
+            project_id: row.get(1)?,
+            title: row.get(2)?,
+            status: Status::from_db(&status),
+            created_at: row.get(4)?,
+            updated_at: row.get(5)?,
+        })
+    })?;
+    for row in rows {
+        let todo = row?;
+        max_todo_id = max_todo_id.max(todo.id);
+        todos.insert(todo.id, todo);
+    }
+
+    Ok((todos, max_todo_id + 1))
+}
+
+fn saver(mut conn: Connection, rx: Receiver<Todo>) {
+    let mut pending: Vec<Todo> = Vec::new();
+    loop {
+        if pending.is_empty() {
+            match rx.recv() {
+                Ok(todo) => pending.push(todo),
+                Err(_) => return,
+            }
+        }
+        pending.extend(rx.try_iter());
+        match save_batch(&mut conn, &pending) {
+            Ok(()) => pending.clear(),
+            Err(err) => {
+                eprintln!("amux-todo: save: {err}; retrying");
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+}
+
+fn save_batch(conn: &mut Connection, batch: &[Todo]) -> rusqlite::Result<()> {
+    let tx = conn.transaction()?;
+    for todo in batch {
+        tx.execute(
+            "INSERT INTO todos (id, project_id, title, status, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET
+                project_id = excluded.project_id,
+                title = excluded.title,
+                status = excluded.status,
+                created_at = excluded.created_at,
+                updated_at = excluded.updated_at",
+            params![
+                todo.id,
+                todo.project_id,
+                &todo.title,
+                todo.status.as_str(),
+                todo.created_at,
+                todo.updated_at
+            ],
+        )?;
+    }
+    tx.commit()
+}
+
+fn handle_connection(
+    stream: UnixStream,
+    state: Arc<Mutex<State>>,
+    save_tx: Sender<Todo>,
+) -> io::Result<()> {
+    let mut reader = BufReader::new(stream.try_clone()?);
+    // A subscribed connection only carries events back, so its writes get no reply line.
+    let mut writer = Some(stream);
+    let mut line = String::new();
+
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            return Ok(());
+        }
+
+        let request = match serde_json::from_str::<Request>(&line) {
+            Ok(request) => request,
+            Err(err) => {
+                reply(
+                    &mut writer,
+                    &json!({"ok": false, "error": format!("invalid request: {err}")}),
+                )?;
+                continue;
+            }
+        };
+
+        match request {
+            Request::Add { project_id, title } => {
+                let result = {
+                    let mut guard = state.lock().unwrap();
+                    if project_id < 1 {
+                        Err(format!("project_id {project_id} is out of range"))
+                    } else if title.is_empty() {
+                        Err("title is empty".to_string())
+                    } else {
+                        let now = now();
+                        let todo = Todo {
+                            id: guard.next_todo_id,
+                            project_id,
+                            title,
+                            status: Status::Todo,
+                            created_at: now,
+                            updated_at: now,
+                        };
+                        guard.next_todo_id += 1;
+                        guard.todos.insert(todo.id, todo.clone());
+                        publish(&mut guard, &todo);
+                        let _ = save_tx.send(todo.clone());
+                        Ok(todo)
+                    }
+                };
+                match result {
+                    Ok(todo) => reply(
+                        &mut writer,
+                        &TodoResponse { ok: true, todo: &todo },
+                    )?,
+                    Err(error) => reply(
+                        &mut writer,
+                        &ErrorResponse {
+                            ok: false,
+                            error: &error,
+                        },
+                    )?,
+                }
+            }
+            Request::List { project_id } => {
+                if project_id < 1 {
+                    let error = format!("project_id {project_id} is out of range");
+                    reply(
+                        &mut writer,
+                        &ErrorResponse {
+                            ok: false,
+                            error: &error,
+                        },
+                    )?;
+                    continue;
+                }
+                let todos: Vec<Todo> = {
+                    let guard = state.lock().unwrap();
+                    guard
+                        .todos
+                        .values()
+                        .filter(|todo| todo.project_id == project_id)
+                        .cloned()
+                        .collect()
+                };
+                reply(
+                    &mut writer,
+                    &TodosResponse {
+                        ok: true,
+                        todos: &todos,
+                    },
+                )?;
+            }
+            Request::SetStatus { id, status } => {
+                let result = {
+                    let mut guard = state.lock().unwrap();
+                    if id < 1 {
+                        Err(format!("id {id} is out of range"))
+                    } else {
+                        let updated = match guard.todos.get_mut(&id) {
+                            Some(todo) => {
+                                todo.status = status;
+                                todo.updated_at = now();
+                                Some(todo.clone())
+                            }
+                            None => None,
+                        };
+                        match updated {
+                            Some(todo) => {
+                                publish(&mut guard, &todo);
+                                let _ = save_tx.send(todo.clone());
+                                Ok(todo)
+                            }
+                            None => Err(format!("todo {id} not found")),
+                        }
+                    }
+                };
+                match result {
+                    Ok(todo) => reply(
+                        &mut writer,
+                        &TodoResponse { ok: true, todo: &todo },
+                    )?,
+                    Err(error) => reply(
+                        &mut writer,
+                        &ErrorResponse {
+                            ok: false,
+                            error: &error,
+                        },
+                    )?,
+                }
+            }
+            Request::Subscribe => {
+                if let Some(stream) = writer.take() {
+                    subscribe(stream, &state);
+                }
+            }
+        }
+    }
+}
+
+fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) {
+    let (tx, rx) = mpsc::channel::<Todo>();
+    // Keep a snapshot in the subscriber thread so publishing a change only clones
+    // the changed todo instead of the project's whole list on the request thread.
+    let mut local = {
+        let mut guard = state.lock().unwrap();
+        let local = guard.todos.clone();
+        guard.subscribers.push(tx);
+        local
+    };
+
+    thread::spawn(move || {
+        let project_ids: BTreeSet<i64> = local
+            .values()
+            .map(|todo| todo.project_id)
+            .collect();
+        for project_id in project_ids {
+            if send_todos(&mut stream, &local, project_id).is_err() {
+                return;
+            }
+        }
+        while let Ok(todo) = rx.recv() {
+            let project_id = todo.project_id;
+            local.insert(todo.id, todo);
+            if send_todos(&mut stream, &local, project_id).is_err() {
+                break;
+            }
+        }
+    });
+}
+
+fn send_todos(
+    stream: &mut UnixStream,
+    todos: &BTreeMap<i64, Todo>,
+    project_id: i64,
+) -> io::Result<()> {
+    let event = TodosEvent {
+        event: "todos",
+        project_id,
+        todos: ProjectTodos { todos, project_id },
+    };
+    send_json(stream, &event)
+}
+
+fn publish(state: &mut State, todo: &Todo) {
+    if state.subscribers.is_empty() {
+        return;
+    }
+    state
+        .subscribers
+        .retain(|subscriber| subscriber.send(todo.clone()).is_ok());
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn reply<T: Serialize>(writer: &mut Option<UnixStream>, value: &T) -> io::Result<()> {
+    match writer {
+        Some(stream) => send_json(stream, value),
+        None => Ok(()),
+    }
+}
+
+fn send_json<T: Serialize>(stream: &mut UnixStream, value: &T) -> io::Result<()> {
+    let mut line = serde_json::to_vec(value).map_err(io::Error::other)?;
+    line.push(b'\n');
+    stream.write_all(&line)?;
+    stream.flush()
+}

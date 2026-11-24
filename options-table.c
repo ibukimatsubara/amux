@@ -293,6 +293,10 @@ static const char *options_table_status_format_default[] = {
 		"}" \
 	"}"
 
+/* amux: the side status line is the session's TODO list. */
+#define OPTIONS_TABLE_SIDE_STATUS_TODO \
+	"#{session_todos}"
+
 /* Helpers for hook options. */
 #define OPTIONS_TABLE_HOOK(hook_name, default_value, hook_text) \
 	{ .name = hook_name, \
@@ -1098,7 +1102,7 @@ const struct options_table_entry options_table[] = {
 	  .type = OPTIONS_TABLE_CHOICE,
 	  .scope = OPTIONS_TABLE_SESSION,
 	  .choices = options_table_side_status_list,
-	  .default_num = 0,
+	  .default_num = 1,
 	  .text = "Whether to draw a vertical status line at the left or "
 		  "right of the terminal."
 	},
@@ -1106,7 +1110,7 @@ const struct options_table_entry options_table[] = {
 	{ .name = "side-status-format",
 	  .type = OPTIONS_TABLE_STRING,
 	  .scope = OPTIONS_TABLE_SESSION,
-	  .default_str = OPTIONS_TABLE_SIDE_STATUS_FORMAT1,
+	  .default_str = OPTIONS_TABLE_SIDE_STATUS_TODO,
 	  .text = "Format for the side status line."
 	},
 
@@ -1117,15 +1121,6 @@ const struct options_table_entry options_table[] = {
 	  .flags = OPTIONS_TABLE_IS_STYLE,
 	  .separator = ",",
 	  .text = "Style of the side status line."
-	},
-
-	{ .name = "side-status-width",
-	  .type = OPTIONS_TABLE_NUMBER,
-	  .scope = OPTIONS_TABLE_SESSION,
-	  .minimum = 1,
-	  .maximum = SHRT_MAX,
-	  .default_num = 14,
-	  .text = "Width of the side status line."
 	},
 
 	{ .name = "silence-action",

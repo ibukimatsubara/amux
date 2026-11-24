@@ -109,7 +109,6 @@ status_update_cache(struct session *s)
 		s->sidestatusat = -1;
 		break;
 	}
-	s->sidestatuswidth = options_get_number(oo, "side-status-width");
 }
 
 /* Get screen line of status line. -1 means off. */
@@ -148,7 +147,7 @@ status_side_size(struct client *c)
 		return (0);
 	if (s == NULL || s->sidestatusat == -1)
 		return (0);
-	return (s->sidestatuswidth);
+	return (todo_width(c));
 }
 
 /* Get starting column of side status line. -1 means off. */
