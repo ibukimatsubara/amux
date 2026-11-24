@@ -126,6 +126,16 @@ impl Conn {
         serde_json::from_str(&line).unwrap()
     }
 
+    // The next todos event, past the project list events.
+    fn recv_todos(&mut self) -> Value {
+        loop {
+            let v = self.recv();
+            if v["event"] != "projects" {
+                return v;
+            }
+        }
+    }
+
     fn call(&mut self, v: Value) -> Value {
         self.send(&v);
         self.recv()
@@ -315,17 +325,17 @@ fn subscriber_gets_current_lists_then_changes() {
 
     let mut sub = server.connect();
     sub.send(&json!({"op": "subscribe"}));
-    let first = sub.recv();
+    let first = sub.recv_todos();
     assert_eq!(first["event"], "todos");
     assert_eq!(first["project_id"], p1);
     assert_eq!(titles(&first["todos"]), vec!["before"]);
 
     let a = c.call(json!({"op": "add", "project_id": p1, "title": "after"}));
-    let ev = sub.recv();
+    let ev = sub.recv_todos();
     assert_eq!(titles(&ev["todos"]), vec!["before", "after"]);
 
     c.call(json!({"op": "set_status", "id": a["todo"]["id"], "status": "doing"}));
-    let ev = sub.recv();
+    let ev = sub.recv_todos();
     assert_eq!(ev["todos"][1]["status"], "doing");
 }
 
@@ -336,13 +346,13 @@ fn subscriber_connection_also_takes_writes() {
     let mut sub = server.connect();
     sub.send(&json!({"op": "subscribe"}));
     sub.send(&json!({"op": "add", "project_id": 7, "title": "from the side status"}));
-    let ev = sub.recv();
+    let ev = sub.recv_todos();
     assert_eq!(ev["event"], "todos", "only events come back on a subscribed connection: {ev}");
     assert_eq!(titles(&ev["todos"]), vec!["from the side status"]);
 
     let id = ev["todos"][0]["id"].clone();
     sub.send(&json!({"op": "set_status", "id": id, "status": "doing"}));
-    let ev = sub.recv();
+    let ev = sub.recv_todos();
     assert_eq!(ev["event"], "todos", "{ev}");
     assert_eq!(ev["todos"][0]["status"], "doing");
 
@@ -390,14 +400,14 @@ fn second_server_does_not_take_over_a_running_one() {
     c.call(json!({"op": "add", "project_id": pid, "title": "before second serve"}));
     let mut sub = server.connect();
     sub.send(&json!({"op": "subscribe"}));
-    sub.recv();
+    sub.recv_todos();
 
     let out = env.command().arg("serve").output().unwrap();
     assert!(!out.status.success(), "second serve must exit: {out:?}");
 
     let a = env.run(&["add", &pid.to_string(), "after second serve"]);
     assert!(a.status.success(), "{a:?}");
-    let ev = sub.recv();
+    let ev = sub.recv_todos();
     assert_eq!(
         titles(&ev["todos"]),
         vec!["before second serve", "after second serve"],
@@ -533,4 +543,61 @@ fn out_of_range_project_id_is_refused_and_later_todos_are_saved() {
     let server = env.start();
     let l = server.connect().call(json!({"op": "list", "project_id": 1}));
     assert_eq!(titles(&l["todos"]), vec!["kept"]);
+}
+
+#[test]
+fn projects_are_added_once_per_folder_and_survive_restart() {
+    let env = Env::new("projects");
+    let dir = env.home.join("Code/myproj");
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = dir.to_str().unwrap().to_string();
+    let first;
+    {
+        let mut server = env.start();
+        let mut c = server.connect();
+        let r = c.call(json!({"op": "add_project", "dir": dir}));
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(r["project"]["name"], "myproj", "{r}");
+        assert_eq!(r["project"]["dir"], dir.as_str(), "{r}");
+        first = r["project"]["id"].as_i64().unwrap();
+        assert!(first >= 1);
+
+        let again = c.call(json!({"op": "add_project", "dir": dir}));
+        assert_eq!(again["project"]["id"], first, "same folder, same project: {again}");
+
+        let l = c.call(json!({"op": "list_projects"}));
+        assert_eq!(l["projects"].as_array().unwrap().len(), 1, "{l}");
+        thread::sleep(Duration::from_millis(300));
+        server.kill();
+    }
+    let server = env.start();
+    let l = server.connect().call(json!({"op": "list_projects"}));
+    assert_eq!(l["projects"][0]["id"], first, "{l}");
+    assert_eq!(l["projects"][0]["name"], "myproj", "{l}");
+}
+
+#[test]
+fn subscriber_gets_the_project_list_and_its_changes() {
+    let env = Env::new("projsub");
+    let server = env.start();
+    let mut sub = server.connect();
+    sub.send(&json!({"op": "subscribe"}));
+    let mut added = false;
+    for _ in 0..10 {
+        let ev = sub.recv();
+        if ev["event"] != "projects" {
+            continue;
+        }
+        if !added {
+            assert_eq!(ev["projects"].as_array().unwrap().len(), 0, "{ev}");
+            server
+                .connect()
+                .call(json!({"op": "add_project", "dir": "/tmp/projsub-a"}));
+            added = true;
+            continue;
+        }
+        assert_eq!(ev["projects"][0]["name"], "projsub-a", "{ev}");
+        return;
+    }
+    panic!("no projects event after add_project");
 }

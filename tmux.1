@@ -1608,10 +1608,14 @@ object mapping
 .Ql right ,
 .Ql next ,
 .Ql add ,
-.Ql cycle
+.Ql cycle ,
+.Ql open ,
+.Ql back
 and
 .Ql menu
 to keys.
+.Ql back
+may list several keys separated by spaces.
 The default keys are
 .Ql j ,
 .Ql k ,
@@ -1619,7 +1623,9 @@ The default keys are
 .Ql l ,
 .Ql Tab ,
 .Ql a ,
-.Ql Space
+.Ql Space ,
+.Ql Enter ,
+.Ql C-] C-q M-q
 and
 .Ql m .
 The previous TODO keys are removed and all clients are redrawn.
@@ -1845,11 +1851,21 @@ is one of
 .Ql next ,
 .Ql add ,
 .Ql cycle ,
+.Ql open ,
+.Ql back ,
 .Ql menu ,
 .Ql merge ,
 .Ql close
 or
 .Ql approve .
+.Ic open
+opens a window running
+.Ic claude
+for the selected TODO in the session's path, or selects its existing window,
+and gives the keys to that window.
+.Ic back
+gives the keys back to the TODO side status without passing the key to the
+window.
 .Ic menu
 opens the GitHub action menu for the selected card.
 .Ic merge ,
@@ -4025,6 +4041,25 @@ Move to the previous window in the session.
 With
 .Fl a ,
 move to the previous window with an alert.
+.Tg project
+.It Xo Ic project
+.Cm add
+.Ar directory
+.Xc
+Register
+.Ar directory
+as a project.
+A relative
+.Ar directory
+is resolved against the working directory of the client.
+The project is saved by the
+.Nm
+TODO server and a session named after the last part of
+.Ar directory
+is created in it with the
+.Ql @project_id
+option.
+The command returns without waiting for the session to be created.
 .Tg renamew
 .It Xo Ic rename\-window
 .Op Fl t Ar target\-window
@@ -5802,6 +5837,14 @@ The width of the TODO side status is set by
 in
 .Pa \[ti]/.config/amux/settings.json
 and defaults to 67 percent of the terminal width.
+Pressing the open key on a card opens a window running
+.Ic claude
+in the session's path, or selects its existing window, and gives the keys to
+that window.
+The window has the user option
+.Ql @todo_id
+set to the TODO's ID.
+The back keys return the keys to the TODO side status.
 .It Ic side\-status\-style Ar style
 Set the style of the side status line.
 For how to specify

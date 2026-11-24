@@ -52,13 +52,28 @@ struct Todo {
     updated_at: u64,
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct Project {
+    id: i64,
+    name: String,
+    dir: String,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request {
     Add { project_id: i64, title: String },
     List { project_id: i64 },
     SetStatus { id: i64, status: Status },
+    AddProject { dir: String },
+    ListProjects,
     Subscribe,
+}
+
+#[derive(Clone)]
+enum Change {
+    Todo(Todo),
+    Project(Project),
 }
 
 #[derive(Serialize)]
@@ -77,6 +92,24 @@ struct TodosResponse<'a> {
 struct ErrorResponse<'a> {
     ok: bool,
     error: &'a str,
+}
+
+#[derive(Serialize)]
+struct ProjectResponse<'a> {
+    ok: bool,
+    project: &'a Project,
+}
+
+#[derive(Serialize)]
+struct ProjectsResponse<'a> {
+    ok: bool,
+    projects: &'a [Project],
+}
+
+#[derive(Serialize)]
+struct ProjectsEvent<'a> {
+    event: &'static str,
+    projects: Vec<&'a Project>,
 }
 
 // Serialize a project's todos directly, without copying them into a new Vec.
@@ -108,7 +141,9 @@ struct TodosEvent<'a> {
 struct State {
     todos: BTreeMap<i64, Todo>,
     next_todo_id: i64,
-    subscribers: Vec<Sender<Todo>>,
+    projects: BTreeMap<i64, Project>,
+    next_project_id: i64,
+    subscribers: Vec<Sender<Change>>,
 }
 
 fn main() {
@@ -277,9 +312,15 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
             status TEXT NOT NULL,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS projects (
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            dir TEXT NOT NULL UNIQUE
         )",
     )?;
     let (todos, next_todo_id) = load(&conn)?;
+    let (projects, next_project_id) = load_projects(&conn)?;
 
     let (save_tx, save_rx) = mpsc::channel();
     thread::spawn(move || saver(conn, save_rx));
@@ -287,6 +328,8 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let state = Arc::new(Mutex::new(State {
         todos,
         next_todo_id,
+        projects,
+        next_project_id,
         subscribers: Vec::new(),
     }));
 
@@ -335,12 +378,32 @@ fn load(conn: &Connection) -> rusqlite::Result<(BTreeMap<i64, Todo>, i64)> {
     Ok((todos, max_todo_id + 1))
 }
 
-fn saver(mut conn: Connection, rx: Receiver<Todo>) {
-    let mut pending: Vec<Todo> = Vec::new();
+fn load_projects(conn: &Connection) -> rusqlite::Result<(BTreeMap<i64, Project>, i64)> {
+    let mut projects = BTreeMap::new();
+    let mut max_project_id = 0;
+    let mut stmt = conn.prepare("SELECT id, name, dir FROM projects ORDER BY id")?;
+    let rows = stmt.query_map([], |row| {
+        Ok(Project {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            dir: row.get(2)?,
+        })
+    })?;
+    for row in rows {
+        let project = row?;
+        max_project_id = max_project_id.max(project.id);
+        projects.insert(project.id, project);
+    }
+
+    Ok((projects, max_project_id + 1))
+}
+
+fn saver(mut conn: Connection, rx: Receiver<Change>) {
+    let mut pending: Vec<Change> = Vec::new();
     loop {
         if pending.is_empty() {
             match rx.recv() {
-                Ok(todo) => pending.push(todo),
+                Ok(change) => pending.push(change),
                 Err(_) => return,
             }
         }
@@ -355,27 +418,41 @@ fn saver(mut conn: Connection, rx: Receiver<Todo>) {
     }
 }
 
-fn save_batch(conn: &mut Connection, batch: &[Todo]) -> rusqlite::Result<()> {
+fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
     let tx = conn.transaction()?;
-    for todo in batch {
-        tx.execute(
-            "INSERT INTO todos (id, project_id, title, status, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(id) DO UPDATE SET
-                project_id = excluded.project_id,
-                title = excluded.title,
-                status = excluded.status,
-                created_at = excluded.created_at,
-                updated_at = excluded.updated_at",
-            params![
-                todo.id,
-                todo.project_id,
-                &todo.title,
-                todo.status.as_str(),
-                todo.created_at,
-                todo.updated_at
-            ],
-        )?;
+    for change in batch {
+        match change {
+            Change::Todo(todo) => {
+                tx.execute(
+                    "INSERT INTO todos (id, project_id, title, status, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                     ON CONFLICT(id) DO UPDATE SET
+                        project_id = excluded.project_id,
+                        title = excluded.title,
+                        status = excluded.status,
+                        created_at = excluded.created_at,
+                        updated_at = excluded.updated_at",
+                    params![
+                        todo.id,
+                        todo.project_id,
+                        &todo.title,
+                        todo.status.as_str(),
+                        todo.created_at,
+                        todo.updated_at
+                    ],
+                )?;
+            }
+            Change::Project(project) => {
+                tx.execute(
+                    "INSERT INTO projects (id, name, dir)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT(id) DO UPDATE SET
+                        name = excluded.name,
+                        dir = excluded.dir",
+                    params![project.id, &project.name, &project.dir],
+                )?;
+            }
+        }
     }
     tx.commit()
 }
@@ -383,7 +460,7 @@ fn save_batch(conn: &mut Connection, batch: &[Todo]) -> rusqlite::Result<()> {
 fn handle_connection(
     stream: UnixStream,
     state: Arc<Mutex<State>>,
-    save_tx: Sender<Todo>,
+    save_tx: Sender<Change>,
 ) -> io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     // A subscribed connection only carries events back, so its writes get no reply line.
@@ -427,8 +504,8 @@ fn handle_connection(
                         };
                         guard.next_todo_id += 1;
                         guard.todos.insert(todo.id, todo.clone());
-                        publish(&mut guard, &todo);
-                        let _ = save_tx.send(todo.clone());
+                        publish(&mut guard, &Change::Todo(todo.clone()));
+                        let _ = save_tx.send(Change::Todo(todo.clone()));
                         Ok(todo)
                     }
                 };
@@ -491,8 +568,8 @@ fn handle_connection(
                         };
                         match updated {
                             Some(todo) => {
-                                publish(&mut guard, &todo);
-                                let _ = save_tx.send(todo.clone());
+                                publish(&mut guard, &Change::Todo(todo.clone()));
+                                let _ = save_tx.send(Change::Todo(todo.clone()));
                                 Ok(todo)
                             }
                             None => Err(format!("todo {id} not found")),
@@ -513,6 +590,61 @@ fn handle_connection(
                     )?,
                 }
             }
+            Request::AddProject { dir } => {
+                if dir.is_empty() {
+                    let error = "dir is empty";
+                    reply(
+                        &mut writer,
+                        &ErrorResponse {
+                            ok: false,
+                            error: &error,
+                        },
+                    )?;
+                    continue;
+                }
+                let project = {
+                    let mut guard = state.lock().unwrap();
+                    if let Some(project) = guard
+                        .projects
+                        .values()
+                        .find(|project| project.dir == dir)
+                        .cloned()
+                    {
+                        project
+                    } else {
+                        let project = Project {
+                            id: guard.next_project_id,
+                            name: project_name(&dir),
+                            dir,
+                        };
+                        guard.next_project_id += 1;
+                        guard.projects.insert(project.id, project.clone());
+                        publish(&mut guard, &Change::Project(project.clone()));
+                        let _ = save_tx.send(Change::Project(project.clone()));
+                        project
+                    }
+                };
+                reply(
+                    &mut writer,
+                    &ProjectResponse {
+                        ok: true,
+                        project: &project,
+                    },
+                )?;
+            }
+            Request::ListProjects => {
+                let projects: Vec<Project> = {
+                    let guard = state.lock().unwrap();
+                    guard.projects.values().cloned().collect()
+                };
+                reply(
+                    &mut writer,
+                    &ProjectsResponse {
+                        ok: true,
+                        projects: &projects,
+                    },
+                )?;
+            }
             Request::Subscribe => {
                 if let Some(stream) = writer.take() {
                     subscribe(stream, &state);
@@ -523,34 +655,53 @@ fn handle_connection(
 }
 
 fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) {
-    let (tx, rx) = mpsc::channel::<Todo>();
+    let (tx, rx) = mpsc::channel::<Change>();
     // Keep a snapshot in the subscriber thread so publishing a change only clones
-    // the changed todo instead of the project's whole list on the request thread.
-    let mut local = {
+    // the changed item instead of the whole list on the request thread.
+    let (mut local, mut local_projects) = {
         let mut guard = state.lock().unwrap();
         let local = guard.todos.clone();
+        let local_projects = guard.projects.clone();
         guard.subscribers.push(tx);
-        local
+        (local, local_projects)
     };
 
     thread::spawn(move || {
-        let project_ids: BTreeSet<i64> = local
-            .values()
-            .map(|todo| todo.project_id)
-            .collect();
+        if send_projects(&mut stream, &local_projects).is_err() {
+            return;
+        }
+        let project_ids: BTreeSet<i64> = local.values().map(|todo| todo.project_id).collect();
         for project_id in project_ids {
             if send_todos(&mut stream, &local, project_id).is_err() {
                 return;
             }
         }
-        while let Ok(todo) = rx.recv() {
-            let project_id = todo.project_id;
-            local.insert(todo.id, todo);
-            if send_todos(&mut stream, &local, project_id).is_err() {
-                break;
+        while let Ok(change) = rx.recv() {
+            match change {
+                Change::Todo(todo) => {
+                    let project_id = todo.project_id;
+                    local.insert(todo.id, todo);
+                    if send_todos(&mut stream, &local, project_id).is_err() {
+                        break;
+                    }
+                }
+                Change::Project(project) => {
+                    local_projects.insert(project.id, project);
+                    if send_projects(&mut stream, &local_projects).is_err() {
+                        break;
+                    }
+                }
             }
         }
     });
+}
+
+fn send_projects(stream: &mut UnixStream, projects: &BTreeMap<i64, Project>) -> io::Result<()> {
+    let event = ProjectsEvent {
+        event: "projects",
+        projects: projects.values().collect(),
+    };
+    send_json(stream, &event)
 }
 
 fn send_todos(
@@ -566,13 +717,21 @@ fn send_todos(
     send_json(stream, &event)
 }
 
-fn publish(state: &mut State, todo: &Todo) {
+fn publish(state: &mut State, change: &Change) {
     if state.subscribers.is_empty() {
         return;
     }
     state
         .subscribers
-        .retain(|subscriber| subscriber.send(todo.clone()).is_ok());
+        .retain(|subscriber| subscriber.send(change.clone()).is_ok());
+}
+
+fn project_name(dir: &str) -> String {
+    Path::new(dir)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| dir.to_string())
 }
 
 fn now() -> u64 {
