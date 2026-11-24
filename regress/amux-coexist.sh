@@ -48,6 +48,11 @@ grep -q '^AMUX_PANE=%0$' "$OUT/env" || fail "pane has no AMUX_PANE"
 grep -q '^TMUX=' "$OUT/env" && fail "pane kept the outer TMUX"
 grep -q '^TMUX_PANE=' "$OUT/env" && fail "pane kept the outer TMUX_PANE"
 
+$TEST_TMUX -S "$SOCK" run-shell "env >$OUT/job" || fail "run-shell failed"
+grep -q '^AMUX=' "$OUT/job" || fail "job has no AMUX"
+grep -q '^TMUX=' "$OUT/job" && fail "job kept the outer TMUX"
+grep -q '^TMUX_PANE=' "$OUT/job" && fail "job kept the outer TMUX_PANE"
+
 [ "$($TEST_TMUX -S "$SOCK" show -gv @amux_conf)" = yes ] || \
 	fail "~/.amux.conf was not loaded"
 [ -z "$($TEST_TMUX -S "$SOCK" show -gqv @tmux_conf)" ] || \

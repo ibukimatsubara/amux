@@ -15,13 +15,13 @@
 .\" OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 .\"
 .Dd $Mdocdate: November 23 2026 $
-.Dt TMUX 1
+.Dt AMUX 1
 .Os
 .Sh NAME
-.Nm tmux
+.Nm amux
 .Nd terminal multiplexer
 .Sh SYNOPSIS
-.Nm tmux
+.Nm amux
 .Bk -words
 .Op Fl 2CDhlNuVv
 .Op Fl c Ar shell\-command
@@ -138,11 +138,11 @@ Specify an alternative configuration file.
 By default,
 .Nm
 loads the system configuration file from
-.Pa @SYSCONFDIR@/tmux.conf ,
+.Pa @SYSCONFDIR@/amux.conf ,
 if present, then looks for a user configuration file at
-.Pa \[ti]/.tmux.conf
+.Pa \[ti]/.amux.conf
 or
-.Pa $XDG_CONFIG_HOME/tmux/tmux.conf .
+.Pa $XDG_CONFIG_HOME/amux/amux.conf .
 .Pp
 The configuration file is a set of
 .Nm

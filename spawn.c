@@ -411,8 +411,6 @@ spawn_pane(struct spawn_context *sc, char **cause)
 
 	/* Create an environment for this pane. */
 	child = environ_for_session(s, 0);
-	environ_unset(child, "TMUX");
-	environ_unset(child, "TMUX_PANE");
 	if (sc->environ != NULL)
 		environ_copy(sc->environ, child);
 	environ_set(child, "AMUX_PANE", 0, "%%%u", new_wp->id);
