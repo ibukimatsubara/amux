@@ -51,7 +51,7 @@ static const char *options_table_status_justify_list[] = {
 	"left", "centre", "right", "absolute-centre", NULL
 };
 static const char *options_table_status_position_list[] = {
-	"top", "bottom", NULL
+	"top", "bottom", "split", NULL
 };
 static const char *options_table_side_status_list[] = {
 	"off", "left", "right", NULL
@@ -243,9 +243,9 @@ static const char *options_table_copy_mode_line_numbers_list[] = {
 		"#[norange list=on default] " \
 	"}"
 static const char *options_table_status_format_default[] = {
-	OPTIONS_TABLE_STATUS_FORMAT1,
-	OPTIONS_TABLE_STATUS_FORMAT2,
-	OPTIONS_TABLE_STATUS_FORMAT3,
+	"amux v0.1.0",
+	"#{project_tabs}",
+	"",
 	NULL
 };
 
@@ -1135,7 +1135,7 @@ const struct options_table_entry options_table[] = {
 	  .type = OPTIONS_TABLE_CHOICE,
 	  .scope = OPTIONS_TABLE_SESSION,
 	  .choices = options_table_status_list,
-	  .default_num = 1,
+	  .default_num = 3,
 	  .text = "Number of lines in the status line."
 	},
 
@@ -1222,7 +1222,7 @@ const struct options_table_entry options_table[] = {
 	  .type = OPTIONS_TABLE_CHOICE,
 	  .scope = OPTIONS_TABLE_SESSION,
 	  .choices = options_table_status_position_list,
-	  .default_num = 1,
+	  .default_num = 2,
 	  .text = "Position of the status line."
 	},
 

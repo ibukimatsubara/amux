@@ -1608,10 +1608,12 @@ object mapping
 .Ql right ,
 .Ql next ,
 .Ql add ,
+.Ql project ,
 .Ql cycle ,
-.Ql open
-and
+.Ql open ,
 .Ql back
+and
+.Ql menu
 to keys.
 .Ql back
 may list several keys separated by spaces.
@@ -1622,10 +1624,12 @@ The default keys are
 .Ql l ,
 .Ql Tab ,
 .Ql a ,
+.Ql P ,
 .Ql Space ,
-.Ql Enter
+.Ql Enter ,
+.Ql C-] C-q M-q
 and
-.Ql C-] C-q M-q .
+.Ql m .
 The previous TODO keys are removed and all clients are redrawn.
 .Pp
 .Tg rename
@@ -1848,10 +1852,15 @@ is one of
 .Ql right ,
 .Ql next ,
 .Ql add ,
+.Ql project ,
 .Ql cycle ,
-.Ql open
+.Ql open ,
+.Ql back ,
+.Ql menu ,
+.Ql merge ,
+.Ql close
 or
-.Ql back .
+.Ql approve .
 .Ic open
 opens a window running
 .Ic claude
@@ -1877,6 +1886,13 @@ The user's Claude Code settings are not changed.
 .Ic back
 gives the keys back to the TODO side status without passing the key to the
 window.
+.Ic menu
+opens the GitHub action menu for the selected card.
+.Ic merge ,
+.Ic close
+and
+.Ic approve
+are used by that menu.
 These actions are bound to the keys in
 .Pa \[ti]/.config/amux/settings.json .
 .El
@@ -4045,6 +4061,29 @@ Move to the previous window in the session.
 With
 .Fl a ,
 move to the previous window with an alert.
+.Tg project
+.It Xo Ic project
+.Cm add
+.Ar directory
+.Xc
+Register
+.Ar directory
+as a project.
+A relative
+.Ar directory
+is resolved against the working directory of the client.
+The project is saved by the
+.Nm
+TODO server and a session named after the last part of
+.Ar directory
+is created in it with the
+.Ql @project_id
+option.
+The command returns without waiting for the session to be created.
+The
+.Ql P
+key in the TODO side status prompts for a folder and registers it in the same
+way.
 .Tg renamew
 .It Xo Ic rename\-window
 .Op Fl t Ar target\-window
@@ -5870,11 +5909,19 @@ gives a status line one row in height;
 or
 .Cm 5
 more rows.
+The default is 3.
+.It Xo Ic status\-position
+.Op Cm top | bottom | split
+.Xc
+Set the position of the status line.
+.Cm split ,
+the default, puts the first two of its rows at the top of the terminal and the
+last row at the bottom.
 .It Ic status\-format[] Ar format
 Specify the format to be used for each line of the status line.
-The default first status line is built from the various individual status
-options below, the second shows the panes in the current window and the third
-the sessions.
+The default first status line shows the amux version, the second shows every
+project from the TODO server with the current project highlighted, and the
+third is empty.
 A default line may be extended rather than replaced by saving its default value
 in a user option and expanding that in the new value, for example:
 .Bd -literal -offset indent
@@ -7836,6 +7883,7 @@ The following variables are available, where appropriate:
 .It Li "pid" Ta "" Ta "Server PID"
 .It Li "prev_window_active" Ta "" Ta "1 if previous window in W: loop is active"
 .It Li "prev_window_index" Ta "" Ta "Index of previous window in W: loop"
+.It Li "project_tabs" Ta "" Ta "Projects with the current one highlighted"
 .It Li "rectangle_toggle" Ta "" Ta "1 if rectangle selection is activated"
 .It Li "refresh_active" Ta "" Ta "1 if copy mode refresh is active"
 .It Li "scroll_position" Ta "" Ta "Scroll position in copy mode"

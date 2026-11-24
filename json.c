@@ -34,6 +34,7 @@
  * - Numbers are 64-bit signed integers in base 10; there are no fractions and
  *   no exponents.
  * - There is no null, and a string may not be empty.
+ * - json_parse_extended also accepts null and scalar array members.
  * - Escapes are validated but not decoded.
  * - A key may not appear twice in the same object. Note that because escapes
  *   are not decoded, duplicate keys may go undetected.
@@ -75,6 +76,7 @@ enum json_node_type {
 	NODE_STRING,
 	NODE_NUMBER,
 	NODE_BOOLEAN,
+	NODE_NULL,
 	NODE_OBJECT,
 	NODE_ARRAY
 };
@@ -90,7 +92,10 @@ struct json_parse_ctx {
 	const char	 *input;
 	char		**cause;
 	int		  depth;
+	int		  flags;
 };
+
+#define JSON_PARSE_EXTENDED 0x1
 
 /* JSON node. */
 struct json_node {
@@ -146,10 +151,13 @@ static struct json_node	*json_parse_number(struct json_token **,
 static struct json_node	*json_parse_boolean(struct json_token **,
 			     struct json_parse_ctx *, const char *,
 			     struct json_node *);
+static struct json_node	*json_parse_null(struct json_token **,
+			     struct json_parse_ctx *, const char *,
+			     struct json_node *);
 
 /* Parse an input string into JSON. */
-struct json_node *
-json_parse(const char *input, char **cause)
+static struct json_node *
+json_parse_flags(const char *input, char **cause, int flags)
 {
 	struct json_tokens	*tokens;
 	struct json_parse_ctx	 pctx;
@@ -165,8 +173,21 @@ json_parse(const char *input, char **cause)
 	pctx.input = input;
 	pctx.cause = cause;
 	pctx.depth = 0;
+	pctx.flags = flags;
 
 	return (json_parse_tokens(&tokens, &pctx));
+}
+
+struct json_node *
+json_parse(const char *input, char **cause)
+{
+	return (json_parse_flags(input, cause, 0));
+}
+
+struct json_node *
+json_parse_extended(const char *input, char **cause)
+{
+	return (json_parse_flags(input, cause, JSON_PARSE_EXTENDED));
 }
 
 /* Returns a field node from an object node. */
@@ -508,7 +529,8 @@ json_tokenize_value(struct json_tokens *tokens, const char *loc)
 				return (-1);
 			}
 		}
-	} else if (prev->type == TOK_COLON) {
+	} else if (prev->type == TOK_COLON ||
+	    prev->type == TOK_OPENARRAY || prev->type == TOK_COMMA) {
 		do {
 			if (loc[scan] == '\0')
 				return (-1);
@@ -600,6 +622,7 @@ json_destroy_node(struct json_node *node)
 		break;
 	case NODE_NUMBER:
 	case NODE_BOOLEAN:
+	case NODE_NULL:
 		break;
 	case NODE_OBJECT:
 		RB_FOREACH_SAFE(field, json_fields, &node->fields, field1) {
@@ -636,6 +659,8 @@ json_assign_value(struct json_node *node, void *val)
 		break;
 	case NODE_BOOLEAN:
 		node->boolean = *(int *)val;
+		break;
+	case NODE_NULL:
 		break;
 	case NODE_OBJECT:
 		RB_INSERT(json_fields, &node->fields, child);
@@ -761,6 +786,11 @@ json_parse_object(struct json_token **tok, struct json_parse_ctx *pctx,
 			    isdigit(*valstr)) {
 				field = json_parse_number(tok, pctx, fkey,
 				    object);
+			} else if ((pctx->flags & JSON_PARSE_EXTENDED) &&
+			    (*tok)->len == 4 &&
+			    strncmp((char *)valstr, "null", 4) == 0) {
+				field = json_parse_null(tok, pctx, fkey,
+				    object);
 			} else {
 				field = json_parse_boolean(tok, pctx, fkey,
 				    object);
@@ -813,6 +843,7 @@ json_parse_array(struct json_token **tok, struct json_parse_ctx *pctx,
     const char *key, struct json_node *parent)
 {
 	struct json_node	*array, *member;
+	u_char			*valstr;
 
 	if ((*tok)->type != TOK_OPENARRAY)
 		return (NULL);
@@ -821,13 +852,33 @@ json_parse_array(struct json_token **tok, struct json_parse_ctx *pctx,
 	array = json_create_node(parent, NODE_ARRAY, key, NULL);
 	while ((*tok)->type != TOK_CLOSEARRAY) {
 		switch ((*tok)->type) {
+		case TOK_QUOTE:
+			if (~pctx->flags & JSON_PARSE_EXTENDED)
+				goto invalid;
+			member = json_parse_string(tok, pctx, NULL, array);
+			break;
+		case TOK_VALUE:
+			if (~pctx->flags & JSON_PARSE_EXTENDED)
+				goto invalid;
+			valstr = (u_char *)(pctx->input + (*tok)->offset);
+			if ((*valstr == '-' && isdigit(valstr[1])) ||
+			    isdigit(*valstr)) {
+				member = json_parse_number(tok, pctx, NULL,
+				    array);
+			} else if ((*tok)->len == 4 &&
+			    strncmp((char *)valstr, "null", 4) == 0) {
+				member = json_parse_null(tok, pctx, NULL,
+				    array);
+			} else {
+				member = json_parse_boolean(tok, pctx, NULL,
+				    array);
+			}
+			break;
 		case TOK_OPENOBJECT:
 			member = json_parse_object(tok, pctx, NULL, array);
 			break;
 		default:
-			json_error(pctx->cause, "invalid array member",
-			    pctx->input + (*tok)->offset);
-			goto fail;
+			goto invalid;
 		}
 		if (member == NULL)
 			goto fail;
@@ -850,6 +901,9 @@ json_parse_array(struct json_token **tok, struct json_parse_ctx *pctx,
 	(*tok)++;
 	return (array);
 
+invalid:
+	json_error(pctx->cause, "invalid array member",
+	    pctx->input + (*tok)->offset);
 fail:
 	json_destroy_node(array);
 	return (NULL);
@@ -936,6 +990,25 @@ fail:
 	return (NULL);
 }
 
+/* Parse a null value, return the node, and advance the token pointer. */
+static struct json_node *
+json_parse_null(struct json_token **tok, struct json_parse_ctx *pctx,
+    const char *key, struct json_node *parent)
+{
+	const char	*start = pctx->input + (*tok)->offset;
+	int		 len = (*tok)->len;
+
+	if (len != 4 || strncmp(start, "null", 4) != 0)
+		goto fail;
+	(*tok)++;
+
+	return (json_create_node(parent, NODE_NULL, key, NULL));
+
+fail:
+	json_error(pctx->cause, "invalid null", start);
+	return (NULL);
+}
+
 /* Append a node as JSON. */
 static void
 json_string_append(struct evbuffer *buffer, struct json_node *node)
@@ -957,6 +1030,9 @@ json_string_append(struct evbuffer *buffer, struct json_node *node)
 		else
 			s = "false";
 		evbuffer_add(buffer, s, strlen(s));
+		break;
+	case NODE_NULL:
+		evbuffer_add(buffer, "null", 4);
 		break;
 	case NODE_OBJECT:
 		evbuffer_add(buffer, "{", 1);

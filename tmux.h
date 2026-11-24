@@ -1702,7 +1702,7 @@ struct session {
 	struct winlink_stack lastw;
 	struct winlinks	 windows;
 
-	int		 statusat;
+	int		 statusat; /* -1 off, 0 top, 1 bottom, 2 split */
 	u_int		 statuslines;
 	int		 sidestatusat; /* -1 off, 0 left, 1 right */
 
@@ -3518,6 +3518,8 @@ void	 status_update_cache(struct session *);
 u_int	 status_prompt_line_at(struct client *);
 int	 status_at_line(struct client *);
 u_int	 status_line_size(struct client *);
+u_int	 status_top_size(struct client *);
+u_int	 status_bottom_size(struct client *);
 u_int	 status_side_size(struct client *);
 int	 status_side_at_column(struct client *);
 u_int	 status_side_rows(struct client *);
@@ -4421,14 +4423,38 @@ struct hyperlinks	*hyperlinks_copy(struct hyperlinks *);
 void			 hyperlinks_reset(struct hyperlinks *);
 void			 hyperlinks_free(struct hyperlinks *);
 
+/* github.c */
+struct github_card {
+	int64_t		 number;
+	char		*title;
+	int		 needs_fix;
+	char		*pending;
+	char		*failed;
+};
+void		 github_start(void);
+void		 github_stop(void);
+void		 github_projects_changed(void);
+void		 github_action(int64_t, int64_t, const char *);
+const char	*github_banner(struct session *);
+u_int		 github_card_count(struct session *, u_int);
+int		 github_card_at(struct session *, u_int, u_int,
+		     struct github_card *);
+
 /* todo.c */
 void		 todo_start(void);
 void		 todo_reload_settings(void);
+void		 todo_add_project(const char *);
+void		 todo_redraw_project(int64_t);
+int		 todo_project_id(struct session *, int64_t *);
+char		*todo_project_path(struct client *, const char *);
+char		*todo_project_tabs(struct client *, struct session *);
 u_int		 todo_width(struct client *);
 char		*todo_get(struct client *, struct session *);
 
 /* json.c */
 struct json_node	*json_parse(const char *, char **);
+/* Also accepts null and scalar array members. */
+struct json_node	*json_parse_extended(const char *, char **);
 void			 json_destroy_node(struct json_node *);
 char			*json_to_string(struct json_node *);
 struct json_node	*json_find(struct json_node *, const char *);

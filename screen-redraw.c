@@ -1871,7 +1871,6 @@ redraw_set_draw_context(struct redraw_draw_ctx *dctx,
 {
 	struct client	*c = scene->c;
 	struct session	*s = c->session;
-	struct options	*oo = s->options;
 	struct window	*w = s->curw->window;
 	struct tty	*tty = &c->tty;
 	u_int		 lines;
@@ -1884,8 +1883,8 @@ redraw_set_draw_context(struct redraw_draw_ctx *dctx,
 	dctx->active = w->active;
 	dctx->border_type = options_get_number(w->options, "pane-border-type");
 
-	lines = status_line_size(c);
-	if (options_get_number(oo, "status-position") == 0)
+	lines = status_top_size(c);
+	if (lines != 0)
 		dctx->flags |= REDRAW_STATUS_TOP;
 	dctx->status_lines = lines;
 
@@ -1974,7 +1973,7 @@ redraw_draw(struct client *c, struct window_pane *wp, int flags)
 	struct screen		*sl;
 	struct redraw_scene	*scene;
 	struct window_pane	*loop;
-	u_int			 width, i, y, lines, side_width;
+	u_int			 width, i, y, side_width;
 	int			 side_x;
 	struct redraw_span	*first;
 	int			 redraw;
@@ -2110,16 +2109,20 @@ redraw_draw(struct client *c, struct window_pane *wp, int flags)
 	}
 
 	if (flags & REDRAW_STATUS) {
-		lines = dctx.status_lines;
-		if (c->message_string != NULL || c->prompt != NULL)
-			lines = (lines == 0 ? 1 : lines);
-		if (dctx.flags & REDRAW_STATUS_TOP)
-			y = 0;
-		else
-			y = c->tty.sy - lines;
+		u_int	 top = status_top_size(c);
+		u_int	 bottom = status_bottom_size(c);
+
+		if (c->message_string != NULL || c->prompt != NULL) {
+			if (top + bottom == 0)
+				bottom = 1;
+		}
 		sl = c->status.active;
-		for (i = 0; i < lines; i++)
-			tty_draw_line(tty, sl, 0, i, tty->sx, 0, y + i, NULL);
+		for (i = 0; i < top; i++)
+			tty_draw_line(tty, sl, 0, i, tty->sx, 0, i, NULL);
+		for (i = 0; i < bottom; i++) {
+			tty_draw_line(tty, sl, 0, top + i, tty->sx, 0,
+			    c->tty.sy - bottom + i, NULL);
+		}
 	}
 
 #ifdef ENABLE_IMAGES

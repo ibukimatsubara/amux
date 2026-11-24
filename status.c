@@ -93,10 +93,8 @@ status_update_cache(struct session *s)
 	s->statuslines = options_get_number(oo, "status");
 	if (s->statuslines == 0)
 		s->statusat = -1;
-	else if (options_get_number(oo, "status-position") == 0)
-		s->statusat = 0;
 	else
-		s->statusat = 1;
+		s->statusat = options_get_number(oo, "status-position");
 
 	switch (options_get_number(oo, "side-status")) {
 	case 1:
@@ -119,9 +117,43 @@ status_at_line(struct client *c)
 
 	if (c->flags & (CLIENT_STATUSOFF|CLIENT_CONTROL))
 		return (-1);
+	if (s->statusat == 2)
+		return (0);
 	if (s->statusat != 1)
 		return (s->statusat);
 	return (c->tty.sy - status_line_size(c));
+}
+
+/* Get size of the top part of the status line. */
+u_int
+status_top_size(struct client *c)
+{
+	struct session	*s = c->session;
+	u_int		 lines = status_line_size(c);
+
+	if (lines == 0 || s == NULL)
+		return (0);
+	if (s->statusat == 0)
+		return (lines);
+	if (s->statusat == 1)
+		return (0);
+	return (lines - status_bottom_size(c));
+}
+
+/* Get size of the bottom part of the status line. */
+u_int
+status_bottom_size(struct client *c)
+{
+	struct session	*s = c->session;
+	u_int		 lines = status_line_size(c);
+
+	if (lines == 0 || s == NULL)
+		return (0);
+	if (s->statusat == 0)
+		return (0);
+	if (s->statusat == 1)
+		return (lines);
+	return (1);
 }
 
 /* Get size of status line for client's session. 0 means off. */
@@ -180,12 +212,19 @@ u_int
 status_prompt_line_at(struct client *c)
 {
 	struct session	*s = c->session;
-	u_int		 line, lines;
+	u_int		 line, lines, top, bottom;
 
 	lines = status_line_size(c);
 	if (lines == 0)
 		return (0);
 	line = options_get_number(s->options, "message-line");
+	if (s->statusat == 2) {
+		top = status_top_size(c);
+		bottom = status_bottom_size(c);
+		if (line >= bottom)
+			line = bottom - 1;
+		return (top + line);
+	}
 	if (line >= lines)
 		return (lines - 1);
 	return (line);
@@ -842,9 +881,18 @@ static u_int
 status_prompt_screen_line(struct client *c)
 {
 	struct tty	*tty = &c->tty;
-	u_int		 n;
+	struct session	*s = c->session;
+	u_int		 n, line, top, bottom;
 
-	if (options_get_number(c->session->options, "status-position") == 0)
+	if (s->statusat == 2) {
+		line = status_prompt_line_at(c);
+		top = status_top_size(c);
+		bottom = status_bottom_size(c);
+		if (line < top)
+			return (line);
+		return (tty->sy - bottom + line - top);
+	}
+	if (options_get_number(s->options, "status-position") == 0)
 		return (status_prompt_line_at(c));
 	n = status_line_size(c) - status_prompt_line_at(c);
 	if (n <= tty->sy)

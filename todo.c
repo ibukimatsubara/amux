@@ -38,9 +38,11 @@ enum todo_action {
 	TODO_ACTION_RIGHT,
 	TODO_ACTION_NEXT,
 	TODO_ACTION_ADD,
+	TODO_ACTION_PROJECT,
 	TODO_ACTION_CYCLE,
 	TODO_ACTION_OPEN,
 	TODO_ACTION_BACK,
+	TODO_ACTION_MENU,
 	TODO_ACTION_COUNT
 };
 
@@ -51,9 +53,11 @@ static const char *todo_action_names[] = {
 	"right",
 	"next",
 	"add",
+	"project",
 	"cycle",
 	"open",
-	"back"
+	"back",
+	"menu"
 };
 
 #define TODO_KEYS_MAX 3
@@ -65,9 +69,11 @@ static const char *todo_action_defaults[TODO_ACTION_COUNT][TODO_KEYS_MAX] = {
 	{ "l" },
 	{ "Tab" },
 	{ "a" },
+	{ "P" },
 	{ "Space" },
 	{ "Enter" },
-	{ "C-]", "C-q", "M-q" }
+	{ "C-]", "C-q", "M-q" },
+	{ "m" }
 };
 
 #define TODO_COLUMNS		4
@@ -86,6 +92,7 @@ TAILQ_HEAD(todo_items, todo);
 /* TODOs for a project. */
 struct todo_project {
 	int64_t			 project_id;
+	char			*name;
 	struct todo_items	 todos;
 
 	RB_ENTRY(todo_project)	 entry;
@@ -108,6 +115,9 @@ static struct bufferevent	*todo_event;
 static struct event		 todo_retry;
 static int			 todo_fd = -1;
 
+static char			**todo_pending_projects;
+static u_int			  todo_pending_project_count;
+
 struct todo_add_data {
 	int64_t			 project_id;
 };
@@ -121,25 +131,39 @@ static void	todo_disconnect(void);
 static void	todo_clear(void);
 static void	todo_redraw(int64_t, int);
 static void	todo_clamp_selection(struct client *);
+static u_int	todo_column_count(struct session *, u_int);
+static u_int	todo_max_count(struct session *);
+static int	todo_selected_github(struct client *, struct github_card *,
+		    int64_t *);
 static void	todo_clamp_offset(struct client *, u_int, u_int);
 static void	todo_handle_line(const char *);
 static void	todo_update(int64_t, struct json_node *);
 static struct todo_project *todo_find_project(int64_t);
-static int	todo_project_id(struct session *, int64_t *);
 static u_int	todo_content_width(struct client *);
 static void	todo_column_widths(u_int, u_int *);
 static u_int	todo_items_count(struct todo_items *);
 static struct todo *todo_item_at(struct todo_items *, u_int);
 static const char *todo_ai_state(struct session *, int64_t);
 static u_int	todo_add_text(struct evbuffer *, const char *, u_int);
+static u_int	todo_add_literal(struct evbuffer *, const char *, u_int);
 static u_int	todo_add_card(struct evbuffer *, struct todo *, const char *,
 		    u_int);
+static u_int	todo_add_github_card(struct evbuffer *,
+		    struct github_card *, u_int);
 static void	todo_pad(struct evbuffer *, u_int, u_int);
 static void	todo_add_heading(struct evbuffer *, const char *, u_int);
 static char	*todo_json_escape(const char *);
 static void printflike(1, 2) todo_send(const char *, ...);
 static void	todo_send_add(int64_t, const char *);
 static void	todo_send_status(int64_t, enum todo_status);
+static void	todo_send_add_project(const char *);
+static void	todo_queue_project(const char *);
+static void	todo_flush_projects(void);
+static void	todo_spawn_server(void);
+static char	*todo_server_path(void);
+static void	todo_project_update(struct json_node *);
+static void	todo_ensure_session(int64_t, const char *, const char *);
+static struct session *todo_find_project_session(int64_t);
 static void	todo_move(struct client *, int, int);
 static void	todo_cycle(struct client *);
 static struct todo *todo_selected(struct client *);
@@ -149,8 +173,13 @@ static char	*todo_hook_command(const char *, const char *);
 static char	*todo_claude_settings(const char *);
 static void	todo_open(struct client *, struct cmdq_item *);
 static void	todo_back(struct client *);
+static void	todo_menu(struct client *);
+static void	todo_action(struct client *, const char *);
 static void	todo_prompt_add(struct client *);
+static void	todo_prompt_project(struct client *);
 static enum prompt_result todo_add_callback(struct client *, void *,
+		    const char *, enum prompt_key_result);
+static enum prompt_result todo_project_callback(struct client *, void *,
 		    const char *, enum prompt_key_result);
 static void	todo_add_free(void *);
 static void	todo_settings_defaults(void);
@@ -205,6 +234,7 @@ todo_clear(void)
 			free(t->title);
 			free(t);
 		}
+		free(p->name);
 		free(p);
 	}
 }
@@ -218,7 +248,38 @@ todo_find_project(int64_t project_id)
 	return (RB_FIND(todo_projects, &todo_projects, &find));
 }
 
-static int
+static u_int
+todo_column_count(struct session *s, u_int column)
+{
+	struct todo_project	*p;
+	int64_t			 project_id;
+
+	if (s == NULL || column >= TODO_COLUMNS)
+		return (0);
+	if (column != 0)
+		return (github_card_count(s, column));
+	if (!todo_project_id(s, &project_id))
+		return (0);
+	p = todo_find_project(project_id);
+	if (p == NULL)
+		return (0);
+	return (todo_items_count(&p->todos));
+}
+
+static u_int
+todo_max_count(struct session *s)
+{
+	u_int	i, count, max = 0;
+
+	for (i = 0; i < TODO_COLUMNS; i++) {
+		count = todo_column_count(s, i);
+		if (count > max)
+			max = count;
+	}
+	return (max);
+}
+
+int
 todo_project_id(struct session *s, int64_t *project_id)
 {
 	const char		*value, *errstr;
@@ -239,19 +300,9 @@ todo_project_id(struct session *s, int64_t *project_id)
 static void
 todo_clamp_selection(struct client *c)
 {
-	struct todo_project	*p;
-	struct todo		*t;
-	int64_t			 project_id;
-	u_int			 count = 0, max;
+	u_int	count, max;
 
-	if (c->session != NULL &&
-	    todo_project_id(c->session, &project_id)) {
-		p = todo_find_project(project_id);
-		if (p != NULL) {
-			TAILQ_FOREACH(t, &p->todos, entry)
-				count++;
-		}
-	}
+	count = todo_column_count(c->session, c->todo_column);
 	max = count == 0 ? 0 : count - 1;
 	if (c->todo_row > max)
 		c->todo_row = max;
@@ -298,6 +349,12 @@ todo_redraw(int64_t project_id, int all)
 		todo_clamp_selection(c);
 		c->flags |= CLIENT_REDRAWSTATUS;
 	}
+}
+
+void
+todo_redraw_project(int64_t project_id)
+{
+	todo_redraw(project_id, 0);
 }
 
 /* Get the width of the TODO side status. */
@@ -370,24 +427,46 @@ todo_ai_state(struct session *s, int64_t id)
 }
 
 static u_int
+todo_add_literal(struct evbuffer *buffer, const char *text, u_int width)
+{
+	struct evbuffer	*card;
+	const char	*cp;
+	char		*raw, *trimmed;
+	u_int		 used;
+
+	if (width == 0 || text == NULL)
+		return (0);
+	card = evbuffer_new();
+	if (card == NULL)
+		fatalx("out of memory");
+	for (cp = text; *cp != '\0'; cp++) {
+		/* format_draw reads # as the start of a style. */
+		if (*cp == '#')
+			evbuffer_add(card, "##", 2);
+		else
+			evbuffer_add(card, cp, 1);
+	}
+	raw = xmemdup(EVBUFFER_DATA(card), EVBUFFER_LENGTH(card));
+	evbuffer_free(card);
+
+	trimmed = format_trim_left(raw, width);
+	free(raw);
+	used = format_width(trimmed);
+	evbuffer_add(buffer, trimmed, strlen(trimmed));
+	free(trimmed);
+	todo_pad(buffer, used, width);
+	return (used);
+}
+
+static u_int
 todo_add_card(struct evbuffer *buffer, struct todo *todo, const char *state,
     u_int width)
 {
-	struct evbuffer	*card;
-	const char	*prefix, *cp;
-	char		*raw, *trimmed;
-	u_int		 used, state_width = 0, title_width = width;
+	const char	*prefix;
+	char		*text;
+	u_int		 used, state_width;
 
-	if (width == 0)
-		return (0);
-	if (state != NULL) {
-		/* The state replaces the status prefix so that the title and
-		 * state both fit in the column. */
-		state_width = format_width(state);
-		if (state_width > width)
-			state_width = width;
-		title_width = width - state_width;
-	} else {
+	if (state == NULL) {
 		switch (todo->status) {
 		case TODO_STATUS_DOING:
 			prefix = "[>] ";
@@ -399,39 +478,47 @@ todo_add_card(struct evbuffer *buffer, struct todo *todo, const char *state,
 			prefix = "[ ] ";
 			break;
 		}
+		xasprintf(&text, "%s%s", prefix, todo->title);
+		used = todo_add_literal(buffer, text, width);
+		free(text);
+		return (used);
 	}
 
-	card = evbuffer_new();
-	if (card == NULL)
-		fatalx("out of memory");
-	if (state == NULL)
-		evbuffer_add(card, prefix, strlen(prefix));
-	for (cp = todo->title; cp != NULL && *cp != '\0'; cp++) {
-		/* json_parse leaves string escapes in place, and format_draw
-		 * reads # as the start of a style. */
-		if (*cp == '#')
-			evbuffer_add(card, "##", 2);
-		else
-			evbuffer_add(card, cp, 1);
-	}
-	raw = xmemdup(EVBUFFER_DATA(card), EVBUFFER_LENGTH(card));
-	evbuffer_free(card);
-
-	trimmed = format_trim_left(raw, title_width);
-	free(raw);
-	used = format_width(trimmed);
-	evbuffer_add(buffer, trimmed, strlen(trimmed));
-	free(trimmed);
-	todo_pad(buffer, used, title_width);
-	if (state != NULL) {
-		trimmed = format_trim_left(state, state_width);
-		used = format_width(trimmed);
-		evbuffer_add(buffer, trimmed, strlen(trimmed));
-		free(trimmed);
-		todo_pad(buffer, title_width + used, width);
-	} else
-		todo_pad(buffer, used, width);
+	/* The state replaces the status prefix so that the title and state both
+	 * fit in the column. */
+	state_width = format_width(state);
+	if (state_width > width)
+		state_width = width;
+	todo_add_literal(buffer, todo->title, width - state_width);
+	todo_add_literal(buffer, state, state_width);
 	return (width);
+}
+
+static u_int
+todo_add_github_card(struct evbuffer *buffer, struct github_card *card,
+    u_int width)
+{
+	struct evbuffer	*text;
+	char		*raw;
+	u_int		 used;
+
+	text = evbuffer_new();
+	if (text == NULL)
+		fatalx("out of memory");
+	evbuffer_add_printf(text, "#%lld %s", (long long)card->number,
+	    card->title);
+	if (card->needs_fix)
+		evbuffer_add(text, " 修正待ち", strlen(" 修正待ち"));
+	if (card->pending != NULL)
+		evbuffer_add(text, " 操作中", strlen(" 操作中"));
+	else if (card->failed != NULL)
+		evbuffer_add_printf(text, " 失敗: %s", card->failed);
+	raw = xmemdup(EVBUFFER_DATA(text), EVBUFFER_LENGTH(text));
+	evbuffer_free(text);
+
+	used = todo_add_literal(buffer, raw, width);
+	free(raw);
+	return (used);
 }
 
 static u_int
@@ -491,6 +578,8 @@ todo_get(struct client *c, struct session *s)
 	struct evbuffer		*buffer;
 	struct todo_project	*p = NULL;
 	struct todo		*t;
+	struct github_card	 card;
+	const char		*banner;
 	int64_t			 project_id;
 	u_int			 columns[TODO_COLUMNS];
 	u_int			 width, column = 0, row = 0, i;
@@ -498,8 +587,8 @@ todo_get(struct client *c, struct session *s)
 	const char		*headings[TODO_COLUMNS] = {
 		"TODO", "実装", "レビュー", "承認済み"
 	};
-	struct todo_items	*items[TODO_COLUMNS] = { NULL };
-	u_int			 count = 0, visible = 0, limit, offset = 0, end;
+	struct todo_items	*items = NULL;
+	u_int			 count, visible = 0, limit, offset = 0, end;
 	u_int			 j;
 	int			 selected;
 
@@ -519,6 +608,13 @@ todo_get(struct client *c, struct session *s)
 			column = c->todo_column;
 			row = c->todo_row;
 		}
+
+		banner = github_banner(s);
+		if (banner != NULL) {
+			todo_add_literal(buffer, banner, width);
+			evbuffer_add(buffer, "#[nl]", strlen("#[nl]"));
+		}
+
 		for (i = 0; i < TODO_COLUMNS; i++) {
 			selected = (c != NULL && i == column);
 			if (selected) {
@@ -532,17 +628,17 @@ todo_get(struct client *c, struct session *s)
 			}
 		}
 
-		if (todo_project_id(s, &project_id))
+		if (todo_project_id(s, &project_id)) {
 			p = todo_find_project(project_id);
-		if (p != NULL)
-			items[0] = &p->todos;
-		for (i = 0; i < TODO_COLUMNS; i++) {
-			j = todo_items_count(items[i]);
-			if (j > count)
-				count = j;
+			if (p != NULL)
+				items = &p->todos;
 		}
+		count = todo_max_count(s);
 		if (c != NULL) {
-			if (status_side_rows(c) > 1)
+			if (banner != NULL) {
+				if (status_side_rows(c) > 2)
+					visible = status_side_rows(c) - 2;
+			} else if (status_side_rows(c) > 1)
 				visible = status_side_rows(c) - 1;
 			todo_clamp_offset(c, count, visible);
 			offset = c->todo_offset;
@@ -556,18 +652,25 @@ todo_get(struct client *c, struct session *s)
 		for (i = offset; i < end; i++) {
 			evbuffer_add(buffer, "#[nl]", strlen("#[nl]"));
 			for (j = 0; j < TODO_COLUMNS; j++) {
-				t = todo_item_at(items[j], i);
-				if (t == NULL) {
-					todo_pad(buffer, 0, columns[j]);
-					continue;
-				}
-				selected = (j == 0 && i == row && column == 0);
+				selected = (c != NULL && j == column &&
+				    i == row);
 				if (selected) {
 					evbuffer_add(buffer, "#[reverse]",
 					    strlen("#[reverse]"));
 				}
-				todo_add_card(buffer, t, todo_ai_state(s, t->id),
-				    columns[j]);
+				if (j == 0)
+					t = todo_item_at(items, i);
+				else
+					t = NULL;
+				if (t != NULL)
+					todo_add_card(buffer, t,
+					    todo_ai_state(s, t->id), columns[j]);
+				else if (j != 0 &&
+				    github_card_at(s, j, i, &card))
+					todo_add_github_card(buffer, &card,
+					    columns[j]);
+				else
+					todo_pad(buffer, 0, columns[j]);
 				if (selected) {
 					evbuffer_add(buffer, "#[default]",
 					    strlen("#[default]"));
@@ -576,6 +679,49 @@ todo_get(struct client *c, struct session *s)
 		}
 	}
 
+	out = xmemdup(EVBUFFER_DATA(buffer), EVBUFFER_LENGTH(buffer));
+	evbuffer_free(buffer);
+	return (out);
+}
+
+/* Build the project row: every project, with the current one reversed. */
+char *
+todo_project_tabs(struct client *c, struct session *s)
+{
+	struct evbuffer		*buffer;
+	struct todo_project	*p;
+	const char		*cp;
+	char			*out;
+	int64_t			 project_id;
+	int			 current = 0, first = 1;
+
+	if (s == NULL && c != NULL)
+		s = c->session;
+	if (s != NULL)
+		current = todo_project_id(s, &project_id);
+
+	buffer = evbuffer_new();
+	if (buffer == NULL)
+		fatalx("out of memory");
+	RB_FOREACH(p, todo_projects, &todo_projects) {
+		if (p->name == NULL || *p->name == '\0')
+			continue;
+		if (!first)
+			evbuffer_add(buffer, "  ", 2);
+		first = 0;
+		if (current && p->project_id == project_id)
+			evbuffer_add(buffer, "#[reverse]",
+			    strlen("#[reverse]"));
+		for (cp = p->name; *cp != '\0'; cp++) {
+			if (*cp == '#')
+				evbuffer_add(buffer, "##", 2);
+			else
+				evbuffer_add(buffer, cp, 1);
+		}
+		if (current && p->project_id == project_id)
+			evbuffer_add(buffer, "#[default]",
+			    strlen("#[default]"));
+	}
 	out = xmemdup(EVBUFFER_DATA(buffer), EVBUFFER_LENGTH(buffer));
 	evbuffer_free(buffer);
 	return (out);
@@ -596,13 +742,13 @@ todo_status_parse(const char *name, enum todo_status *status)
 }
 
 static char *
-todo_title_decode(const char *title)
+todo_string_decode(const char *value)
 {
 	const char	*cp;
 	char		*out, *p;
 
-	p = out = xmalloc(strlen(title) + 1);
-	for (cp = title; *cp != '\0'; cp++) {
+	p = out = xmalloc(strlen(value) + 1);
+	for (cp = value; *cp != '\0'; cp++) {
 		/* json_parse leaves string escapes in place. */
 		if (*cp == '\\' && cp[1] != '\0')
 			cp++;
@@ -610,6 +756,87 @@ todo_title_decode(const char *title)
 	}
 	*p = '\0';
 	return (out);
+}
+
+static struct session *
+todo_find_project_session(int64_t project_id)
+{
+	struct session	*s;
+	int64_t		 id;
+
+	RB_FOREACH(s, sessions, &sessions) {
+		if (todo_project_id(s, &id) && id == project_id)
+			return (s);
+	}
+	return (NULL);
+}
+
+static void
+todo_ensure_session(int64_t project_id, const char *name, const char *dir)
+{
+	struct session		*s;
+	struct options		*oo;
+	struct environ		*env;
+	struct spawn_context	 sc = { 0 };
+	char			*cause = NULL, *sname;
+
+	if (project_id < 1 || *name == '\0' || *dir == '\0')
+		return;
+	if (todo_find_project_session(project_id) != NULL)
+		return;
+	if ((sname = clean_name(name, 0)) == NULL)
+		return;
+	if (session_find(sname) != NULL) {
+		free(sname);
+		return;
+	}
+
+	oo = options_create(global_s_options);
+	env = environ_create();
+	s = session_create(NULL, sname, dir, env, oo, NULL);
+	free(sname);
+	options_set_string(s->options, "@project_id", 0, "%lld",
+	    (long long)project_id);
+
+	sc.s = s;
+	sc.idx = -1;
+	if (spawn_window(&sc, &cause) == NULL) {
+		session_destroy(s, 0, __func__);
+		free(cause);
+		return;
+	}
+	events_fire_session("session-created", s);
+	server_redraw_session_group(s);
+}
+
+static void
+todo_project_update(struct json_node *project)
+{
+	struct todo_project	*p;
+	const char		*name, *dir;
+	char			*name_copy, *dir_copy;
+	int64_t			 id;
+
+	if (json_find_number(project, "id", &id, NULL) != 0 ||
+	    json_find_string(project, "name", &name, NULL) != 0 ||
+	    json_find_string(project, "dir", &dir, NULL) != 0)
+		return;
+	name_copy = todo_string_decode(name);
+	dir_copy = todo_string_decode(dir);
+
+	p = todo_find_project(id);
+	if (p == NULL) {
+		p = xmalloc(sizeof *p);
+		p->project_id = id;
+		p->name = NULL;
+		TAILQ_INIT(&p->todos);
+		RB_INSERT(todo_projects, &todo_projects, p);
+	}
+	free(p->name);
+	p->name = name_copy;
+
+	todo_ensure_session(id, p->name, dir_copy);
+	free(dir_copy);
 }
 
 static void
@@ -626,6 +853,7 @@ todo_update(int64_t project_id, struct json_node *todos)
 	if (p == NULL) {
 		p = xmalloc(sizeof *p);
 		p->project_id = project_id;
+		p->name = NULL;
 		TAILQ_INIT(&p->todos);
 		RB_INSERT(todo_projects, &todo_projects, p);
 	}
@@ -648,7 +876,7 @@ todo_update(int64_t project_id, struct json_node *todos)
 
 		todo = xmalloc(sizeof *todo);
 		todo->id = id;
-		todo->title = todo_title_decode(title);
+		todo->title = todo_string_decode(title);
 		todo->status = st;
 		TAILQ_INSERT_TAIL(&p->todos, todo, entry);
 	}
@@ -658,18 +886,30 @@ todo_update(int64_t project_id, struct json_node *todos)
 static void
 todo_handle_line(const char *line)
 {
-	struct json_node	*root, *todos;
+	struct json_node	*root, *array, *node, *project;
 	const char		*event;
 	int64_t			 project_id;
 
 	if ((root = json_parse(line, NULL)) == NULL)
 		return;
 
-	if (json_find_string(root, "event", &event, NULL) == 0 &&
-	    strcmp(event, "todos") == 0 &&
-	    json_find_number(root, "project_id", &project_id, NULL) == 0 &&
-	    json_find_array(root, "todos", &todos, NULL) == 0)
-		todo_update(project_id, todos);
+	if (json_find_string(root, "event", &event, NULL) == 0) {
+		if (strcmp(event, "todos") == 0 &&
+		    json_find_number(root, "project_id", &project_id,
+		    NULL) == 0 &&
+		    json_find_array(root, "todos", &array, NULL) == 0)
+			todo_update(project_id, array);
+		else if (strcmp(event, "projects") == 0 &&
+		    json_find_array(root, "projects", &array, NULL) == 0) {
+			for (node = json_array_first(array); node != NULL;
+			    node = json_array_next(node))
+				todo_project_update(node);
+			todo_redraw(0, 1);
+		}
+	} else if (json_find_object(root, "project", &project, NULL) == 0) {
+		todo_project_update(project);
+		todo_redraw(0, 1);
+	}
 	json_destroy_node(root);
 }
 
@@ -705,6 +945,8 @@ todo_connect(void)
 	char			*path;
 	int			 fd;
 
+	if (todo_event != NULL)
+		return;
 	if (socket_path == NULL ||
 	    (slash = strrchr(socket_path, '/')) == NULL)
 		goto fail;
@@ -736,6 +978,7 @@ todo_connect(void)
 	}
 	bufferevent_enable(todo_event, EV_READ|EV_WRITE);
 	todo_send("{\"op\":\"subscribe\"}\n");
+	todo_flush_projects();
 
 	free(path);
 	return;
@@ -990,6 +1233,72 @@ todo_send_add(int64_t project_id, const char *title)
 }
 
 static void
+todo_send_add_project(const char *dir)
+{
+	char	*escaped;
+
+	escaped = todo_json_escape(dir);
+	todo_send("{\"op\":\"add_project\",\"dir\":\"%s\"}\n", escaped);
+	free(escaped);
+}
+
+/* Resolve a project folder the same way as "project add". */
+char *
+todo_project_path(struct client *c, const char *dir)
+{
+	char	 resolved[PATH_MAX];
+	char	*path;
+
+	if (dir == NULL || *dir == '\0')
+		return (NULL);
+	if (*dir == '/')
+		path = xstrdup(dir);
+	else {
+		xasprintf(&path, "%s/%s", server_client_get_cwd(c, NULL), dir);
+	}
+	if (realpath(path, resolved) != NULL) {
+		free(path);
+		return (xstrdup(resolved));
+	}
+	return (path);
+}
+
+static void
+todo_queue_project(const char *dir)
+{
+	todo_pending_projects = xreallocarray(todo_pending_projects,
+	    todo_pending_project_count + 1, sizeof *todo_pending_projects);
+	todo_pending_projects[todo_pending_project_count++] = xstrdup(dir);
+}
+
+static void
+todo_flush_projects(void)
+{
+	u_int	i;
+
+	for (i = 0; i < todo_pending_project_count; i++) {
+		todo_send_add_project(todo_pending_projects[i]);
+		free(todo_pending_projects[i]);
+	}
+	free(todo_pending_projects);
+	todo_pending_projects = NULL;
+	todo_pending_project_count = 0;
+}
+
+void
+todo_add_project(const char *dir)
+{
+	if (todo_event == NULL) {
+		todo_connect();
+		if (todo_event == NULL) {
+			todo_queue_project(dir);
+			return;
+		}
+	}
+	todo_send_add_project(dir);
+}
+
+static void
 todo_send_status(int64_t id, enum todo_status status)
 {
 	todo_send("{\"op\":\"set_status\",\"id\":%lld,\"status\":\"%s\"}\n",
@@ -999,11 +1308,8 @@ todo_send_status(int64_t id, enum todo_status status)
 static void
 todo_move(struct client *c, int dcolumn, int drow)
 {
-	struct todo_project	*p;
-	struct todo		*t;
-	int64_t			 project_id;
-	u_int			 count = 0, max;
-	int			 column;
+	u_int	count, max;
+	int	column;
 
 	if (c == NULL || c->session == NULL)
 		return;
@@ -1019,13 +1325,7 @@ todo_move(struct client *c, int dcolumn, int drow)
 		column = (column + 1) % TODO_COLUMNS;
 	c->todo_column = column;
 
-	if (todo_project_id(c->session, &project_id)) {
-		p = todo_find_project(project_id);
-		if (p != NULL) {
-			TAILQ_FOREACH(t, &p->todos, entry)
-				count++;
-		}
-	}
+	count = todo_column_count(c->session, column);
 	max = count == 0 ? 0 : count - 1;
 	if (drow < 0) {
 		if (c->todo_row > 0)
@@ -1250,6 +1550,70 @@ todo_prompt_add(struct client *c)
 	    todo_add_free, add, 0, PROMPT_TYPE_COMMAND);
 }
 
+static int
+todo_selected_github(struct client *c, struct github_card *card,
+    int64_t *project_id)
+{
+	if (c == NULL || c->session == NULL || c->todo_column == 0)
+		return (0);
+	if (!todo_project_id(c->session, project_id))
+		return (0);
+	return (github_card_at(c->session, c->todo_column, c->todo_row,
+	    card));
+}
+
+static void
+todo_menu(struct client *c)
+{
+	struct github_card	 card;
+	int64_t			 project_id;
+	char			*error = NULL;
+
+	if (!todo_selected_github(c, &card, &project_id))
+		return;
+	if (cmd_parse_and_append("display-menu "
+	    "\"マージ (m)\" m \"todo merge\" "
+	    "\"クローズ (c)\" c \"todo close\" "
+	    "\"Approve (a)\" a \"todo approve\"",
+	    NULL, c, NULL, &error) != CMD_PARSE_SUCCESS)
+		free(error);
+}
+
+static void
+todo_action(struct client *c, const char *action)
+{
+	struct github_card	 card;
+	int64_t			 project_id;
+
+	if (!todo_selected_github(c, &card, &project_id))
+		return;
+	github_action(project_id, card.number, action);
+}
+
+static enum prompt_result
+todo_project_callback(struct client *c, __unused void *data, const char *s,
+    __unused enum prompt_key_result key)
+{
+	char	*path;
+
+	if (s == NULL || *s == '\0' || (c->flags & CLIENT_DEAD))
+		return (PROMPT_CLOSE);
+	if ((path = todo_project_path(c, s)) != NULL) {
+		todo_add_project(path);
+		free(path);
+	}
+	return (PROMPT_CLOSE);
+}
+
+static void
+todo_prompt_project(struct client *c)
+{
+	if (c == NULL || c->session == NULL)
+		return;
+	status_prompt_set(c, NULL, "Folder: ", NULL, todo_project_callback,
+	    NULL, NULL, 0, PROMPT_TYPE_COMMAND);
+}
+
 static enum cmd_retval
 cmd_todo_exec(struct cmd *self, struct cmdq_item *item)
 {
@@ -1272,12 +1636,22 @@ cmd_todo_exec(struct cmd *self, struct cmdq_item *item)
 		todo_move(c, TODO_COLUMNS, 0);
 	else if (strcmp(action, "add") == 0)
 		todo_prompt_add(c);
+	else if (strcmp(action, "project") == 0)
+		todo_prompt_project(c);
 	else if (strcmp(action, "cycle") == 0)
 		todo_cycle(c);
 	else if (strcmp(action, "open") == 0)
 		todo_open(c, item);
 	else if (strcmp(action, "back") == 0)
 		todo_back(c);
+	else if (strcmp(action, "menu") == 0)
+		todo_menu(c);
+	else if (strcmp(action, "merge") == 0)
+		todo_action(c, "merge");
+	else if (strcmp(action, "close") == 0)
+		todo_action(c, "close");
+	else if (strcmp(action, "approve") == 0)
+		todo_action(c, "approve");
 	else
 		return (CMD_RETURN_ERROR);
 	return (CMD_RETURN_NORMAL);
@@ -1295,10 +1669,49 @@ const struct cmd_entry cmd_todo_entry = {
 	.exec = cmd_todo_exec
 };
 
+static char *
+todo_server_path(void)
+{
+#ifdef __linux__
+	char	 resolved[PATH_MAX], *copy, *slash;
+	ssize_t	 n;
+
+	if ((n = readlink("/proc/self/exe", resolved,
+	    sizeof resolved - 1)) != -1) {
+		resolved[n] = '\0';
+		if ((slash = strrchr(resolved, '/')) != NULL) {
+			*slash = '\0';
+			xasprintf(&copy, "%s/amux-todo", resolved);
+			if (access(copy, X_OK) == 0)
+				return (copy);
+			free(copy);
+		}
+	}
+#endif
+	return (xstrdup("amux-todo"));
+}
+
+static void
+todo_spawn_server(void)
+{
+	char	*path;
+	char	*argv[3];
+
+	path = todo_server_path();
+	argv[0] = path;
+	argv[1] = (char *)"serve";
+	argv[2] = NULL;
+	if (job_run(NULL, 2, argv, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+	    JOB_NOWAIT, -1, -1) == NULL)
+		log_debug("could not start amux-todo");
+	free(path);
+}
+
 void
 todo_start(void)
 {
 	evtimer_set(&todo_retry, todo_retry_callback, NULL);
 	todo_reload_settings();
+	todo_spawn_server();
 	todo_connect();
 }
