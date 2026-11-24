@@ -3187,6 +3187,20 @@ format_cb_session_path(struct format_tree *ft)
 	return (NULL);
 }
 
+/* Callback for session_todos. */
+static void *
+format_cb_session_todos(struct format_tree *ft)
+{
+	const char	*todos;
+
+	if (ft->s == NULL)
+		return (NULL);
+	todos = todo_get(ft->s->name);
+	if (todos == NULL)
+		return (xstrdup(""));
+	return (xstrdup(todos));
+}
+
 /* Callback for session_windows. */
 static void *
 format_cb_session_windows(struct format_tree *ft)
@@ -4252,6 +4266,9 @@ static const struct format_table_entry format_table[] = {
 	},
 	{ "session_stack", FORMAT_TABLE_STRING,
 	  format_cb_session_stack
+	},
+	{ "session_todos", FORMAT_TABLE_STRING,
+	  format_cb_session_todos
 	},
 	{ "session_windows", FORMAT_TABLE_STRING,
 	  format_cb_session_windows

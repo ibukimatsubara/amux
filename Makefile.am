@@ -212,6 +212,7 @@ dist_tmux_SOURCES = \
 	tmux.c \
 	tmux-image.h \
 	tmux.h \
+	todo.c \
 	tty-acs.c \
 	tty-draw.c \
 	tty-features.c \
