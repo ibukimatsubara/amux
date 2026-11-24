@@ -478,7 +478,7 @@ recalculate_sizes_now(int now)
 			c->flags |= CLIENT_STATUSOFF;
 		else
 			c->flags &= ~CLIENT_STATUSOFF;
-		if (s->sidestatusat != -1 && c->tty.sx <= s->sidestatuswidth)
+		if (s->sidestatusat != -1 && c->tty.sx <= todo_width(c))
 			c->flags |= CLIENT_SIDESTATUSOFF;
 		else
 			c->flags &= ~CLIENT_SIDESTATUSOFF;

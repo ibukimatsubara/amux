@@ -1594,6 +1594,34 @@ resets so that the position follows the cursor.
 See the
 .Ic window\-size
 option.
+.It Ic reload\-settings
+Reload
+.Pa \[ti]/.config/amux/settings.json .
+The file may contain a
+.Ql todo_width_percent
+number and a
+.Ql keys
+object mapping
+.Ql down ,
+.Ql up ,
+.Ql left ,
+.Ql right ,
+.Ql next ,
+.Ql add
+and
+.Ql cycle
+to keys.
+The default keys are
+.Ql j ,
+.Ql k ,
+.Ql h ,
+.Ql l ,
+.Ql Tab ,
+.Ql a
+and
+.Ql Space .
+The previous TODO keys are removed and all clients are redrawn.
+.Pp
 .Tg rename
 .It Xo Ic rename\-session
 .Op Fl t Ar target\-session
@@ -1804,6 +1832,20 @@ bind\-key \-Ttable2 c list\-keys
 bind\-key \-Ttable1 b switch\-client \-Ttable2
 bind\-key \-Troot   a switch\-client \-Ttable1
 .Ed
+.It Ic todo Ar action
+Move or act on the selection in the TODO side status.
+.Ar action
+is one of
+.Ql down ,
+.Ql up ,
+.Ql left ,
+.Ql right ,
+.Ql next ,
+.Ql add
+or
+.Ql cycle .
+These actions are bound to the keys in
+.Pa \[ti]/.config/amux/settings.json .
 .El
 .Sh WINDOWS AND PANES
 Each window displayed by
@@ -5741,9 +5783,12 @@ and
 .Ic list=right\-marker
 replace the first and last visible list row when rows are hidden above or
 below.
-The default shows
-.Ql TODO
-and the session name in the first row and the session's TODO list below.
+The default shows the session's TODO list in four columns.
+The width of the TODO side status is set by
+.Ql todo_width_percent
+in
+.Pa \[ti]/.config/amux/settings.json
+and defaults to 67 percent of the terminal width.
 .It Ic side\-status\-style Ar style
 Set the style of the side status line.
 For how to specify
@@ -5751,9 +5796,6 @@ For how to specify
 see the
 .Sx STYLES
 section.
-.It Ic side\-status\-width Ar width
-Set the width of the side status line.
-The default is 30.
 .It Xo Ic silence\-action
 .Op Cm any | none | current | other
 .Xc

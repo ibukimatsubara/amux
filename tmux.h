@@ -1705,7 +1705,6 @@ struct session {
 	int		 statusat;
 	u_int		 statuslines;
 	int		 sidestatusat; /* -1 off, 0 left, 1 right */
-	u_int		 sidestatuswidth;
 
 	struct options	*options;
 
@@ -2391,6 +2390,8 @@ struct client {
 
 	struct status_line	 status;
 	struct side_status_line	 side_status;
+	u_int			 todo_column;
+	u_int			 todo_row;
 	struct event		 cycle_timer;
 	enum client_theme	 theme;
 	enum client_theme	 active_theme;
@@ -4415,7 +4416,9 @@ void			 hyperlinks_free(struct hyperlinks *);
 
 /* todo.c */
 void		 todo_start(void);
-const char	*todo_get(const char *);
+void		 todo_reload_settings(void);
+u_int		 todo_width(struct client *);
+char		*todo_get(struct client *, struct session *);
 
 /* json.c */
 struct json_node	*json_parse(const char *, char **);

@@ -3191,14 +3191,9 @@ format_cb_session_path(struct format_tree *ft)
 static void *
 format_cb_session_todos(struct format_tree *ft)
 {
-	const char	*todos;
-
 	if (ft->s == NULL)
 		return (NULL);
-	todos = todo_get(ft->s->name);
-	if (todos == NULL)
-		return (xstrdup(""));
-	return (xstrdup(todos));
+	return (todo_get(ft->c, ft->s));
 }
 
 /* Callback for session_windows. */

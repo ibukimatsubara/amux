@@ -295,7 +295,7 @@ static const char *options_table_status_format_default[] = {
 
 /* amux: the side status line is the session's TODO list. */
 #define OPTIONS_TABLE_SIDE_STATUS_TODO \
-	"#[bold]TODO  #{session_name}#[default]#[nl]#{session_todos}"
+	"#{session_todos}"
 
 /* Helpers for hook options. */
 #define OPTIONS_TABLE_HOOK(hook_name, default_value, hook_text) \
@@ -1121,15 +1121,6 @@ const struct options_table_entry options_table[] = {
 	  .flags = OPTIONS_TABLE_IS_STYLE,
 	  .separator = ",",
 	  .text = "Style of the side status line."
-	},
-
-	{ .name = "side-status-width",
-	  .type = OPTIONS_TABLE_NUMBER,
-	  .scope = OPTIONS_TABLE_SESSION,
-	  .minimum = 1,
-	  .maximum = SHRT_MAX,
-	  .default_num = 30,
-	  .text = "Width of the side status line."
 	},
 
 	{ .name = "silence-action",
