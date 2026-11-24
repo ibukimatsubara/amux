@@ -870,3 +870,26 @@ fn close_and_approve_reach_github() {
     let r = s.conn.call(json!({"op": "action", "project": "p", "number": 10, "action": "explode"}));
     assert_eq!(r["ok"], false, "unknown actions are refused: {r}");
 }
+
+#[test]
+fn a_subscribed_connection_still_takes_requests() {
+    let dir = temp_dir();
+    let gh = GitHub::start(&["tok"]);
+    let gh_bin = fake_gh(&dir, &[("me", "tok")]);
+    let server = Server::start(&dir, &gh.url, &gh_bin);
+    gh.with(|f| f.issues = vec![issue(1, "OPEN", T1)]);
+
+    // amux subscribes first and then sends its projects on the same connection.
+    let mut sub = server.connect();
+    sub.send(json!({"op": "subscribe"}));
+    sub.send(json!({"op": "set_projects", "projects": [{"id": "p", "dir": project_dir(&dir)}]}));
+    sub.send(json!({"op": "sync", "project": "p"}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let ev = sub.recv();
+        if ev["event"] == "cards" && ev["project"] == "p" && card(&ev, 1).is_some() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no cards after set_projects on the subscribed connection");
+    }
+}

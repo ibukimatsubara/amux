@@ -435,6 +435,19 @@ github_projects_changed(void)
 }
 
 void
+github_ai_state_changed(struct session *s, const char *state)
+{
+	int64_t	project_id;
+
+	if (state == NULL || strcmp(state, "replied") != 0)
+		return;
+	if (!todo_project_id(s, &project_id))
+		return;
+	github_send("{\"op\":\"sync\",\"project\":\"%lld\"}\n",
+	    (long long)project_id);
+}
+
+void
 github_action(int64_t project_id, int64_t number, const char *action)
 {
 	github_send("{\"op\":\"action\",\"project\":\"%lld\",\"number\":%lld,"

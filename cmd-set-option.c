@@ -387,6 +387,8 @@ cmd_set_option_exec(struct cmd *self, struct cmdq_item *item)
 out:
 	if (name != NULL && strcmp(name, "@project_id") == 0)
 		github_projects_changed();
+	if (name != NULL && strcmp(name, "@ai_state") == 0)
+		github_ai_state_changed(target->s, value);
 	free(argument);
 	free(expanded);
 	free(name);
