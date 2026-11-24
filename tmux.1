@@ -1609,9 +1609,10 @@ object mapping
 .Ql next ,
 .Ql add ,
 .Ql cycle ,
-.Ql open
-and
+.Ql open ,
 .Ql back
+and
+.Ql menu
 to keys.
 .Ql back
 may list several keys separated by spaces.
@@ -1623,9 +1624,10 @@ The default keys are
 .Ql Tab ,
 .Ql a ,
 .Ql Space ,
-.Ql Enter
+.Ql Enter ,
+.Ql C-] C-q M-q
 and
-.Ql C-] C-q M-q .
+.Ql m .
 The previous TODO keys are removed and all clients are redrawn.
 .Pp
 .Tg rename
@@ -1849,9 +1851,13 @@ is one of
 .Ql next ,
 .Ql add ,
 .Ql cycle ,
-.Ql open
+.Ql open ,
+.Ql back ,
+.Ql menu ,
+.Ql merge ,
+.Ql close
 or
-.Ql back .
+.Ql approve .
 .Ic open
 opens a window running
 .Ic claude
@@ -1860,6 +1866,13 @@ and gives the keys to that window.
 .Ic back
 gives the keys back to the TODO side status without passing the key to the
 window.
+.Ic menu
+opens the GitHub action menu for the selected card.
+.Ic merge ,
+.Ic close
+and
+.Ic approve
+are used by that menu.
 These actions are bound to the keys in
 .Pa \[ti]/.config/amux/settings.json .
 .El

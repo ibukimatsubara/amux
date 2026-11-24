@@ -171,6 +171,7 @@ dist_tmux_SOURCES = \
 	format-draw.c \
 	format.c \
 	fuzzy.c \
+	github.c \
 	grid-reader.c \
 	grid-view.c \
 	grid.c \
