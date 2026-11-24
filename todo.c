@@ -1572,9 +1572,9 @@ todo_menu(struct client *c)
 	if (!todo_selected_github(c, &card, &project_id))
 		return;
 	if (cmd_parse_and_append("display-menu "
-	    "\"マージ (m)\" m \"todo merge\" "
-	    "\"クローズ (c)\" c \"todo close\" "
-	    "\"Approve (a)\" a \"todo approve\"",
+	    "\"マージ\" m \"todo merge\" "
+	    "\"クローズ\" c \"todo close\" "
+	    "\"Approve\" a \"todo approve\"",
 	    NULL, c, NULL, &error) != CMD_PARSE_SUCCESS)
 		free(error);
 }
