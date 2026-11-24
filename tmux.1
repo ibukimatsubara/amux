@@ -1607,9 +1607,10 @@ object mapping
 .Ql left ,
 .Ql right ,
 .Ql next ,
-.Ql add
-and
+.Ql add ,
 .Ql cycle
+and
+.Ql menu
 to keys.
 The default keys are
 .Ql j ,
@@ -1617,9 +1618,10 @@ The default keys are
 .Ql h ,
 .Ql l ,
 .Ql Tab ,
-.Ql a
+.Ql a ,
+.Ql Space
 and
-.Ql Space .
+.Ql m .
 The previous TODO keys are removed and all clients are redrawn.
 .Pp
 .Tg rename
@@ -1841,9 +1843,20 @@ is one of
 .Ql left ,
 .Ql right ,
 .Ql next ,
-.Ql add
+.Ql add ,
+.Ql cycle ,
+.Ql menu ,
+.Ql merge ,
+.Ql close
 or
-.Ql cycle .
+.Ql approve .
+.Ic menu
+opens the GitHub action menu for the selected card.
+.Ic merge ,
+.Ic close
+and
+.Ic approve
+are used by that menu.
 These actions are bound to the keys in
 .Pa \[ti]/.config/amux/settings.json .
 .El

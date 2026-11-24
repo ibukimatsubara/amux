@@ -22,6 +22,8 @@ struct Issue {
     title: String,
     state: String,
     updated_at: String,
+    #[serde(default)]
+    node_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,6 +36,8 @@ struct PullRequest {
     review_decision: Option<String>,
     #[serde(default)]
     issues: Vec<u64>,
+    #[serde(default)]
+    node_id: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -60,9 +64,42 @@ struct RepoData {
 }
 
 impl RepoData {
-    fn refresh_cards(&mut self) {
-        let text = serde_json::to_string(&build_cards(self)).expect("cards serialize");
+    fn refresh_cards(&mut self, actions: &BTreeMap<u64, ActionStatus>) {
+        let text = serde_json::to_string(&build_cards(self, actions)).expect("cards serialize");
         self.cards_json = Some(Arc::new(text));
+    }
+}
+
+// GitHub への操作の途中経過。同期で取ったデータとは別に、メモリだけに持つ。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct ActionStatus {
+    pending: Option<String>,
+    failed: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CardAction {
+    Merge,
+    Close,
+    Approve,
+}
+
+impl CardAction {
+    fn parse(value: &str) -> Option<CardAction> {
+        match value {
+            "merge" => Some(CardAction::Merge),
+            "close" => Some(CardAction::Close),
+            "approve" => Some(CardAction::Approve),
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            CardAction::Merge => "merge",
+            CardAction::Close => "close",
+            CardAction::Approve => "approve",
+        }
     }
 }
 
@@ -85,6 +122,7 @@ struct State {
     projects: BTreeMap<String, ProjectState>,
     repos: BTreeMap<String, RepoData>,
     subscribers: Vec<Sender<Arc<String>>>,
+    actions: BTreeMap<String, BTreeMap<u64, ActionStatus>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -93,6 +131,7 @@ enum Request {
     SetProjects { projects: Vec<ProjectSpec> },
     List { project: String },
     Sync { project: String },
+    Action { project: String, number: u64, action: String },
     Subscribe,
 }
 
@@ -116,11 +155,24 @@ struct Card {
     column: &'static str,
     needs_fix: bool,
     issues: Vec<u64>,
+    pending: Option<String>,
+    failed: Option<String>,
 }
 
 enum SaveOp {
     Projects(Vec<ProjectRow>),
     Repo(String, RepoData),
+}
+
+#[derive(Debug, Clone)]
+struct ActionJob {
+    project: String,
+    repo: String,
+    number: u64,
+    action: CardAction,
+    node_id: String,
+    is_pr: bool,
+    account: Option<String>,
 }
 
 fn main() {
@@ -207,13 +259,20 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
         projects,
         repos,
         subscribers: Vec::new(),
+        actions: BTreeMap::new(),
     }));
 
     let (check_tx, check_rx) = mpsc::channel();
     let checker_state = Arc::clone(&state);
     let checker_save = save_tx.clone();
     let api = api_base();
-    thread::spawn(move || checker(checker_state, checker_save, check_rx, api));
+    let checker_api = api.clone();
+    thread::spawn(move || checker(checker_state, checker_save, check_rx, checker_api));
+
+    let (action_tx, action_rx) = mpsc::channel();
+    let action_state = Arc::clone(&state);
+    let action_check = check_tx.clone();
+    thread::spawn(move || action_worker(action_state, action_check, action_rx, api));
 
     let (resolve_tx, resolve_rx) = mpsc::channel();
     let resolver_state = Arc::clone(&state);
@@ -242,9 +301,16 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
                 let save_tx = save_tx.clone();
                 let check_tx = check_tx.clone();
                 let resolve_tx = resolve_tx.clone();
+                let action_tx = action_tx.clone();
                 thread::spawn(move || {
-                    if let Err(err) = handle_connection(stream, state, save_tx, check_tx, resolve_tx)
-                    {
+                    if let Err(err) = handle_connection(
+                        stream,
+                        state,
+                        save_tx,
+                        check_tx,
+                        resolve_tx,
+                        action_tx,
+                    ) {
                         eprintln!("amux-github: connection: {err}");
                     }
                 });
@@ -293,7 +359,7 @@ fn load_state(
             match serde_json::from_str::<RepoData>(&data) {
                 Ok(mut data) => {
                     data.banner = None;
-                    data.refresh_cards();
+                    data.refresh_cards(&BTreeMap::new());
                     repos.insert(repo, data);
                 }
                 Err(err) => eprintln!("amux-github: database: {repo}: {err}"),
@@ -358,6 +424,7 @@ fn handle_connection(
     save_tx: Sender<SaveOp>,
     check_tx: Sender<String>,
     resolve_tx: Sender<ResolveJob>,
+    action_tx: Sender<ActionJob>,
 ) -> io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut writer = stream;
@@ -451,6 +518,36 @@ fn handle_connection(
                 }
                 send_json(&mut writer, &json!({"ok": true}))?;
             }
+            Request::Action {
+                project,
+                number,
+                action,
+            } => {
+                let card_action = match CardAction::parse(&action) {
+                    Some(card_action) => card_action,
+                    None => {
+                        send_json(
+                            &mut writer,
+                            &json!({"ok": false, "error": format!("unknown action: {action}")}),
+                        )?;
+                        continue;
+                    }
+                };
+                let job = {
+                    let mut guard = state.lock().unwrap();
+                    prepare_action(&mut guard, &project, number, card_action)
+                };
+                match job {
+                    Some(job) => {
+                        let _ = action_tx.send(job);
+                        send_json(&mut writer, &json!({"ok": true}))?;
+                    }
+                    None => send_json(
+                        &mut writer,
+                        &json!({"ok": false, "error": "card not found"}),
+                    )?,
+                }
+            }
             Request::Subscribe => {
                 subscribe(writer, &state);
                 return Ok(());
@@ -477,18 +574,237 @@ fn cards_line(head: &str, project: &str, banner: Option<&str>, cards: Option<&St
     format!("{{{head},\"project\":{project},\"banner\":{banner},\"cards\":{cards}}}\n")
 }
 
-fn build_cards(data: &RepoData) -> Vec<Card> {
+fn refresh_cards_for_repo(state: &mut State, repo: &str) {
+    let actions = state.actions.get(repo).cloned().unwrap_or_default();
+    if let Some(data) = state.repos.get_mut(repo) {
+        data.refresh_cards(&actions);
+    }
+}
+
+// 受けた操作をその場で「操作中」にし、GitHub へは action_worker から送る。
+fn prepare_action(
+    state: &mut State,
+    project: &str,
+    number: u64,
+    action: CardAction,
+) -> Option<ActionJob> {
+    let repo = state.projects.get(project)?.repo.clone()?;
+    let (node_id, is_pr, account) = {
+        let data = state.repos.get(&repo)?;
+        if let Some(pr) = data.prs.get(&number) {
+            (pr.node_id.clone(), true, data.account.clone())
+        } else if let Some(issue) = data.issues.get(&number) {
+            (issue.node_id.clone(), false, data.account.clone())
+        } else {
+            return None;
+        }
+    };
+
+    let statuses = state.actions.entry(repo.clone()).or_default();
+    let status = statuses.entry(number).or_default();
+    status.pending = Some(action.as_str().to_string());
+    status.failed = None;
+    refresh_cards_for_repo(state, &repo);
+    publish_project(state, project);
+
+    Some(ActionJob {
+        project: project.to_string(),
+        repo,
+        number,
+        action,
+        node_id,
+        is_pr,
+        account,
+    })
+}
+
+fn action_worker(
+    state: Arc<Mutex<State>>,
+    check_tx: Sender<String>,
+    rx: Receiver<ActionJob>,
+    api: String,
+) {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(5))
+        .timeout_read(Duration::from_secs(10))
+        .timeout_write(Duration::from_secs(10))
+        .build();
+    let mut tokens: BTreeMap<String, String> = BTreeMap::new();
+
+    while let Ok(job) = rx.recv() {
+        let result = run_action(&agent, &api, &mut tokens, &job);
+        let success = result.is_ok();
+        {
+            let mut guard = state.lock().unwrap();
+            if let Some(statuses) = guard.actions.get_mut(&job.repo) {
+                if let Some(status) = statuses.get_mut(&job.number) {
+                    status.pending = None;
+                    status.failed = match &result {
+                        Ok(()) => None,
+                        Err(reason) => Some(reason.clone()),
+                    };
+                }
+            }
+            refresh_cards_for_repo(&mut guard, &job.repo);
+            publish_repo(&mut guard, &job.repo);
+        }
+        if success {
+            let _ = check_tx.send(job.project);
+        }
+    }
+}
+
+fn run_action(
+    agent: &ureq::Agent,
+    api: &str,
+    tokens: &mut BTreeMap<String, String>,
+    job: &ActionJob,
+) -> Result<(), String> {
+    let mut accounts: Vec<String> = match &job.account {
+        Some(account) => vec![account.clone()],
+        None => gh_accounts(),
+    };
+    let mut listed = job.account.is_none();
+    let mut index = 0;
+    let mut tried = false;
+    loop {
+        if index == accounts.len() {
+            if listed {
+                break;
+            }
+            listed = true;
+            for login in gh_accounts() {
+                if !accounts.contains(&login) {
+                    accounts.push(login);
+                }
+            }
+            continue;
+        }
+        let login = accounts[index].clone();
+        index += 1;
+
+        let mut token = match token_for(&login, tokens) {
+            Some(token) => token,
+            None => continue,
+        };
+        tried = true;
+        let mut outcome = send_mutation(agent, api, &token, job);
+        if matches!(outcome, MutationOutcome::Unauthorized) {
+            token = match refresh_token(&login, tokens) {
+                Some(token) => token,
+                None => continue,
+            };
+            outcome = send_mutation(agent, api, &token, job);
+        }
+        match outcome {
+            MutationOutcome::Ok => return Ok(()),
+            MutationOutcome::Unauthorized => {}
+            MutationOutcome::Failed(reason) => return Err(reason),
+        }
+    }
+    if tried {
+        Err(login_banner())
+    } else {
+        Err("GitHub のトークンがありません".to_string())
+    }
+}
+
+enum MutationOutcome {
+    Ok,
+    Unauthorized,
+    Failed(String),
+}
+
+fn mutation_query(action: CardAction, is_pr: bool) -> &'static str {
+    match (action, is_pr) {
+        (CardAction::Merge, _) => {
+            "mutation($id: ID!) { mergePullRequest(input: {pullRequestId: $id, mergeMethod: MERGE}) { clientMutationId } }"
+        }
+        (CardAction::Close, true) => {
+            "mutation($id: ID!) { closePullRequest(input: {pullRequestId: $id}) { clientMutationId } }"
+        }
+        (CardAction::Close, false) => {
+            "mutation($id: ID!) { closeIssue(input: {issueId: $id}) { clientMutationId } }"
+        }
+        (CardAction::Approve, _) => {
+            "mutation($id: ID!) { addPullRequestReview(input: {pullRequestId: $id, event: APPROVE}) { clientMutationId } }"
+        }
+    }
+}
+
+fn send_mutation(
+    agent: &ureq::Agent,
+    api: &str,
+    token: &str,
+    job: &ActionJob,
+) -> MutationOutcome {
+    let payload = json!({
+        "query": mutation_query(job.action, job.is_pr),
+        "variables": {"id": job.node_id},
+    });
+    let body = serde_json::to_string(&payload).expect("mutation request serializes");
+    let url = format!("{}/graphql", api.trim_end_matches('/'));
+
+    let response = match agent
+        .post(&url)
+        .set("Accept", "application/vnd.github+json")
+        .set("Authorization", &format!("Bearer {token}"))
+        .set("Content-Type", "application/json")
+        .set("User-Agent", "amux-github/0.1")
+        .send_string(&body)
+    {
+        Ok(response) => response,
+        Err(ureq::Error::Status(401, _)) => return MutationOutcome::Unauthorized,
+        Err(ureq::Error::Status(code, _)) => {
+            return MutationOutcome::Failed(format!("HTTP {code}"));
+        }
+        Err(ureq::Error::Transport(_)) => {
+            return MutationOutcome::Failed("GitHub に届きません".to_string());
+        }
+    };
+    let text = match response.into_string() {
+        Ok(text) => text,
+        Err(_) => return MutationOutcome::Failed("応答を読めませんでした".to_string()),
+    };
+    let response = match serde_json::from_str::<MutationResponse>(&text) {
+        Ok(response) => response,
+        Err(_) => return MutationOutcome::Failed("応答の形が違います".to_string()),
+    };
+    if let Some(error) = response.errors.first() {
+        let reason = error
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("GraphQL のエラー");
+        return MutationOutcome::Failed(reason.to_string());
+    }
+    MutationOutcome::Ok
+}
+
+#[derive(Deserialize)]
+struct MutationResponse {
+    #[serde(default)]
+    errors: Vec<Value>,
+}
+
+fn build_cards(data: &RepoData, actions: &BTreeMap<u64, ActionStatus>) -> Vec<Card> {
     let linked: BTreeSet<u64> = data
         .prs
         .values()
         .flat_map(|pr| pr.issues.iter().copied())
         .collect();
+    let status = |number: u64| {
+        actions
+            .get(&number)
+            .map(|status| (status.pending.clone(), status.failed.clone()))
+            .unwrap_or((None, None))
+    };
 
     let mut cards = Vec::new();
     for issue in data.issues.values() {
         if linked.contains(&issue.number) {
             continue;
         }
+        let (pending, failed) = status(issue.number);
         cards.push(Card {
             number: issue.number,
             kind: "issue",
@@ -496,6 +812,8 @@ fn build_cards(data: &RepoData) -> Vec<Card> {
             column: "implementation",
             needs_fix: false,
             issues: Vec::new(),
+            pending,
+            failed,
         });
     }
     for pr in data.prs.values() {
@@ -511,6 +829,7 @@ fn build_cards(data: &RepoData) -> Vec<Card> {
         let mut issues = pr.issues.clone();
         issues.sort_unstable();
         issues.dedup();
+        let (pending, failed) = status(pr.number);
         cards.push(Card {
             number: pr.number,
             kind: "pr",
@@ -518,6 +837,8 @@ fn build_cards(data: &RepoData) -> Vec<Card> {
             column,
             needs_fix,
             issues,
+            pending,
+            failed,
         });
     }
     cards.sort_by_key(|card| card.number);
@@ -905,12 +1226,12 @@ query($owner: String!, $name: String!, $since: DateTime, $issueStates: [IssueSta
   repository(owner: $owner, name: $name) {
     issues(first: 100, after: $issuesAfter, filterBy: {since: $since, states: $issueStates}) @include(if: $withIssues) {
       pageInfo { hasNextPage endCursor }
-      nodes { number title state updatedAt }
+      nodes { id number title state updatedAt }
     }
     pullRequests(first: 100, after: $prsAfter, orderBy: {field: UPDATED_AT, direction: DESC}, states: $prStates) @include(if: $withPrs) {
       pageInfo { hasNextPage endCursor }
       nodes {
-        number title state updatedAt isDraft reviewDecision body
+        id number title state updatedAt isDraft reviewDecision body
         closingIssuesReferences(first: 50) { nodes { number repository { nameWithOwner } } }
       }
     }
@@ -955,6 +1276,8 @@ struct GqlPageInfo {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct GqlIssue {
+    #[serde(default)]
+    id: String,
     number: u64,
     title: String,
     state: String,
@@ -964,6 +1287,8 @@ struct GqlIssue {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct GqlPullRequest {
+    #[serde(default)]
+    id: String,
     number: u64,
     title: String,
     state: String,
@@ -1151,6 +1476,7 @@ fn apply_graphql_update(
                     title: issue.title,
                     state: issue.state,
                     updated_at: issue.updated_at,
+                    node_id: issue.id,
                 },
             );
         } else {
@@ -1180,6 +1506,7 @@ fn apply_graphql_update(
                     is_draft: pr.is_draft,
                     review_decision: pr.review_decision,
                     issues,
+                    node_id: pr.id,
                 },
             );
         } else {
@@ -1193,11 +1520,20 @@ fn apply_graphql_update(
     data.account = Some(login.to_string());
     data.last_fetched = Some(now_epoch());
     data.banner = None;
-    data.refresh_cards();
+    let actions = {
+        let guard = state.lock().unwrap();
+        guard.actions.get(repo).cloned().unwrap_or_default()
+    };
+    data.refresh_cards(&actions);
 
     let snapshot = data.clone();
     let _ = save_tx.send(SaveOp::Repo(repo.to_string(), snapshot));
     let mut guard = state.lock().unwrap();
+    // カードを作り直している間に操作が始まっていたら、その印も入れる。
+    let current = guard.actions.get(repo).cloned().unwrap_or_default();
+    if current != actions {
+        data.refresh_cards(&current);
+    }
     guard.repos.insert(repo.to_string(), data);
     publish_repo(&mut guard, repo);
 }
