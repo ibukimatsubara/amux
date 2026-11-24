@@ -2441,6 +2441,7 @@ struct client {
 #define CLIENT_NO_DETACH_ON_DESTROY 0x8000000000ULL
 #define CLIENT_CONTROL_DISCARD 0x10000000000ULL
 #define CLIENT_SIDESTATUSOFF 0x20000000000ULL
+#define CLIENT_TODO_WINDOW 0x40000000000ULL
 #define CLIENT_ALLREDRAWFLAGS		\
 	(CLIENT_REDRAWWINDOW|		\
 	 CLIENT_REDRAWSTATUS|		\
@@ -2549,6 +2550,7 @@ struct key_binding {
 
 	int			 flags;
 #define KEY_BINDING_REPEAT 0x1
+#define KEY_BINDING_TODO 0x2
 
 	RB_ENTRY(key_binding)	 entry;
 };
@@ -3371,10 +3373,14 @@ struct key_table *key_bindings_first_table(void);
 struct key_table *key_bindings_next_table(struct key_table *);
 void	 key_bindings_unref_table(struct key_table *);
 struct key_binding *key_bindings_get(struct key_table *, key_code);
+struct key_binding *key_bindings_get_client(struct client *, struct key_table *,
+	     key_code);
 struct key_binding *key_bindings_get_default(struct key_table *, key_code);
 struct key_binding *key_bindings_first(struct key_table *);
 struct key_binding *key_bindings_next(struct key_table *, struct key_binding *);
 void	 key_bindings_add(const char *, key_code, const char *, int,
+	     struct cmd_list *);
+void	 key_bindings_add_todo(const char *, key_code, int,
 	     struct cmd_list *);
 void	 key_bindings_remove(const char *, key_code);
 void	 key_bindings_reset(const char *, key_code);

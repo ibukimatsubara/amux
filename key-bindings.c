@@ -220,9 +220,21 @@ key_bindings_next(__unused struct key_table *table, struct key_binding *bd)
 	return (RB_NEXT(key_bindings, &table->key_bindings, bd));
 }
 
-void
-key_bindings_add(const char *name, key_code key, const char *note, int repeat,
-    struct cmd_list *cmdlist)
+struct key_binding *
+key_bindings_get_client(struct client *c, struct key_table *table, key_code key)
+{
+	struct key_binding	*bd;
+
+	bd = key_bindings_get(table, key);
+	if (bd != NULL && (bd->flags & KEY_BINDING_TODO) &&
+	    (c->flags & CLIENT_TODO_WINDOW))
+		return (NULL);
+	return (bd);
+}
+
+static void
+key_bindings_add1(const char *name, key_code key, const char *note, int repeat,
+    int flags, struct cmd_list *cmdlist)
 {
 	struct key_table	*table;
 	struct key_binding	*bd;
@@ -256,12 +268,27 @@ key_bindings_add(const char *name, key_code key, const char *note, int repeat,
 
 	if (repeat)
 		bd->flags |= KEY_BINDING_REPEAT;
+	bd->flags |= flags;
 	bd->cmdlist = cmdlist;
 
 	s = cmd_list_print(bd->cmdlist, 0);
 	log_debug("%s: %#llx %s = %s", __func__, bd->key,
 	    key_string_lookup_key(bd->key, 1), s);
 	free(s);
+}
+
+void
+key_bindings_add(const char *name, key_code key, const char *note, int repeat,
+    struct cmd_list *cmdlist)
+{
+	key_bindings_add1(name, key, note, repeat, 0, cmdlist);
+}
+
+void
+key_bindings_add_todo(const char *name, key_code key, int repeat,
+    struct cmd_list *cmdlist)
+{
+	key_bindings_add1(name, key, NULL, repeat, KEY_BINDING_TODO, cmdlist);
 }
 
 void
