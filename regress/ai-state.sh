@@ -1,0 +1,133 @@
+#!/bin/sh
+
+# Claude Code opened from a TODO gets hooks through --settings that write
+# @ai_state on its window, and the TODO card shows 作業中, 確認待ち and 返答済み.
+# The window stays after a reply and the state goes away with the window.
+
+PATH=/bin:/usr/bin
+TERM=screen
+LC_ALL=C.UTF-8
+export PATH TERM LC_ALL
+
+[ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
+if [ -z "$TEST_AMUX_TODO" ]; then
+	for b in release debug; do
+		f=$(readlink -f ../todo-server/target/$b/amux-todo)
+		[ -x "$f" ] && TEST_AMUX_TODO=$f && break
+	done
+fi
+[ -x "$TEST_AMUX_TODO" ] || {
+	echo "no amux-todo: build it with cargo build in todo-server" >&2
+	exit 1
+}
+
+DIR=$(mktemp -d) || exit 1
+TMUX_TMPDIR=$DIR
+HOME=$DIR/home
+export TMUX_TMPDIR HOME
+mkdir -p "$HOME/.config/amux" "$HOME/proj" "$DIR/bin"
+SOCKET=$DIR/amux-$(id -u)/todo.sock
+INNER="$TEST_TMUX -Lstate-inner -f/dev/null"
+OUTER="$TEST_TMUX -Lstate-outer -f/dev/null"
+TODO_PID=
+
+# A stand-in for Claude Code: runs the hook of the event typed on each line,
+# taken from the --settings JSON it was started with, and exits on "exit".
+cat >"$DIR/bin/claude" <<'EOF'
+#!/bin/sh
+exec python3 -c '
+import json, os, subprocess, sys
+args = sys.argv[1:]
+settings = args[args.index("--settings") + 1]
+if os.path.exists(settings):
+    settings = open(settings).read()
+hooks = json.loads(settings)["hooks"]
+names = {"prompt": "UserPromptSubmit", "notify": "Notification", "stop": "Stop"}
+for line in sys.stdin:
+    word = line.strip()
+    if word == "exit":
+        sys.exit(0)
+    for group in hooks.get(names.get(word, ""), []):
+        for h in group["hooks"]:
+            subprocess.run(h["command"], shell=True, input=b"{}")
+' "$@"
+EOF
+chmod +x "$DIR/bin/claude"
+PATH=$DIR/bin:$PATH
+export PATH
+
+fail()
+{
+	echo "$*" >&2
+	echo "--- screen ---" >&2
+	$OUTER capture-pane -pt outer >&2
+	$INNER list-windows -t proj -F '#{window_index} #{@todo_id} #{@ai_state}' >&2
+	exit 1
+}
+
+cleanup()
+{
+	$OUTER kill-server 2>/dev/null
+	$INNER kill-server 2>/dev/null
+	[ -n "$TODO_PID" ] && kill "$TODO_PID" 2>/dev/null
+	rm -rf "$DIR"
+}
+trap cleanup 0 1 15
+
+wait_for()
+{
+	i=0
+	while [ "$i" -lt 60 ]; do
+		eval "$1" && return 0
+		sleep 0.05
+		i=$((i + 1))
+	done
+	fail "timed out: $2"
+}
+
+keys()
+{
+	$OUTER send-keys -t outer "$@" || exit 1
+	sleep 0.2
+}
+
+card()
+{
+	$OUTER capture-pane -pt outer | grep "fix the bug"
+}
+
+$TEST_AMUX_TODO serve &
+TODO_PID=$!
+wait_for '[ -S "$SOCKET" ]' "amux-todo did not start"
+$TEST_AMUX_TODO add 1 "fix the bug" >/dev/null || fail "add failed"
+
+$INNER new-session -d -s proj -c "$HOME/proj" -x 120 -y 12 "exec sleep 100" ||
+	exit 1
+$INNER set -t proj @project_id 1 || exit 1
+$INNER set -g status-interval 0 || exit 1
+$OUTER new-session -d -s outer -x 120 -y 12 "$INNER attach -t proj" || exit 1
+$OUTER set -g status off || exit 1
+wait_for 'card >/dev/null' "no TODO shown"
+card | grep -q -e 作業中 -e 確認待ち -e 返答済み && fail "a state before claude runs"
+
+keys Enter
+wait_for '[ "$($INNER list-windows -t proj -F x | wc -l)" -eq 2 ]' "no claude window"
+
+for step in "prompt 作業中 working" "notify 確認待ち waiting" "stop 返答済み replied"; do
+	set -- $step
+	keys -l "$1"
+	keys Enter
+	wait_for "card | grep -q $2" "$1 does not show $2"
+	[ "$($INNER display -p -t proj '#{@ai_state}')" = "$3" ] ||
+		fail "@ai_state is not $3 after $1"
+done
+[ "$($INNER list-windows -t proj -F x | wc -l)" -eq 2 ] ||
+	fail "the window closed after a reply"
+
+keys -l exit
+keys Enter
+wait_for '[ "$($INNER list-windows -t proj -F x | wc -l)" -eq 1 ]' \
+	"the window did not close when claude exited"
+wait_for '! card | grep -q 返答済み' "the state stayed after the window closed"
+
+exit 0

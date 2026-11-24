@@ -143,9 +143,11 @@ static u_int	todo_content_width(struct client *);
 static void	todo_column_widths(u_int, u_int *);
 static u_int	todo_items_count(struct todo_items *);
 static struct todo *todo_item_at(struct todo_items *, u_int);
+static const char *todo_ai_state(struct session *, int64_t);
 static u_int	todo_add_text(struct evbuffer *, const char *, u_int);
 static u_int	todo_add_literal(struct evbuffer *, const char *, u_int);
-static u_int	todo_add_card(struct evbuffer *, struct todo *, u_int);
+static u_int	todo_add_card(struct evbuffer *, struct todo *, const char *,
+		    u_int);
 static u_int	todo_add_github_card(struct evbuffer *,
 		    struct github_card *, u_int);
 static void	todo_pad(struct evbuffer *, u_int, u_int);
@@ -166,6 +168,9 @@ static void	todo_move(struct client *, int, int);
 static void	todo_cycle(struct client *);
 static struct todo *todo_selected(struct client *);
 static struct winlink *todo_find_window(struct session *, int64_t);
+static char	*todo_amux_path(void);
+static char	*todo_hook_command(const char *, const char *);
+static char	*todo_claude_settings(const char *);
 static void	todo_open(struct client *, struct cmdq_item *);
 static void	todo_back(struct client *);
 static void	todo_menu(struct client *);
@@ -401,6 +406,26 @@ todo_add_text(struct evbuffer *buffer, const char *text, u_int width)
 	return (used);
 }
 
+static const char *
+todo_ai_state(struct session *s, int64_t id)
+{
+	struct winlink	*wl;
+	const char	*state;
+
+	wl = todo_find_window(s, id);
+	if (wl == NULL ||
+	    options_get_only(wl->window->options, "@ai_state") == NULL)
+		return (NULL);
+	state = options_get_string(wl->window->options, "@ai_state");
+	if (strcmp(state, "working") == 0)
+		return ("作業中");
+	if (strcmp(state, "waiting") == 0)
+		return ("確認待ち");
+	if (strcmp(state, "replied") == 0)
+		return ("返答済み");
+	return (NULL);
+}
+
 static u_int
 todo_add_literal(struct evbuffer *buffer, const char *text, u_int width)
 {
@@ -434,27 +459,39 @@ todo_add_literal(struct evbuffer *buffer, const char *text, u_int width)
 }
 
 static u_int
-todo_add_card(struct evbuffer *buffer, struct todo *todo, u_int width)
+todo_add_card(struct evbuffer *buffer, struct todo *todo, const char *state,
+    u_int width)
 {
 	const char	*prefix;
 	char		*text;
-	u_int		 used;
+	u_int		 used, state_width;
 
-	switch (todo->status) {
-	case TODO_STATUS_DOING:
-		prefix = "[>] ";
-		break;
-	case TODO_STATUS_DONE:
-		prefix = "[x] ";
-		break;
-	default:
-		prefix = "[ ] ";
-		break;
+	if (state == NULL) {
+		switch (todo->status) {
+		case TODO_STATUS_DOING:
+			prefix = "[>] ";
+			break;
+		case TODO_STATUS_DONE:
+			prefix = "[x] ";
+			break;
+		default:
+			prefix = "[ ] ";
+			break;
+		}
+		xasprintf(&text, "%s%s", prefix, todo->title);
+		used = todo_add_literal(buffer, text, width);
+		free(text);
+		return (used);
 	}
-	xasprintf(&text, "%s%s", prefix, todo->title);
-	used = todo_add_literal(buffer, text, width);
-	free(text);
-	return (used);
+
+	/* The state replaces the status prefix so that the title and state both
+	 * fit in the column. */
+	state_width = format_width(state);
+	if (state_width > width)
+		state_width = width;
+	todo_add_literal(buffer, todo->title, width - state_width);
+	todo_add_literal(buffer, state, state_width);
+	return (width);
 }
 
 static u_int
@@ -626,7 +663,8 @@ todo_get(struct client *c, struct session *s)
 				else
 					t = NULL;
 				if (t != NULL)
-					todo_add_card(buffer, t, columns[j]);
+					todo_add_card(buffer, t,
+					    todo_ai_state(s, t->id), columns[j]);
 				else if (j != 0 &&
 				    github_card_at(s, j, i, &card))
 					todo_add_github_card(buffer, &card,
@@ -1369,6 +1407,58 @@ todo_find_window(struct session *s, int64_t id)
 	return (NULL);
 }
 
+static char *
+todo_amux_path(void)
+{
+	char	path[PATH_MAX];
+	ssize_t	n;
+
+	n = readlink("/proc/self/exe", path, sizeof path - 1);
+	if (n <= 0)
+		return (xstrdup(getprogname()));
+	path[n] = '\0';
+	return (xstrdup(path));
+}
+
+static char *
+todo_hook_command(const char *amux, const char *state)
+{
+	char	*command;
+
+	xasprintf(&command, "'%s' set -w -t \"$AMUX_PANE\" @ai_state %s",
+	    amux, state);
+	return (command);
+}
+
+static char *
+todo_claude_settings(const char *amux)
+{
+	char	*command, *working, *waiting, *replied, *settings;
+
+	command = todo_hook_command(amux, "working");
+	working = todo_json_escape(command);
+	free(command);
+	command = todo_hook_command(amux, "waiting");
+	waiting = todo_json_escape(command);
+	free(command);
+	command = todo_hook_command(amux, "replied");
+	replied = todo_json_escape(command);
+	free(command);
+
+	xasprintf(&settings,
+	    "{\"hooks\":{"
+	    "\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\","
+	    "\"command\":\"%s\"}]}],"
+	    "\"Notification\":[{\"hooks\":[{\"type\":\"command\","
+	    "\"command\":\"%s\"}]}],"
+	    "\"Stop\":[{\"hooks\":[{\"type\":\"command\","
+	    "\"command\":\"%s\"}]}]}}", working, waiting, replied);
+	free(working);
+	free(waiting);
+	free(replied);
+	return (settings);
+}
+
 static void
 todo_open(struct client *c, struct cmdq_item *item)
 {
@@ -1377,7 +1467,7 @@ todo_open(struct client *c, struct cmdq_item *item)
 	struct environ		*env;
 	struct winlink		*wl;
 	struct todo		*t;
-	char			*cause = NULL, **argv;
+	char			*amux, *settings, *cause = NULL, **argv;
 
 	t = todo_selected(c);
 	if (t == NULL)
@@ -1385,13 +1475,18 @@ todo_open(struct client *c, struct cmdq_item *item)
 
 	wl = todo_find_window(s, t->id);
 	if (wl == NULL) {
-		argv = xcalloc(2, sizeof *argv);
+		amux = todo_amux_path();
+		settings = todo_claude_settings(amux);
+		free(amux);
+		argv = xcalloc(4, sizeof *argv);
 		argv[0] = xstrdup("claude");
+		argv[1] = xstrdup("--settings");
+		argv[2] = settings;
 		env = environ_create();
 		sc.item = item;
 		sc.s = s;
 		sc.tc = c;
-		sc.argc = 1;
+		sc.argc = 3;
 		sc.argv = argv;
 		sc.environ = env;
 		sc.idx = -1;
