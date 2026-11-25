@@ -61,6 +61,7 @@ cmd_paste_buffer_exec(struct cmd *self, struct cmdq_item *item)
 	struct args		*args = cmd_get_args(self);
 	struct cmd_find_state	*target = cmdq_get_target(item);
 	struct window_pane	*wp = target->wp;
+	struct client		*c = cmdq_get_client(item);
 	struct paste_buffer	*pb;
 	const char		*sepstr, *bufname, *bufdata, *bufend, *line;
 	size_t			 seplen, bufsize, len;
@@ -70,6 +71,9 @@ cmd_paste_buffer_exec(struct cmd *self, struct cmdq_item *item)
 		cmdq_error(item, "target pane has exited");
 		return (CMD_RETURN_ERROR);
 	}
+	/* The board's preview only shows; it does not take a paste. */
+	if (c != NULL && todo_view_only(c))
+		return (CMD_RETURN_NORMAL);
 
 	bufname = NULL;
 	if (args_has(args, 'b'))

@@ -1723,12 +1723,17 @@ forward_key:
 		goto out;
 	if (c->flags & CLIENT_READONLY)
 		goto out;
+	if (key != KEYC_FOCUS_IN && key != KEYC_FOCUS_OUT &&
+	    todo_view_only(c))
+		goto out;
 	if (wp != NULL)
 		window_pane_key(wp, c, s, wl, key, m);
 	goto out;
 
 paste_key:
 	if (c->flags & CLIENT_READONLY)
+		goto out;
+	if (todo_view_only(c))
 		goto out;
 	if (event->buf != NULL)
 		window_pane_paste(wp, key, event->buf, event->len);

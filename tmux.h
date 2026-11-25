@@ -2393,6 +2393,7 @@ struct client {
 	u_int			 todo_column;
 	u_int			 todo_row;
 	u_int			 todo_offset;
+	u_int			 todo_window;
 	struct event		 cycle_timer;
 	enum client_theme	 theme;
 	enum client_theme	 active_theme;
@@ -4429,6 +4430,9 @@ void			 hyperlinks_free(struct hyperlinks *);
 /* github.c */
 struct github_card {
 	int64_t		 number;
+	int		 is_pr;
+	const int64_t	*issues;
+	u_int		 nissues;
 	char		*title;
 	int		 needs_fix;
 	char		*pending;
@@ -4443,6 +4447,7 @@ const char	*github_banner(struct session *);
 u_int		 github_card_count(struct session *, u_int);
 int		 github_card_at(struct session *, u_int, u_int,
 		     struct github_card *);
+int		 github_card_exists(struct session *, int, int64_t);
 
 /* amux-dialog.c */
 void		 amux_dialog_open(struct client *, const char *,
@@ -4454,7 +4459,9 @@ char		*todo_self_path(void);
 char		*todo_sibling_path(const char *);
 void		 todo_reload_settings(void);
 void		 todo_add_project(const char *);
-void		 todo_redraw_project(int64_t);
+void		 todo_cards_changed(int64_t);
+int		 todo_typing(struct client *);
+int		 todo_view_only(struct client *);
 int		 todo_project_id(struct session *, int64_t *);
 char		*todo_project_path(struct client *, const char *);
 char		*todo_project_tabs(struct client *, struct session *);

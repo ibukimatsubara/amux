@@ -223,6 +223,9 @@ cmd_send_keys_exec(struct cmd *self, struct cmdq_item *item)
 	}
 
 	if (cmd_get_entry(self) == &cmd_send_prefix_entry) {
+		/* The board's preview only shows; it does not take the prefix. */
+		if (c != NULL && todo_view_only(c))
+			return (CMD_RETURN_NORMAL);
 		if (args_has(args, '2'))
 			key = options_get_number(s->options, "prefix2");
 		else

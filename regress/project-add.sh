@@ -65,7 +65,7 @@ wait_for todo_running "the amux server did not start amux-todo"
 wait_for '$AMUX has-session -t myproj 2>/dev/null' "no myproj session"
 ID=$($AMUX show -v -t myproj @project_id)
 [ -n "$ID" ] && [ "$ID" -ge 1 ] || fail "myproj has no @project_id"
-[ "$($AMUX display -p -t myproj '#{pane_current_path}')" = "$(cd "$HOME/Code/myproj" && pwd -P)" ] ||
+[ "$($AMUX display -p -t myproj '#{session_path}')" = "$(cd "$HOME/Code/myproj" && pwd -P)" ] ||
 	fail "myproj session does not start in its folder"
 
 $AMUX project add "$HOME/Code/myproj" || fail "second project add failed"

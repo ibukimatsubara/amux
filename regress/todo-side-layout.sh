@@ -114,6 +114,7 @@ done
 
 $INNER new-session -d -s proj -x 80 -y 12 "exec sleep 100" || exit 1
 $INNER set -t proj @project_id 1 || exit 1
+$INNER set -w -t proj @card_view 1 || exit 1
 $INNER set -g status-interval 0 || exit 1
 $OUTER new-session -d -s outer -x 80 -y 12 \
 	"$INNER attach -t proj" || exit 1
@@ -127,7 +128,8 @@ lines = sys.stdin.read().splitlines()
 head = next(l for l in lines if "TODO" in l and "実装" in l)
 start = head.index("実装")
 card = next(l for l in lines if "longtitle" in l)
-rest = card[start:]
+# The right side may show the selected card; only the board counts.
+rest = card[start:].split("\u2502")[0]
 if re.search("[a-z]", rest):
 	sys.exit("card spills into the next column: %r" % card)
 ' || fail "a long title is not cut at its column"

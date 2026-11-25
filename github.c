@@ -21,6 +21,9 @@
 /* Cards for a project, in the order amux-github sends them. */
 struct github_card_item {
 	int64_t			 number;
+	int			 is_pr;
+	int64_t			*issues;
+	u_int			 nissues;
 	char			*title;
 	int			 column;
 	int			 needs_fix;
@@ -145,11 +148,40 @@ github_card_at(struct session *s, u_int column, u_int row,
 		if (i++ != row)
 			continue;
 		out->number = c->number;
+		out->is_pr = c->is_pr;
+		out->issues = c->issues;
+		out->nissues = c->nissues;
 		out->title = c->title;
 		out->needs_fix = c->needs_fix;
 		out->pending = c->pending;
 		out->failed = c->failed;
 		return (1);
+	}
+	return (0);
+}
+
+/*
+ * Whether a card is on the board. An Issue linked to a PR lives on inside the
+ * PR's card.
+ */
+int
+github_card_exists(struct session *s, int is_pr, int64_t number)
+{
+	struct github_project	*p = github_session_project(s);
+	struct github_card_item	*c;
+	u_int			 i;
+
+	if (p == NULL)
+		return (0);
+	TAILQ_FOREACH(c, &p->cards, entry) {
+		if (c->is_pr == is_pr && c->number == number)
+			return (1);
+		if (is_pr || !c->is_pr)
+			continue;
+		for (i = 0; i < c->nissues; i++) {
+			if (c->issues[i] == number)
+				return (1);
+		}
 	}
 	return (0);
 }
@@ -179,6 +211,7 @@ github_free_cards(struct github_project *p)
 	while (!TAILQ_EMPTY(&p->cards)) {
 		c = TAILQ_FIRST(&p->cards);
 		TAILQ_REMOVE(&p->cards, c, entry);
+		free(c->issues);
 		free(c->title);
 		free(c->pending);
 		free(c->failed);
@@ -193,9 +226,9 @@ github_update(int64_t project_id, const char *banner, struct json_node *members)
 {
 	struct github_project	*p;
 	struct github_card_item	*c;
-	struct json_node	*node;
+	struct json_node	*node, *issues, *issue;
 	const char		*title, *column, *value;
-	int64_t			 number;
+	int64_t			 number, n;
 	int			 needs_fix, col;
 
 	p = github_find_project(project_id);
@@ -234,6 +267,19 @@ github_update(int64_t project_id, const char *banner, struct json_node *members)
 		c->title = github_decode(title);
 		c->column = col;
 		c->needs_fix = needs_fix;
+		if (json_find_string(node, "kind", &value, NULL) == 0 &&
+		    strcmp(value, "pr") == 0)
+			c->is_pr = 1;
+		if (json_find_array(node, "issues", &issues, NULL) == 0) {
+			for (issue = json_array_first(issues); issue != NULL;
+			    issue = json_array_next(issue)) {
+				if (json_get_number(issue, &n) != 0)
+					continue;
+				c->issues = xreallocarray(c->issues,
+				    c->nissues + 1, sizeof *c->issues);
+				c->issues[c->nissues++] = n;
+			}
+		}
 		if (json_find_string(node, "pending", &value, NULL) == 0)
 			c->pending = github_decode(value);
 		if (json_find_string(node, "failed", &value, NULL) == 0)
@@ -241,7 +287,7 @@ github_update(int64_t project_id, const char *banner, struct json_node *members)
 		TAILQ_INSERT_TAIL(&p->cards, c, entry);
 	}
 
-	todo_redraw_project(project_id);
+	todo_cards_changed(project_id);
 }
 
 static void
