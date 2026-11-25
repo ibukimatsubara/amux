@@ -236,7 +236,7 @@ wait_for 'screen | grep -q "claude  fix the bug"' \
 # is #3fb950).
 W=$($INNER list-windows -t proj -F '#{window_id} #{@card_kind}' | sed -n 's/ todo$//p' | head -1)
 $INNER set -w -t "$W" @ai_state replied || fail "set @ai_state failed"
-wait_for 'esc | grep -q "38;2;63;185;80m返答済み"' \
+wait_for 'esc | grep -q "38;2;63;185;80m✓返答済み"' \
 	"the word of the replied state does not have the ok colour"
 
 # Every built-in theme can be chosen by name, and terminal uses the terminal's
