@@ -4470,7 +4470,7 @@ char		*todo_self_path(void);
 char		*todo_sibling_path(const char *);
 void		 todo_reload_settings(void);
 void		 todo_add_project(const char *);
-void		 todo_cards_changed(int64_t);
+void		 todo_cards_changed(int64_t, int);
 int		 todo_typing(struct client *);
 int		 todo_view_only(struct client *);
 int		 todo_project_id(struct session *, int64_t *);

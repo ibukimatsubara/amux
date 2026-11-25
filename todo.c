@@ -276,11 +276,13 @@ static void	todo_add_people(struct evbuffer *, char **, u_int);
 static u_int	todo_card_line_count(struct session *, u_int, u_int);
 static u_int	todo_card_block_height(struct session *, u_int);
 static void	todo_add_todo_line(struct evbuffer *, struct todo *,
-		    struct session *, u_int, u_int);
+		    struct session *, u_int);
 static void	todo_add_github_line(struct evbuffer *, struct github_card *,
-		    struct session *, u_int, u_int);
+		    struct session *, u_int, u_int, u_int);
+static u_int	todo_number_width(int64_t);
 static void	todo_add_column_line(struct evbuffer *, struct session *,
 		    struct todo_items *, u_int, u_int, u_int, u_int);
+static int	todo_client_spinners(struct client *);
 static void	todo_spinner_update(void);
 static void	todo_spin_callback(int, short, void *);
 static void	todo_pad(struct evbuffer *, u_int, u_int);
@@ -556,6 +558,14 @@ todo_redraw(int64_t project_id, int all)
 	}
 }
 
+static int
+todo_client_spinners(struct client *c)
+{
+	if (c->session == NULL || status_side_size(c) == 0)
+		return (0);
+	return (c->todo_spinners != 0);
+}
+
 static void
 todo_spin_callback(__unused int fd, __unused short events,
     __unused void *data)
@@ -566,7 +576,7 @@ todo_spin_callback(__unused int fd, __unused short events,
 
 	evtimer_del(&todo_spin_timer);
 	TAILQ_FOREACH(c, &clients, entry) {
-		if (c->session == NULL || c->todo_spinners == 0)
+		if (!todo_client_spinners(c))
 			continue;
 		any = 1;
 		c->flags |= CLIENT_REDRAWSTATUS;
@@ -584,7 +594,7 @@ todo_spinner_update(void)
 	struct timeval	 tv = { .tv_usec = 150000 };
 
 	TAILQ_FOREACH(c, &clients, entry) {
-		if (c->session != NULL && c->todo_spinners != 0)
+		if (todo_client_spinners(c))
 			break;
 	}
 	if (c == NULL) {
@@ -597,10 +607,12 @@ todo_spinner_update(void)
 
 /* The GitHub cards of a project changed. */
 void
-todo_cards_changed(int64_t project_id)
+todo_cards_changed(int64_t project_id, int loaded)
 {
-	todo_prune_card_states(project_id);
-	todo_close_project(project_id);
+	if (loaded) {
+		todo_prune_card_states(project_id);
+		todo_close_project(project_id);
+	}
 	todo_redraw(project_id, 0);
 }
 
@@ -883,7 +895,7 @@ todo_card_block_height(struct session *s, u_int row)
 
 static void
 todo_add_todo_line(struct evbuffer *line, struct todo *todo,
-    struct session *s, __unused u_int column, u_int row)
+    struct session *s, u_int row)
 {
 	struct todo_card	card;
 	const char	*ai;
@@ -916,24 +928,53 @@ todo_add_todo_line(struct evbuffer *line, struct todo *todo,
 		todo_add_ai_state(line, ai);
 }
 
+static u_int
+todo_number_width(int64_t number)
+{
+	char	buf[32];
+
+	return (xsnprintf(buf, sizeof buf, "%lld", (long long)number));
+}
+
 static void
 todo_add_github_line(struct evbuffer *line, struct github_card *card,
-    struct session *s, u_int column, u_int row)
+    struct session *s, u_int column, u_int row, u_int width)
 {
 	const struct todo_state_info	*info;
 	const struct todo_action_info	*action;
 	struct todo_card		 tc;
 	const char		*ai;
-	u_int			 i;
+	u_int			 i, shown, hidden;
+	size_t			 used;
 
 	if (row == 0) {
 		evbuffer_add(line, "##", 2);
 		evbuffer_add_printf(line, "%lld", (long long)card->number);
-		for (i = 0; i < card->nissues; i++) {
+		used = EVBUFFER_LENGTH(line);
+		for (i = 0; i < card->nissues; i++)
+			used += 2 + todo_number_width(card->issues[i]);
+		shown = card->nissues;
+		for (;;) {
+			hidden = card->nissues - shown;
+			if (hidden == 0) {
+				if (used <= width)
+					break;
+			} else if (used + 2 + todo_number_width(hidden) <=
+			    width)
+				break;
+			if (shown == 0)
+				break;
+			shown--;
+			used -= 2 + todo_number_width(card->issues[shown]);
+		}
+		for (i = 0; i < shown; i++) {
 			evbuffer_add(line, " ##", 3);
 			evbuffer_add_printf(line, "%lld",
 			    (long long)card->issues[i]);
 		}
+		hidden = card->nissues - shown;
+		if (hidden != 0)
+			evbuffer_add_printf(line, " +%u", hidden);
 		for (i = 0; i < card->nlabels; i++) {
 			evbuffer_add(line, " ", 1);
 			todo_add_escaped(line, card->labels[i]);
@@ -1031,9 +1072,9 @@ todo_add_column_line(struct evbuffer *buffer, struct session *s,
 		fatalx("out of memory");
 	if (column == 0) {
 		if ((todo = todo_item_at(items, card)) != NULL)
-			todo_add_todo_line(line, todo, s, column, row);
+			todo_add_todo_line(line, todo, s, row);
 	} else if (github_card_at(s, column, card, &gc))
-		todo_add_github_line(line, &gc, s, column, row);
+		todo_add_github_line(line, &gc, s, column, row, width);
 	todo_add_formatted(buffer, line, width);
 	evbuffer_free(line);
 }
@@ -1198,7 +1239,10 @@ todo_get(struct client *c, struct session *s)
 	}
 
 	if (c != NULL) {
-		c->todo_spinners = todo_render_spinners;
+		if (status_side_size(c) == 0)
+			c->todo_spinners = 0;
+		else
+			c->todo_spinners = todo_render_spinners;
 		todo_spinner_update();
 	}
 	out = xmemdup(EVBUFFER_DATA(buffer), EVBUFFER_LENGTH(buffer));

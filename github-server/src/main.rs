@@ -602,8 +602,9 @@ fn cards_snapshot(state: &State, project: &str) -> (Option<String>, Option<Arc<S
 fn cards_line(head: &str, project: &str, banner: Option<&str>, cards: Option<&String>) -> String {
     let project = serde_json::to_string(project).expect("string serializes");
     let banner = serde_json::to_string(&banner).expect("string serializes");
+    let loaded = cards.is_some();
     let cards = cards.map(String::as_str).unwrap_or("[]");
-    format!("{{{head},\"project\":{project},\"banner\":{banner},\"cards\":{cards}}}\n")
+    format!("{{{head},\"project\":{project},\"banner\":{banner},\"loaded\":{loaded},\"cards\":{cards}}}\n")
 }
 
 fn refresh_cards_for_repo(state: &mut State, repo: &str) {
@@ -859,7 +860,6 @@ fn build_cards(data: &RepoData, actions: &BTreeMap<u64, ActionStatus>) -> Vec<Ca
         } else {
             match pr.review_decision.as_deref() {
                 Some("APPROVED") => "approved",
-                Some("CHANGES_REQUESTED") => "review",
                 _ => "review",
             }
         };

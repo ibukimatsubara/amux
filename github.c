@@ -72,7 +72,8 @@ static void	github_error_callback(struct bufferevent *, short, void *);
 static void	github_schedule_retry(void);
 static void	github_disconnect(void);
 static void	github_handle_line(const char *);
-static void	github_update(int64_t, const char *, struct json_node *);
+static void	github_update(int64_t, const char *, struct json_node *,
+		    int);
 static void	github_parse_strings(struct json_node *, const char *,
 		    char ***, u_int *);
 static struct github_project *github_find_project(int64_t);
@@ -298,7 +299,8 @@ github_find_card_item(struct github_card_items *cards, int is_pr,
 }
 
 static void
-github_update(int64_t project_id, const char *banner, struct json_node *members)
+github_update(int64_t project_id, const char *banner,
+    struct json_node *members, int loaded)
 {
 	struct github_project	*p;
 	struct github_card_items cards;
@@ -397,7 +399,7 @@ github_update(int64_t project_id, const char *banner, struct json_node *members)
 	if (banner != NULL)
 		p->banner = github_decode(banner);
 
-	todo_cards_changed(project_id);
+	todo_cards_changed(project_id, loaded);
 }
 
 static void
@@ -407,6 +409,7 @@ github_handle_line(const char *line)
 	const char		*event, *project, *banner;
 	int64_t			 project_id;
 	const char		*errstr;
+	int			 loaded = 1;
 
 	if ((root = json_parse_extended(line, NULL)) == NULL)
 		return;
@@ -418,7 +421,8 @@ github_handle_line(const char *line)
 		if (errstr == NULL) {
 			banner = NULL;
 			json_find_string(root, "banner", &banner, NULL);
-			github_update(project_id, banner, cards);
+			json_find_boolean(root, "loaded", &loaded, NULL);
+			github_update(project_id, banner, cards, loaded);
 		}
 	}
 	json_destroy_node(root);
