@@ -530,6 +530,9 @@ main(int argc, char **argv)
 	argc -= optind;
 	argv += optind;
 
+	if (argc != 0 && strcmp(argv[0], "help") == 0)
+		exit(api_help(argc > 1 && strcmp(argv[1], "--json") == 0));
+
 	if (shell_command != NULL && argc != 0)
 		usage(1);
 	if ((flags & CLIENT_NOFORK) && argc != 0)
@@ -619,6 +622,9 @@ main(int argc, char **argv)
 	}
 	socket_path = path;
 	free(label);
+
+	if (argc != 0 && strcmp(argv[0], "mcp") == 0)
+		exit(api_mcp(socket_path));
 
 	/* Pass control to the client. */
 	exit(client_main(osdep_event_init(), argc, argv, flags, feat));

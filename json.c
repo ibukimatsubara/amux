@@ -1268,3 +1268,28 @@ json_add_string(struct json_node *parent, const char *key, const char *value)
 	json_insert(parent, node);
 	return (node);
 }
+
+/* Add a boolean to an object or array node. */
+struct json_node *
+json_add_boolean(struct json_node *parent, const char *key, int value)
+{
+	struct json_node	*node;
+
+	value = (value != 0);
+	node = json_create_node(parent, NODE_BOOLEAN, key, &value);
+	json_insert(parent, node);
+	return (node);
+}
+
+/* Take a node out of its parent and free it. */
+void
+json_remove(struct json_node *node)
+{
+	struct json_node	*parent = node->parent;
+
+	if (parent->type == NODE_OBJECT)
+		RB_REMOVE(json_fields, &parent->fields, node);
+	else
+		TAILQ_REMOVE(&parent->members, node, aentry);
+	json_destroy_node(node);
+}
