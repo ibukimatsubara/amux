@@ -4447,7 +4447,6 @@ struct github_card {
 	char		*ci;
 	char		*conflict;
 	char		*state;
-	char		*updated_at;
 	char		*action;
 	char		*pending;
 	char		*failed;

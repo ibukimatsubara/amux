@@ -35,7 +35,6 @@ struct github_card_item {
 	char			*ci;
 	char			*conflict;
 	char			*state;
-	char			*updated_at;
 	char			*action;
 	char			*pending;
 	char			*failed;
@@ -173,7 +172,6 @@ github_card_at(struct session *s, u_int column, u_int row,
 		out->ci = c->ci;
 		out->conflict = c->conflict;
 		out->state = c->state;
-		out->updated_at = c->updated_at;
 		out->action = c->action;
 		out->pending = c->pending;
 		out->failed = c->failed;
@@ -261,7 +259,6 @@ github_free_card(struct github_card_item *c)
 	free(c->ci);
 	free(c->conflict);
 	free(c->state);
-	free(c->updated_at);
 	free(c->action);
 	free(c->pending);
 	free(c->failed);
@@ -306,30 +303,19 @@ struct github_order {
 	int			 column;
 	int			 group;
 	int64_t			 when;
-	const char		*updated;
 };
 
 static int
 github_order_cmp(const void *pa, const void *pb)
 {
 	const struct github_order	*a = pa, *b = pb;
-	const char			*ua, *ub;
-	int				 cmp;
 
 	if (a->column != b->column)
 		return (a->column < b->column ? -1 : 1);
 	if (a->group != b->group)
 		return (a->group < b->group ? -1 : 1);
-	if (a->group == 0) {
-		if (a->when != b->when)
-			return (a->when > b->when ? -1 : 1);
-	} else {
-		ua = a->updated != NULL ? a->updated : "";
-		ub = b->updated != NULL ? b->updated : "";
-		cmp = strcmp(ua, ub);
-		if (cmp != 0)
-			return (cmp > 0 ? -1 : 1);
-	}
+	if (a->when != b->when)
+		return (a->when > b->when ? -1 : 1);
 	if (a->item->number != b->item->number)
 		return (a->item->number < b->item->number ? -1 : 1);
 	return (0);
@@ -364,7 +350,6 @@ github_cards_resort(int64_t project_id)
 		order[i].item = c;
 		order[i].column = c->column;
 		order[i].group = todo_github_order(s, &gc, &order[i].when);
-		order[i].updated = c->updated_at;
 		i++;
 	}
 	qsort(order, n, sizeof *order, github_order_cmp);
@@ -452,8 +437,6 @@ github_update(int64_t project_id, const char *banner,
 			c->conflict = github_decode(value);
 		if (json_find_string(node, "state", &value, NULL) == 0)
 			c->state = github_decode(value);
-		if (json_find_string(node, "updated_at", &value, NULL) == 0)
-			c->updated_at = github_decode(value);
 		if (json_find_string(node, "pending", &value, NULL) == 0)
 			c->pending = github_decode(value);
 		if (c->pending != NULL) {

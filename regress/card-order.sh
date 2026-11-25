@@ -1,8 +1,8 @@
 #!/bin/sh
 
 # Each column puts the cards to look at on top: cards with an AI state (the
-# latest change first), then 作業中, then 未着手, then 完了, the latest update
-# first within each. The cursor follows its card when an AI state or GitHub
+# latest change first), then 作業中, then 未着手, then 完了, in the order they
+# were made (Issues and PRs by number) within each. The cursor follows its card when an AI state or GitHub
 # moves it, and stays in place when a change by hand moves its card away.
 
 PATH=/bin:/usr/bin
@@ -185,7 +185,6 @@ add()
 	$TEST_AMUX_TODO add 1 "$1" | sed -n 's/.*"id":\([0-9]*\).*/\1/p'
 }
 A=$(add alpha)
-sleep 1.1
 B=$(add beta)
 C=$(add gamma)
 D=$(add delta)
@@ -215,9 +214,9 @@ ai()
 	sleep 1.1
 }
 
-# Without AI states: 作業中, then 未着手 newest first, then 完了.
-wait_for '[ "$(order)" = "gamma beta alpha delta" ]' \
-	"作業中, 未着手 newest first and 完了 are not in order: $(order)"
+# Without AI states: 作業中, then 未着手, then 完了.
+wait_for '[ "$(order)" = "gamma alpha beta delta" ]' \
+	"作業中, 未着手 and 完了 are not in order: $(order)"
 
 # A card with an AI state goes to the top, the latest change first.
 WA=$(claude_for)
@@ -253,24 +252,25 @@ wait_for '[ "$(order)" = "beta alpha gamma delta" ]' \
 
 pr()
 {
-	printf '{"number":%s,"kind":"pr","title":"%s","column":"%s","issues":[%s],"pending":null,"failed":null,"updated_at":"%s"}' \
-	    "$1" "$2" "$3" "$4" "$5"
+	printf '{"number":%s,"kind":"pr","title":"%s","column":"%s","issues":[%s],"pending":null,"failed":null}' \
+	    "$1" "$2" "$3" "$4"
 }
 
-# GitHub cards: a state set by hand (作業中) comes above 未着手 newest first.
-cards "$(pr 20 "older pr" review "" 2026-11-24T01:00:00Z),$(pr 21 "newer pr" review "" 2026-11-24T02:00:00Z)"
-wait_for 'screen | grep -q "older pr"' "the PR cards are not shown"
+# GitHub cards: a state set by hand (作業中) comes above 未着手, which is by
+# number.
+cards "$(pr 20 "first pr" review ""),$(pr 21 "second pr" review "")"
+wait_for 'screen | grep -q "first pr"' "the PR cards are not shown"
 prs()
 {
-	board | grep -oE 'older pr|newer pr' | paste -sd' ' -
+	board | grep -oE 'first pr|second pr' | paste -sd' ' -
 }
-[ "$(prs)" = "newer pr older pr" ] || fail "PRs are not newest first: $(prs)"
+[ "$(prs)" = "first pr second pr" ] || fail "PRs are not by number: $(prs)"
 keys l l j
-wait_for 'right | grep -q "older pr"' "l l j did not select the older PR"
+wait_for 'right | grep -q "second pr"' "l l j did not select the second PR"
 keys m
 wait_for 'screen | grep -q "レビュー中"' "m does not offer the review states"
 keys 2
-wait_for '[ "$(prs)" = "older pr newer pr" ]' "レビュー中 by hand did not move the PR up: $(prs)"
-wait_for 'right | grep -q "newer pr"' "the cursor did not stay in place after a change by hand"
+wait_for '[ "$(prs)" = "second pr first pr" ]' "レビュー中 by hand did not move the PR up: $(prs)"
+wait_for 'right | grep -q "first pr"' "the cursor did not stay in place after a change by hand"
 
 exit 0

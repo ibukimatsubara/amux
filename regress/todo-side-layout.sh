@@ -157,7 +157,7 @@ heading_selected "レビュー" || fail "Tab does not show the レビュー colu
 keys h h
 
 n=1
-while [ "$n" -le 12 ]; do
+while [ "$n" -le 13 ]; do
 	keys j
 	n=$((n + 1))
 done

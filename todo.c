@@ -107,7 +107,6 @@ struct todo {
 	int64_t			 id;
 	char			*title;
 	enum todo_status	 status;
-	int64_t			 updated_at;
 
 	TAILQ_ENTRY(todo)	 entry;
 };
@@ -1262,7 +1261,7 @@ todo_order_cmp(const void *pa, const void *pb)
 	if (a->when != b->when)
 		return (a->when > b->when ? -1 : 1);
 	if (a->todo->id != b->todo->id)
-		return (a->todo->id > b->todo->id ? -1 : 1);
+		return (a->todo->id < b->todo->id ? -1 : 1);
 	return (0);
 }
 
@@ -1291,16 +1290,12 @@ todo_sort_todos(struct session *s, struct todo_project *p)
 		if (has_ai && !done) {
 			order[i].group = 0;
 			order[i].when = todo_card_ai_at(s, &card, NULL);
-		} else if (done) {
+		} else if (done)
 			order[i].group = 3;
-			order[i].when = t->updated_at;
-		} else if (t->status == TODO_STATUS_DOING) {
+		else if (t->status == TODO_STATUS_DOING)
 			order[i].group = 1;
-			order[i].when = t->updated_at;
-		} else {
+		else
 			order[i].group = 2;
-			order[i].when = t->updated_at;
-		}
 		i++;
 	}
 	qsort(order, n, sizeof *order, todo_order_cmp);
@@ -1982,7 +1977,7 @@ todo_update(int64_t project_id, struct json_node *todos)
 	struct todo		*todo, *todo1;
 	struct json_node	*node;
 	const char		*title, *status;
-	int64_t			 id, updated;
+	int64_t			 id;
 	enum todo_status	 st;
 
 	p = todo_project_get(project_id);
@@ -2007,9 +2002,6 @@ todo_update(int64_t project_id, struct json_node *todos)
 		todo->id = id;
 		todo->title = todo_string_decode(title);
 		todo->status = st;
-		todo->updated_at = 0;
-		if (json_find_number(node, "updated_at", &updated, NULL) == 0)
-			todo->updated_at = updated;
 		TAILQ_INSERT_TAIL(&p->todos, todo, entry);
 	}
 	p->has_todos = 1;
