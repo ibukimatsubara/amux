@@ -288,4 +288,29 @@ wait_for '[ "$($INNER list-windows -t proj -F "#{@card_kind}" | grep -c issue)" 
 	"the Issue's conversations did not close when it left the board"
 [ "$(todo_windows)" -eq 2 ] || fail "the TODO's conversations closed with the Issue"
 
+# A PR folded with its Issue lists the Issue's conversation with its own.
+cards "$(issue 6 "Linked issue")"
+wait_for 'screen | grep -q "Linked issue"' "the Issue card is not shown"
+keys h h h l
+wait_for 'right | grep -q "Linked issue"' "the Issue card is not selected"
+keys Enter
+wait_for '[ "$(shown)" = "issue 6" ]' "Enter did not open the Issue's window"
+keys C-]
+cards "$(pr 7 "Linked pr" review "6")"
+wait_for 'screen | grep -q "Linked pr"' "the PR card is not shown"
+keys l
+wait_for '[ "$(shown)" = "issue 6" ]' "the PR does not show its Issue's conversation"
+keys m
+wait_for 'screen | grep -q "新しい会話を始める"' "m does not open on the PR"
+keys n
+wait_for '[ "$(shown)" = "pr 7" ]' "m n did not open a conversation for the PR"
+keys C-]
+keys m
+wait_for 'screen | grep -q "会話を選ぶ"' \
+	"the PR does not count its Issue's conversation with its own"
+keys w
+wait_for '[ "$(screen | grep -c "Claude Code")" -ge 2 ]' \
+	"the PR's conversations do not list its Issue's"
+keys Escape
+
 exit 0
