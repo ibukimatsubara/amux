@@ -1589,6 +1589,9 @@ table_changed:
 		server_status_client(c);
 		goto out;
 	}
+	if (server_client_is_default_key_table(c, table) &&
+	    todo_ops_key(c, item, key0))
+		goto out;
 	flags = c->flags;
 
 try_again:
