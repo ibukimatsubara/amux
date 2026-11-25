@@ -292,6 +292,9 @@ cmd_new_session_exec(struct cmd *self, struct cmdq_item *item)
 		av = args_next_value(av);
 	}
 	s = session_create(prefix, sname, cwd, env, oo, tiop);
+	/* Plain amux: amux moves this client to a project and closes it. */
+	if (!detached && sname == NULL && count == 0)
+		options_set_string(s->options, "@amux_start", 0, "1");
 
 	/* Spawn the initial window. */
 	sc.item = item;

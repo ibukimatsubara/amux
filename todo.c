@@ -315,6 +315,7 @@ static void	todo_flush_projects(void);
 static void	todo_spawn_server(void);
 static char	*todo_server_path(void);
 static void	todo_project_update(struct json_node *);
+static void	todo_open_first_project(struct client *);
 static struct session *todo_ensure_session(int64_t, const char *,
 		    const char *);
 static struct todo_project *todo_find_project_dir(const char *);
@@ -1782,6 +1783,75 @@ todo_project_update(struct json_node *project)
 	}
 }
 
+static struct session *
+todo_first_project_session(void)
+{
+	struct todo_project	*p;
+	struct session		*s;
+
+	RB_FOREACH(p, todo_projects, &todo_projects) {
+		if (p->name != NULL && *p->name != '\0' &&
+		    (s = todo_project_session(p->project_id)) != NULL)
+			return (s);
+	}
+	return (NULL);
+}
+
+static int
+todo_is_start_session(struct session *s)
+{
+	return (s != NULL &&
+	    options_get_only(s->options, "@amux_start") != NULL);
+}
+
+/*
+ * Move a client on the session plain amux made to the first project of the
+ * project row, and close that session once nobody is left on it.
+ */
+static void
+todo_open_first_project(struct client *c)
+{
+	struct session	*first, *old = c->session;
+
+	if ((c->flags & CLIENT_DEAD) || !todo_is_start_session(old) ||
+	    (first = todo_first_project_session()) == NULL)
+		return;
+	server_client_set_session(c, first);
+	if (old->attached == 0) {
+		server_destroy_session(old);
+		session_destroy(old, 1, __func__);
+	}
+}
+
+static enum cmd_retval
+todo_open_first_project_callback(__unused struct cmdq_item *item, void *data)
+{
+	struct client	*c = data;
+
+	todo_open_first_project(c);
+	server_client_unref(c);
+	return (CMD_RETURN_NORMAL);
+}
+
+/*
+ * Move on a later queue turn: closing the old session here would free what
+ * server_client_set_session still uses after firing this event.
+ */
+static void
+todo_start_callback(__unused const char *name, struct event_payload *ep,
+    __unused void *data)
+{
+	struct client	*c;
+
+	if ((c = event_payload_get_client(ep, "client")) == NULL ||
+	    !todo_is_start_session(c->session) ||
+	    todo_first_project_session() == NULL)
+		return;
+	c->references++;
+	cmdq_append(NULL, cmdq_get_callback(todo_open_first_project_callback,
+	    c));
+}
+
 static void
 todo_candidates_update(struct json_node *array)
 {
@@ -2178,6 +2248,7 @@ static void
 todo_handle_line(const char *line)
 {
 	struct json_node	*root, *array, *node, *project;
+	struct client		*c, *c1;
 	const char		*event;
 	int64_t			 project_id;
 
@@ -2195,6 +2266,12 @@ todo_handle_line(const char *line)
 			for (node = json_array_first(array); node != NULL;
 			    node = json_array_next(node))
 				todo_project_update(node);
+			/*
+			 * At server start the client can attach before the
+			 * project sessions exist.
+			 */
+			TAILQ_FOREACH_SAFE(c, &clients, entry, c1)
+				todo_open_first_project(c);
 			todo_redraw(0, 1);
 		} else if (strcmp(event, "candidates") == 0 &&
 		    json_find_array(root, "candidates", &array, NULL) == 0) {
@@ -3922,6 +3999,7 @@ todo_start(void)
 	todo_spawn_server();
 	todo_connect();
 	events_add_sink("client-session-changed", todo_session_changed, NULL);
+	events_add_sink("client-session-changed", todo_start_callback, NULL);
 	evtimer_set(&todo_reshow_timer, todo_reshow_callback, NULL);
 	evtimer_set(&todo_spin_timer, todo_spin_callback, NULL);
 	events_add_sink("window-unlinked", todo_reshow_soon, NULL);
