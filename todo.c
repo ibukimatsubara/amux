@@ -2401,7 +2401,8 @@ todo_window_card(struct window *w, struct todo_card *card)
 
 /*
  * The windows of a card, newest first. A PR counts the windows of its linked
- * Issues as its own, because the Issue's card turned into the PR's card.
+ * Issues as its own, because the Issue's card turned into the PR's card. A PR
+ * without its own windows still uses the lowest-numbered Issue's first.
  */
 static u_int
 todo_card_windows(struct session *s, struct todo_card *card,
@@ -2409,12 +2410,16 @@ todo_card_windows(struct session *s, struct todo_card *card,
 {
 	struct winlink		*wl, **list = NULL, *swap;
 	struct todo_card	 card1;
-	u_int			 n = 0, i, j;
+	int64_t			 lowest = 0;
+	u_int			 n = 0, i, j, m;
+	int			 own = 0;
 
 	RB_FOREACH(wl, winlinks, &s->windows) {
 		if (!todo_window_card(wl->window, &card1))
 			continue;
-		if (card1.kind != card->kind || card1.id != card->id) {
+		if (card1.kind == card->kind && card1.id == card->id)
+			own = 1;
+		else {
 			/* A PR also counts its linked Issues' windows. */
 			if (card->kind != TODO_CARD_PR || gc == NULL ||
 			    card1.kind != TODO_CARD_ISSUE)
@@ -2425,6 +2430,8 @@ todo_card_windows(struct session *s, struct todo_card *card,
 			}
 			if (i == gc->nissues)
 				continue;
+			if (lowest == 0 || card1.id < lowest)
+				lowest = card1.id;
 		}
 		list = xreallocarray(list, n + 1, sizeof *list);
 		list[n++] = wl;
@@ -2436,6 +2443,20 @@ todo_card_windows(struct session *s, struct todo_card *card,
 		    j--)
 			list[j] = list[j - 1];
 		list[j] = swap;
+	}
+	if (card->kind == TODO_CARD_PR && !own && lowest != 0) {
+		/* The lowest-numbered Issue's windows come first. */
+		m = 0;
+		for (i = 0; i < n; i++) {
+			if (!todo_window_card(list[i]->window, &card1) ||
+			    card1.kind != TODO_CARD_ISSUE ||
+			    card1.id != lowest)
+				continue;
+			swap = list[i];
+			for (j = i; j > m; j--)
+				list[j] = list[j - 1];
+			list[m++] = swap;
+		}
 	}
 	*wlp = list;
 	return (n);
@@ -3169,8 +3190,7 @@ todo_menu(struct client *c)
 	const char		**states;
 	const char		*head = " \"マージ\" m \"todo merge\" "
 	    "\"クローズ\" c \"todo close\" "
-	    "\"Approve\" a \"todo approve\" "
-	    "\"\"";
+	    "\"Approve\" a \"todo approve\"";
 	u_int			 i, count, n;
 	char			*text, *error = NULL;
 
@@ -3201,9 +3221,8 @@ todo_menu(struct client *c)
 			    info->text, i + 1, info->name);
 		}
 		evbuffer_add(command,
-		    " \"GitHub に任せる\" 0 \"todo state\" "
-		    "\"\"", strlen(" \"GitHub に任せる\" 0 \"todo state\" "
-		    "\"\""));
+		    " \"GitHub に任せる\" 0 \"todo state\"",
+		    strlen(" \"GitHub に任せる\" 0 \"todo state\""));
 	}
 	evbuffer_add(command,
 	    " \"新しい会話を始める\" n \"todo new\" "
