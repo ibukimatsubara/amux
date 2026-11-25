@@ -30,7 +30,8 @@ enum schedule_github_event {
 	SCHEDULE_GH_PR_REVIEW_WAITING,
 	SCHEDULE_GH_PR_FIX_WAITING,
 	SCHEDULE_GH_PR_CI_FAILED,
-	SCHEDULE_GH_ISSUE_OPENED
+	SCHEDULE_GH_ISSUE_OPENED,
+	SCHEDULE_GH_ISSUE_COMMENTED
 };
 
 enum schedule_mark {
@@ -69,31 +70,6 @@ struct schedule {
 	int			 timer_added;
 };
 
-struct schedule_card_info {
-	int		 is_pr;
-	int64_t		 number;
-	char		*state;
-	char		*ci;
-	char		*author;
-	int		 author_trusted;
-	char		**labels;
-	u_int		 nlabels;
-	char		**assignees;
-	u_int		 nassignees;
-};
-
-struct schedule_project_cards {
-	int64_t			 project_id;
-	int			 have;
-	char			*login;
-	struct schedule_card_info *items;
-	u_int			 nitems;
-
-	TAILQ_ENTRY(schedule_project_cards) entry;
-};
-static TAILQ_HEAD(, schedule_project_cards) schedule_project_cards =
-    TAILQ_HEAD_INITIALIZER(schedule_project_cards);
-
 struct schedule_card {
 	int64_t		 project_id;
 	enum schedule_card_kind kind;
@@ -113,6 +89,7 @@ struct schedule_run {
 	enum schedule_card_kind kind;
 	int64_t		 number;
 	enum schedule_mark mark;
+	char		*state;
 	int		 ai_seen;
 
 	TAILQ_ENTRY(schedule_run) entry;
@@ -168,13 +145,13 @@ static void	schedule_window_unlinked(const char *, struct event_payload *,
 static void	schedule_record_failure(struct schedule_run *);
 static struct schedule_card *schedule_find_card(int64_t,
 		    enum schedule_card_kind, int64_t, int);
-static struct schedule_project_cards *schedule_find_project_cards(int64_t,
-		    int);
-static int	schedule_when_matches(struct schedule *, int, const char *,
-		    char **, u_int, char **, u_int, const char *);
+static int	schedule_when_matches(struct schedule *, int, char **, u_int,
+		    char **, u_int, const char *, int);
 static int	schedule_has_project(struct schedule *, int64_t);
 static int	schedule_run_card(int64_t, enum schedule_card_kind, int64_t,
-		    const char *, enum schedule_mark, const char *);
+		    const char *, const char *, enum schedule_mark,
+		    const char *, int);
+static int	schedule_is_time(struct schedule *);
 static void	schedule_refresh(int64_t);
 static const char *schedule_mark_name(enum schedule_mark);
 static enum schedule_mark schedule_mark_parse(const char *);
@@ -243,23 +220,6 @@ static const char schedule_default_json[] =
 "  ]\n"
 "}\n";
 
-
-static char *
-schedule_decode(const char *value)
-{
-	const char	*cp;
-	char		*out, *p;
-
-	p = out = xmalloc(strlen(value) + 1);
-	for (cp = value; *cp != '\0'; cp++) {
-		/* json_parse leaves string escapes in place. */
-		if (*cp == '\\' && cp[1] != '\0')
-			cp++;
-		*p++ = *cp;
-	}
-	*p = '\0';
-	return (out);
-}
 
 static char *
 schedule_path(void)
@@ -356,7 +316,7 @@ schedule_parse_strings(struct json_node *node, const char *key,
 		if (json_get_string(member, &value) != 0)
 			continue;
 		*out = xreallocarray(*out, *count + 1, sizeof **out);
-		(*out)[(*count)++] = schedule_decode(value);
+		(*out)[(*count)++] = json_decode_string(value);
 	}
 }
 
@@ -465,6 +425,8 @@ schedule_parse_trigger(struct json_node *trigger, struct schedule *sc)
 			sc->github_event = SCHEDULE_GH_PR_CI_FAILED;
 		else if (strcmp(value, "issue_opened") == 0)
 			sc->github_event = SCHEDULE_GH_ISSUE_OPENED;
+		else if (strcmp(value, "issue_commented") == 0)
+			sc->github_event = SCHEDULE_GH_ISSUE_COMMENTED;
 		else
 			return (-1);
 		sc->trigger = SCHEDULE_GITHUB;
@@ -566,20 +528,22 @@ schedule_parse_schedule(struct json_node *node)
 	memset(&sc, 0, sizeof sc);
 	if (json_find_string(node, "name", &value, NULL) != 0)
 		return;
-	sc.name = schedule_decode(value);
+	sc.name = json_decode_string(value);
 	if (json_find_boolean(node, "enabled", &sc.enabled, NULL) != 0)
 		sc.enabled = 0;
 	schedule_parse_strings(node, "projects", &sc.projects, &sc.nprojects);
 	if (json_find_object(node, "trigger", &trigger, NULL) != 0 ||
 	    schedule_parse_trigger(trigger, &sc) != 0)
 		goto fail;
+	if (sc.trigger == SCHEDULE_GITHUB || sc.trigger == SCHEDULE_HOOK)
+		sc.when_author_trusted = 1;
 	if (json_find_object(node, "when", &when, NULL) == 0)
 		schedule_parse_when(when, &sc);
 	if (json_find_string(node, "marks", &value, NULL) == 0)
 		sc.mark = schedule_mark_parse(value);
 	if (json_find_string(node, "prompt", &value, NULL) != 0)
 		goto fail;
-	sc.prompt = schedule_decode(value);
+	sc.prompt = json_decode_string(value);
 	schedule_add_parsed(&sc);
 	return;
 
@@ -699,18 +663,22 @@ schedule_next_time(struct schedule *sc, time_t now, time_t *when)
 	return (-1);
 }
 
+static int
+schedule_is_time(struct schedule *sc)
+{
+	return (sc->trigger == SCHEDULE_EVERY ||
+	    sc->trigger == SCHEDULE_DAILY ||
+	    sc->trigger == SCHEDULE_WEEKLY ||
+	    sc->trigger == SCHEDULE_MONTHLY);
+}
+
 static void
 schedule_set_timer(struct schedule *sc)
 {
 	struct timeval	tv;
 	time_t		now, when;
 
-	if (!sc->enabled)
-		return;
-	if (sc->trigger != SCHEDULE_EVERY &&
-	    sc->trigger != SCHEDULE_DAILY &&
-	    sc->trigger != SCHEDULE_WEEKLY &&
-	    sc->trigger != SCHEDULE_MONTHLY)
+	if (!sc->enabled || !schedule_is_time(sc))
 		return;
 	now = time(NULL);
 	if (schedule_next_time(sc, now, &when) != 0)
@@ -798,84 +766,20 @@ schedule_find_card(int64_t project_id, enum schedule_card_kind kind,
 	return (sc);
 }
 
-static struct schedule_project_cards *
-schedule_find_project_cards(int64_t project_id, int create)
-{
-	struct schedule_project_cards	*pc;
-
-	TAILQ_FOREACH(pc, &schedule_project_cards, entry) {
-		if (pc->project_id == project_id)
-			return (pc);
-	}
-	if (!create)
-		return (NULL);
-	pc = xcalloc(1, sizeof *pc);
-	pc->project_id = project_id;
-	TAILQ_INSERT_TAIL(&schedule_project_cards, pc, entry);
-	return (pc);
-}
-
-static void
-schedule_free_card_info(struct schedule_card_info *info)
-{
-	u_int	i;
-
-	free(info->state);
-	free(info->ci);
-	free(info->author);
-	for (i = 0; i < info->nlabels; i++)
-		free(info->labels[i]);
-	free(info->labels);
-	for (i = 0; i < info->nassignees; i++)
-		free(info->assignees[i]);
-	free(info->assignees);
-}
-
-static void
-schedule_copy_strings(char ***out, u_int *count, char **in, u_int n)
-{
-	u_int	i;
-
-	*out = NULL;
-	*count = 0;
-	for (i = 0; i < n; i++) {
-		*out = xreallocarray(*out, *count + 1, sizeof **out);
-		(*out)[(*count)++] = xstrdup(in[i]);
-	}
-}
-
-static struct schedule_card_info *
-schedule_find_card_info(struct schedule_project_cards *pc, int is_pr,
-    int64_t number)
-{
-	u_int	i;
-
-	for (i = 0; i < pc->nitems; i++) {
-		if (pc->items[i].is_pr == is_pr &&
-		    pc->items[i].number == number)
-			return (&pc->items[i]);
-	}
-	return (NULL);
-}
-
 static int
 schedule_when_matches(struct schedule *sc, int author_trusted,
-    const char *author, char **assignees, u_int nassignees, char **labels,
-    u_int nlabels, const char *login)
+    char **assignees, u_int nassignees, char **labels, u_int nlabels,
+    const char *login, int is_todo)
 {
 	const char	*identity;
 	u_int		 i, j;
 	int		 found;
 
-	if (sc->when_author_trusted && !author_trusted)
+	if (sc->when_author_trusted && !is_todo && !author_trusted)
 		return (0);
 	if (sc->when_assignee_me) {
-		/*
-		 * An older cards notification has no account login; the card's
-		 * author is the only account it names.
-		 */
-		identity = (login != NULL && *login != '\0') ? login : author;
-		if (identity == NULL)
+		identity = login;
+		if (identity == NULL || *identity == '\0')
 			return (0);
 		found = 0;
 		for (i = 0; i < nassignees; i++) {
@@ -924,26 +828,21 @@ schedule_clear_failure(struct schedule_card *sc)
 }
 
 static void
-schedule_clear_auto(struct schedule_card *sc)
+schedule_clear_auto(struct schedule_card *sc, int with_run_state)
 {
 	free(sc->auto_state);
 	sc->auto_state = NULL;
+	if (!with_run_state)
+		return;
 	free(sc->run_state);
 	sc->run_state = NULL;
-}
-
-static void
-schedule_clear_auto_only(struct schedule_card *sc)
-{
-	free(sc->auto_state);
-	sc->auto_state = NULL;
 }
 
 static void
 schedule_set_auto(struct schedule_card *sc, const char *state,
     const char *run_state)
 {
-	schedule_clear_auto(sc);
+	schedule_clear_auto(sc, 1);
 	sc->auto_state = xstrdup(state);
 	if (run_state != NULL)
 		sc->run_state = xstrdup(run_state);
@@ -967,20 +866,45 @@ schedule_find_fix_count(int64_t project_id, int64_t number, int create)
 	return (fc);
 }
 
+static char *
+schedule_card_prompt(enum schedule_card_kind kind, int64_t number,
+    const char *title, const char *prompt)
+{
+	char	*out;
+
+	if (title == NULL)
+		title = "";
+	if (kind == SCHEDULE_CARD_TODO)
+		xasprintf(&out, "TODO「%s」について\n\n%s", title, prompt);
+	else if (kind == SCHEDULE_CARD_ISSUE) {
+		xasprintf(&out, "Issue #%lld「%s」について\n\n%s",
+		    (long long)number, title, prompt);
+	} else {
+		xasprintf(&out, "PR #%lld「%s」について\n\n%s",
+		    (long long)number, title, prompt);
+	}
+	return (out);
+}
+
 static int
 schedule_run_card(int64_t project_id, enum schedule_card_kind kind,
-    int64_t number, const char *prompt, enum schedule_mark mark,
-    const char *run_state)
+    int64_t number, const char *title, const char *prompt,
+    enum schedule_mark mark, const char *run_state, int hook)
 {
 	struct schedule_card	*sc;
 	struct schedule_fix_count *fc;
 	struct schedule_run	*run;
+	char			*text;
 	u_int			 window_id;
 
+	if (kind == SCHEDULE_CARD_TODO && title == NULL)
+		title = todo_todo_title(project_id, number);
+	text = schedule_card_prompt(kind, number, title, prompt);
 	sc = schedule_find_card(project_id, kind, number, 1);
 	if (mark == SCHEDULE_MARK_FIXING && kind == SCHEDULE_CARD_PR) {
 		fc = schedule_find_fix_count(project_id, number, 1);
 		if (fc->count >= (u_int)schedule_max_fix_runs) {
+			free(text);
 			schedule_set_auto(sc, "decision", run_state);
 			schedule_refresh(project_id);
 			return (0);
@@ -989,12 +913,14 @@ schedule_run_card(int64_t project_id, enum schedule_card_kind kind,
 	schedule_clear_failure(sc);
 	if (mark != SCHEDULE_MARK_NONE)
 		schedule_set_auto(sc, schedule_mark_name(mark), run_state);
-	if (!todo_schedule_run(project_id, (int)kind, number, prompt,
+	if (!todo_schedule_run(project_id, (int)kind, number, text, hook,
 	    &window_id)) {
+		free(text);
 		if (mark != SCHEDULE_MARK_NONE)
-			schedule_clear_auto(sc);
+			schedule_clear_auto(sc, 1);
 		return (0);
 	}
+	free(text);
 	if (mark == SCHEDULE_MARK_NONE)
 		return (1);
 	run = xcalloc(1, sizeof *run);
@@ -1003,6 +929,8 @@ schedule_run_card(int64_t project_id, enum schedule_card_kind kind,
 	run->kind = kind;
 	run->number = number;
 	run->mark = mark;
+	if (run_state != NULL)
+		run->state = xstrdup(run_state);
 	TAILQ_INSERT_TAIL(&schedule_runs, run, entry);
 	if (mark == SCHEDULE_MARK_FIXING && kind == SCHEDULE_CARD_PR) {
 		fc = schedule_find_fix_count(project_id, number, 1);
@@ -1018,7 +946,7 @@ schedule_record_failure(struct schedule_run *run)
 	const char		*text;
 
 	sc = schedule_find_card(run->project_id, run->kind, run->number, 1);
-	schedule_clear_auto_only(sc);
+	schedule_clear_auto(sc, 0);
 	schedule_clear_failure(sc);
 	if (run->mark == SCHEDULE_MARK_REVIEWING)
 		text = "!レビュー失敗";
@@ -1032,22 +960,48 @@ schedule_record_failure(struct schedule_run *run)
 	schedule_refresh(run->project_id);
 }
 
+static int
+schedule_state_same(const char *a, const char *b)
+{
+	if (a == NULL || b == NULL)
+		return (a == b);
+	return (strcmp(a, b) == 0);
+}
+
 static void
 schedule_window_unlinked(__unused const char *name,
     struct event_payload *ep, __unused void *data)
 {
 	struct schedule_run	*run, *run1;
+	struct schedule_card	*sc;
+	struct github_card	 card;
 	struct window		*w;
+	int			 failed;
 
 	if ((w = event_payload_get_window(ep, "window")) == NULL)
 		return;
 	TAILQ_FOREACH_SAFE(run, &schedule_runs, entry, run1) {
 		if (run->window_id != w->id)
 			continue;
+		failed = 0;
 		if (!run->ai_seen &&
 		    options_get_only(w->options, "@ai_state") == NULL)
+			failed = 1;
+		else if (run->kind != SCHEDULE_CARD_TODO &&
+		    github_card_find(run->project_id,
+		    run->kind == SCHEDULE_CARD_PR, run->number, &card)) {
+			/* A run that ended without a verdict is a failure. */
+			if (schedule_state_same(run->state, card.state)) {
+				sc = schedule_find_card(run->project_id,
+				    run->kind, run->number, 0);
+				if (sc != NULL && sc->run_state != NULL)
+					failed = 1;
+			}
+		}
+		if (failed)
 			schedule_record_failure(run);
 		TAILQ_REMOVE(&schedule_runs, run, entry);
+		free(run->state);
 		free(run);
 		return;
 	}
@@ -1081,26 +1035,33 @@ schedule_window_card(struct window *w, enum schedule_card_kind *kind,
 }
 
 static int
-schedule_card_event(struct schedule *sc, struct schedule_card_info *old,
+schedule_card_event(struct schedule *sc, const struct github_card *old,
     const struct github_card *card)
 {
-	const char	*old_state, *old_ci;
+	const char	*old_state, *old_ci, *old_head;
+	int64_t		 old_comments;
 
 	old_state = old == NULL ? NULL : old->state;
 	old_ci = old == NULL ? NULL : old->ci;
+	old_head = old == NULL ? NULL : old->head;
+	old_comments = old == NULL ? 0 : old->comments;
 	switch (sc->github_event) {
 	case SCHEDULE_GH_PR_REVIEW_WAITING:
 		if (!card->is_pr || card->state == NULL ||
 		    strcmp(card->state, "review_waiting") != 0)
 			return (0);
-		return (old_state == NULL ||
-		    strcmp(old_state, "review_waiting") != 0);
+		if (old_state == NULL ||
+		    strcmp(old_state, "review_waiting") != 0)
+			return (1);
+		break;
 	case SCHEDULE_GH_PR_FIX_WAITING:
 		if (!card->is_pr || card->state == NULL ||
 		    strcmp(card->state, "fix_waiting") != 0)
 			return (0);
-		return (old_state == NULL ||
-		    strcmp(old_state, "fix_waiting") != 0);
+		if (old_state == NULL ||
+		    strcmp(old_state, "fix_waiting") != 0)
+			return (1);
+		break;
 	case SCHEDULE_GH_PR_CI_FAILED:
 		if (!card->is_pr || card->ci == NULL ||
 		    strcmp(card->ci, "failure") != 0)
@@ -1108,87 +1069,61 @@ schedule_card_event(struct schedule *sc, struct schedule_card_info *old,
 		return (old_ci == NULL || strcmp(old_ci, "failure") != 0);
 	case SCHEDULE_GH_ISSUE_OPENED:
 		return (!card->is_pr && old == NULL);
+	case SCHEDULE_GH_ISSUE_COMMENTED:
+		return (!card->is_pr && old != NULL &&
+		    card->comments > old_comments);
+	default:
+		return (0);
 	}
-	return (0);
+	/* The same verdict on a new push waits for another review or fix. */
+	if (old_head == NULL || card->head == NULL)
+		return (old_head != card->head);
+	return (strcmp(old_head, card->head) != 0);
 }
 
 static void
-schedule_clear_changed(struct schedule_project_cards *pc,
-    const struct github_card *card)
+schedule_clear_changed(int64_t project_id, const struct github_card *card)
 {
 	struct schedule_card	*sc;
 	enum schedule_card_kind kind;
 
 	kind = card->is_pr ? SCHEDULE_CARD_PR : SCHEDULE_CARD_ISSUE;
-	sc = schedule_find_card(pc->project_id, kind, card->number, 0);
+	sc = schedule_find_card(project_id, kind, card->number, 0);
 	if (sc == NULL || sc->run_state == NULL)
 		return;
 	if (card->state != NULL && strcmp(sc->run_state, card->state) == 0)
 		return;
-	schedule_clear_auto(sc);
+	schedule_clear_auto(sc, 1);
 	schedule_clear_failure(sc);
-}
-
-static void
-schedule_store_cards(struct schedule_project_cards *pc, const char *login,
-    const struct github_card *cards, u_int ncards)
-{
-	struct schedule_card_info *info;
-	u_int			 i;
-
-	for (i = 0; i < pc->nitems; i++)
-		schedule_free_card_info(&pc->items[i]);
-	free(pc->items);
-	pc->items = xcalloc(ncards == 0 ? 1 : ncards, sizeof *pc->items);
-	pc->nitems = ncards;
-	for (i = 0; i < ncards; i++) {
-		info = &pc->items[i];
-		info->is_pr = cards[i].is_pr;
-		info->number = cards[i].number;
-		info->author_trusted = cards[i].author_trusted;
-		if (cards[i].state != NULL)
-			info->state = xstrdup(cards[i].state);
-		if (cards[i].ci != NULL)
-			info->ci = xstrdup(cards[i].ci);
-		if (cards[i].author != NULL)
-			info->author = xstrdup(cards[i].author);
-		schedule_copy_strings(&info->labels, &info->nlabels,
-		    cards[i].labels, cards[i].nlabels);
-		schedule_copy_strings(&info->assignees, &info->nassignees,
-		    cards[i].assignees, cards[i].nassignees);
-	}
-	free(pc->login);
-	pc->login = NULL;
-	if (login != NULL)
-		pc->login = xstrdup(login);
 }
 
 void
 schedule_cards_changed(int64_t project_id, const char *login,
     const struct github_card *cards, u_int ncards, int loaded)
 {
-	struct schedule_project_cards *pc;
-	struct schedule_card_info *old;
+	struct github_card	 old;
+	const struct github_card *oldp;
 	struct schedule		*sc;
 	const char		*identity;
 	u_int			 i, j;
 
 	if (!loaded || !schedule_started)
 		return;
-	pc = schedule_find_project_cards(project_id, 1);
-	if (!pc->have) {
-		schedule_store_cards(pc, login, cards, ncards);
-		pc->have = 1;
+	if (!github_cards_loaded(project_id))
 		return;
-	}
-	identity = login;
-	if (identity == NULL || *identity == '\0')
-		identity = pc->login;
 	for (i = 0; i < ncards; i++)
-		schedule_clear_changed(pc, &cards[i]);
+		schedule_clear_changed(project_id, &cards[i]);
 	for (i = 0; i < ncards; i++) {
-		old = schedule_find_card_info(pc, cards[i].is_pr,
-		    cards[i].number);
+		identity = login;
+		if (identity == NULL || *identity == '\0')
+			identity = github_login(project_id);
+		if ((identity == NULL || *identity == '\0') &&
+		    !cards[i].is_pr)
+			identity = cards[i].author;
+		oldp = NULL;
+		if (github_card_find(project_id, cards[i].is_pr,
+		    cards[i].number, &old))
+			oldp = &old;
 		for (j = 0; j < schedule_count; j++) {
 			sc = &schedules[j];
 			if (!sc->enabled || sc->trigger != SCHEDULE_GITHUB)
@@ -1196,20 +1131,19 @@ schedule_cards_changed(int64_t project_id, const char *login,
 			if (!schedule_has_project(sc, project_id)) {
 				continue;
 			}
-			if (!schedule_card_event(sc, old, &cards[i]))
+			if (!schedule_card_event(sc, oldp, &cards[i]))
 				continue;
 			if (!schedule_when_matches(sc, cards[i].author_trusted,
-			    cards[i].author, cards[i].assignees,
-			    cards[i].nassignees, cards[i].labels,
-			    cards[i].nlabels, identity))
+			    cards[i].assignees, cards[i].nassignees,
+			    cards[i].labels, cards[i].nlabels, identity, 0))
 				continue;
 			schedule_run_card(project_id,
 			    cards[i].is_pr ? SCHEDULE_CARD_PR :
-			    SCHEDULE_CARD_ISSUE, cards[i].number, sc->prompt,
-			    sc->mark, cards[i].state);
+			    SCHEDULE_CARD_ISSUE, cards[i].number,
+			    cards[i].title, sc->prompt, sc->mark,
+			    cards[i].state, 0);
 		}
 	}
-	schedule_store_cards(pc, login, cards, ncards);
 }
 
 void
@@ -1242,7 +1176,7 @@ schedule_todos_changed(int64_t project_id)
 		used = xreallocarray(used, nused + 1, sizeof *used);
 		used[nused++] = id;
 		schedule_run_card(project_id, SCHEDULE_CARD_TODO, id,
-		    p->prompt, p->mark, NULL);
+		    p->title, p->prompt, p->mark, NULL, 0);
 		TAILQ_REMOVE(&schedule_pending, p, entry);
 		free(p->title);
 		free(p->prompt);
@@ -1256,14 +1190,14 @@ schedule_ai_state_changed(struct session *s, struct window *w,
     const char *state)
 {
 	struct schedule_run	*run;
-	struct schedule_card_info *info;
-	struct schedule_project_cards *pc;
+	struct github_card	 card;
+	const struct github_card *cardp;
 	struct schedule		*sc;
 	enum schedule_card_kind kind;
 	int64_t			 project_id, number;
 	const char		*login;
 	u_int			 i;
-	int			 hook_waiting;
+	int			 hook_waiting, missing;
 
 	if (s == NULL || w == NULL)
 		return;
@@ -1271,6 +1205,9 @@ schedule_ai_state_changed(struct session *s, struct window *w,
 		if (run->window_id == w->id && state != NULL)
 			run->ai_seen = 1;
 	}
+	if (options_get_only(w->options, "@schedule_run") != NULL &&
+	    strcmp(options_get_string(w->options, "@schedule_run"), "1") == 0)
+		return;
 	if (state == NULL || !schedule_started)
 		return;
 	if (strcmp(state, "replied") == 0)
@@ -1283,12 +1220,12 @@ schedule_ai_state_changed(struct session *s, struct window *w,
 		return;
 	if (!schedule_window_card(w, &kind, &number))
 		return;
-	pc = schedule_find_project_cards(project_id, 0);
-	login = pc == NULL ? NULL : pc->login;
-	info = NULL;
-	if (pc != NULL && kind != SCHEDULE_CARD_TODO)
-		info = schedule_find_card_info(pc,
-		    kind == SCHEDULE_CARD_PR, number);
+	login = github_login(project_id);
+	cardp = NULL;
+	if (kind != SCHEDULE_CARD_TODO &&
+	    github_card_find(project_id, kind == SCHEDULE_CARD_PR, number,
+	    &card))
+		cardp = &card;
 	for (i = 0; i < schedule_count; i++) {
 		sc = &schedules[i];
 		if (!sc->enabled || sc->trigger != SCHEDULE_HOOK ||
@@ -1296,64 +1233,63 @@ schedule_ai_state_changed(struct session *s, struct window *w,
 			continue;
 		if (!schedule_has_project(sc, project_id))
 			continue;
-		if (sc->when_author_trusted || sc->when_assignee_me ||
-		    sc->nlabels != 0) {
-			if (info == NULL)
+		missing = (sc->when_author_trusted || sc->when_assignee_me ||
+		    sc->nlabels != 0);
+		if (cardp == NULL) {
+			if (kind != SCHEDULE_CARD_TODO && missing)
 				continue;
-			if (!schedule_when_matches(sc, info->author_trusted,
-			    info->author, info->assignees, info->nassignees,
-			    info->labels, info->nlabels, login))
+			if (!schedule_when_matches(sc, 0, NULL, 0, NULL, 0,
+			    login, kind == SCHEDULE_CARD_TODO))
 				continue;
-		}
-		schedule_run_card(project_id, kind, number, sc->prompt,
-		    sc->mark, info == NULL ? NULL : info->state);
+		} else if (!schedule_when_matches(sc,
+		    cardp->author_trusted, cardp->assignees,
+		    cardp->nassignees, cardp->labels, cardp->nlabels,
+		    login, 0))
+			continue;
+		schedule_run_card(project_id, kind, number,
+		    cardp == NULL ? NULL : cardp->title, sc->prompt, sc->mark,
+		    cardp == NULL ? NULL : cardp->state, 1);
 	}
+}
+
+static const char *
+schedule_state(int64_t project_id, enum schedule_card_kind kind,
+    int64_t number, int failure)
+{
+	struct schedule_card	*sc;
+
+	sc = schedule_find_card(project_id, kind, number, 0);
+	if (sc == NULL)
+		return (NULL);
+	if (failure)
+		return (sc->failure);
+	return (sc->auto_state);
 }
 
 const char *
 schedule_card_state(int64_t project_id, int is_pr, int64_t number)
 {
-	struct schedule_card	*sc;
-
-	sc = schedule_find_card(project_id,
-	    is_pr ? SCHEDULE_CARD_PR : SCHEDULE_CARD_ISSUE, number, 0);
-	if (sc == NULL)
-		return (NULL);
-	return (sc->auto_state);
+	return (schedule_state(project_id,
+	    is_pr ? SCHEDULE_CARD_PR : SCHEDULE_CARD_ISSUE, number, 0));
 }
 
 const char *
 schedule_card_failure(int64_t project_id, int is_pr, int64_t number)
 {
-	struct schedule_card	*sc;
-
-	sc = schedule_find_card(project_id,
-	    is_pr ? SCHEDULE_CARD_PR : SCHEDULE_CARD_ISSUE, number, 0);
-	if (sc == NULL)
-		return (NULL);
-	return (sc->failure);
+	return (schedule_state(project_id,
+	    is_pr ? SCHEDULE_CARD_PR : SCHEDULE_CARD_ISSUE, number, 1));
 }
 
 const char *
 schedule_todo_state(int64_t project_id, int64_t number)
 {
-	struct schedule_card	*sc;
-
-	sc = schedule_find_card(project_id, SCHEDULE_CARD_TODO, number, 0);
-	if (sc == NULL)
-		return (NULL);
-	return (sc->auto_state);
+	return (schedule_state(project_id, SCHEDULE_CARD_TODO, number, 0));
 }
 
 const char *
 schedule_todo_failure(int64_t project_id, int64_t number)
 {
-	struct schedule_card	*sc;
-
-	sc = schedule_find_card(project_id, SCHEDULE_CARD_TODO, number, 0);
-	if (sc == NULL)
-		return (NULL);
-	return (sc->failure);
+	return (schedule_state(project_id, SCHEDULE_CARD_TODO, number, 1));
 }
 
 void
@@ -1366,10 +1302,7 @@ schedule_reload_settings(void)
 	schedule_free_schedules();
 	schedule_load();
 	for (i = 0; i < schedule_count; i++) {
-		if (schedules[i].trigger != SCHEDULE_EVERY &&
-		    schedules[i].trigger != SCHEDULE_DAILY &&
-		    schedules[i].trigger != SCHEDULE_WEEKLY &&
-		    schedules[i].trigger != SCHEDULE_MONTHLY)
+		if (!schedule_is_time(&schedules[i]))
 			continue;
 		evtimer_set(&schedules[i].timer, schedule_timer_callback,
 		    &schedules[i]);

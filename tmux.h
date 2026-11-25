@@ -4452,6 +4452,8 @@ struct github_card {
 	char		*action;
 	char		*pending;
 	char		*failed;
+	char		*head;
+	int64_t		 comments;
 };
 void		 github_start(void);
 void		 github_stop(void);
@@ -4464,6 +4466,9 @@ int		 github_card_at(struct session *, u_int, u_int,
 		     struct github_card *);
 int		 github_card_exists(struct session *, int, int64_t);
 int		 github_card_exists_project(int64_t, int, int64_t);
+int		 github_card_find(int64_t, int, int64_t, struct github_card *);
+const char	*github_login(int64_t);
+int		 github_cards_loaded(int64_t);
 void		 github_cards_resort(int64_t);
 
 /* amux-dialog.c */
@@ -4484,7 +4489,9 @@ int		 todo_project_id_by_name(const char *, int64_t *);
 int		 todo_project_is_named(int64_t, const char *);
 int64_t		 todo_todo_last_id(int64_t);
 int64_t		 todo_todo_find(int64_t, const char *, int64_t);
-int		 todo_schedule_run(int64_t, int, int64_t, const char *, u_int *);
+const char	*todo_todo_title(int64_t, int64_t);
+int		 todo_schedule_run(int64_t, int, int64_t, const char *, int,
+		     u_int *);
 int		 todo_github_order(struct session *, const struct github_card *,
 		     int64_t *);
 int		 todo_typing(struct client *);
@@ -4513,6 +4520,7 @@ struct json_node	*json_parse(const char *, char **);
 /* Also accepts null and scalar array members. */
 struct json_node	*json_parse_extended(const char *, char **);
 void			 json_destroy_node(struct json_node *);
+char			*json_decode_string(const char *);
 char			*json_to_string(struct json_node *);
 struct json_node	*json_find(struct json_node *, const char *);
 struct json_node	*json_array_first(struct json_node *);

@@ -1641,23 +1641,6 @@ todo_status_parse(const char *name, enum todo_status *status)
 	return (0);
 }
 
-static char *
-todo_string_decode(const char *value)
-{
-	const char	*cp;
-	char		*out, *p;
-
-	p = out = xmalloc(strlen(value) + 1);
-	for (cp = value; *cp != '\0'; cp++) {
-		/* json_parse leaves string escapes in place. */
-		if (*cp == '\\' && cp[1] != '\0')
-			cp++;
-		*p++ = *cp;
-	}
-	*p = '\0';
-	return (out);
-}
-
 struct session *
 todo_project_session(int64_t project_id)
 {
@@ -1768,8 +1751,8 @@ todo_project_update(struct json_node *project)
 	    json_find_string(project, "name", &name, NULL) != 0 ||
 	    json_find_string(project, "dir", &dir, NULL) != 0)
 		return;
-	name_copy = todo_string_decode(name);
-	dir_copy = todo_string_decode(dir);
+	name_copy = json_decode_string(name);
+	dir_copy = json_decode_string(dir);
 
 	p = todo_project_get(id);
 	free(p->name);
@@ -1816,8 +1799,8 @@ todo_candidates_update(struct json_node *array)
 		todo_candidates = xreallocarray(todo_candidates,
 		    todo_candidate_count + 1, sizeof *todo_candidates);
 		tc = &todo_candidates[todo_candidate_count++];
-		tc->dir = todo_string_decode(dir);
-		tc->name = todo_string_decode(name);
+		tc->dir = json_decode_string(dir);
+		tc->name = json_decode_string(name);
 		tc->history = history;
 	}
 }
@@ -2113,7 +2096,7 @@ todo_update(int64_t project_id, struct json_node *todos)
 
 		todo = xmalloc(sizeof *todo);
 		todo->id = id;
-		todo->title = todo_string_decode(title);
+		todo->title = json_decode_string(title);
 		todo->status = st;
 		TAILQ_INSERT_TAIL(&p->todos, todo, entry);
 	}
@@ -2155,7 +2138,7 @@ todo_card_states_update(int64_t project_id, struct json_node *states)
 			continue;
 		}
 		cs->number = number;
-		cs->state = todo_string_decode(state);
+		cs->state = json_decode_string(state);
 		TAILQ_INSERT_TAIL(&p->card_states, cs, entry);
 	}
 	github_cards_resort(project_id);
@@ -2578,6 +2561,21 @@ todo_todo_find(int64_t project_id, const char *title, int64_t min_id)
 			found = t->id;
 	}
 	return (found);
+}
+
+const char *
+todo_todo_title(int64_t project_id, int64_t id)
+{
+	struct todo_project	*p;
+	struct todo		*t;
+
+	if ((p = todo_find_project(project_id)) == NULL)
+		return (NULL);
+	TAILQ_FOREACH(t, &p->todos, entry) {
+		if (t->id == id)
+			return (t->title);
+	}
+	return (NULL);
 }
 
 static void
@@ -3454,7 +3452,7 @@ todo_spawn_card(struct client *c, struct cmdq_item *item,
 /* Start a schedule's conversation on a card without switching to it. */
 int
 todo_schedule_run(int64_t project_id, int kind, int64_t id,
-    const char *prompt, u_int *window_id)
+    const char *prompt, int hook, u_int *window_id)
 {
 	struct session	*s;
 	struct todo_card	 card;
@@ -3467,6 +3465,8 @@ todo_schedule_run(int64_t project_id, int kind, int64_t id,
 	wl = todo_spawn_card_common(s, NULL, NULL, &card, 0, prompt, 1);
 	if (wl == NULL)
 		return (0);
+	options_set_string(wl->window->options, "@schedule_run", 0, "%d",
+	    hook);
 	if (window_id != NULL)
 		*window_id = wl->window->id;
 	return (1);
