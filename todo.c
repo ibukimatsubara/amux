@@ -4135,7 +4135,10 @@ todo_ops_window(struct client *c)
 	return (wl);
 }
 
-/* Draw the operation menu: the card, then a row each, the selected reversed. */
+/*
+ * Draw the operation menu: the card, then a row each, the selected one on the
+ * theme's selection background.
+ */
 static void
 todo_add_ops(struct evbuffer *buffer, struct client *c, u_int width)
 {
@@ -4170,7 +4173,8 @@ todo_add_ops(struct evbuffer *buffer, struct client *c, u_int width)
 	for (i = first; i < n && i - first < visible; i++) {
 		evbuffer_add(buffer, "#[nl]", strlen("#[nl]"));
 		if (i == c->todo_ops_row)
-			evbuffer_add(buffer, "#[reverse]", strlen("#[reverse]"));
+			evbuffer_add_printf(buffer, "#[bg=%s]",
+			    todo_colour(TODO_ROLE_SELECTION_BG));
 		line = evbuffer_new();
 		if (line == NULL)
 			fatalx("out of memory");
