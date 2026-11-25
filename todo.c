@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <event.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -193,11 +194,12 @@ static struct event		 todo_retry;
 static struct event		 todo_reshow_timer;
 static struct event		 todo_spin_timer;
 static int			 todo_fd = -1;
+static pid_t			 todo_helper_pid = -1;
 
 /*
- * Colour roles a theme can set. A theme file names only the roles it wants to
- * change; the rest keep the built-in terminal theme, which uses only the
- * terminal's own colours.
+ * Colour roles a theme can set. A built-in theme sets them all; a theme file
+ * names only the roles it wants to change, and the rest keep the built-in
+ * theme of the same name, or the default github-dark.
  */
 enum todo_colour_role {
 	TODO_ROLE_TEXT,
@@ -226,18 +228,47 @@ static const char *todo_role_names[TODO_ROLE_COUNT] = {
 	"idle"
 };
 
-static const char *todo_role_terminal[TODO_ROLE_COUNT] = {
-	"default",	/* text */
-	"colour8",	/* text_dim */
-	"colour8",	/* separator */
-	"colour8",	/* selection_bg */
-	"colour6",	/* accent */
-	"colour4",	/* active */
-	"colour3",	/* attention */
-	"colour1",	/* error */
-	"colour2",	/* ok */
-	"colour8"	/* idle */
+/* Built-in themes: text, text_dim, separator, selection_bg, accent, active,
+ * attention, error, ok, idle. terminal uses only the terminal's own colours. */
+static const struct {
+	const char	*name;
+	const char	*colours[TODO_ROLE_COUNT];
+} todo_themes[] = {
+	{ "github-dark", { "#e6edf3", "#7d8590", "#30363d", "#1f2a3a",
+	    "#2f81f7", "#58a6ff", "#d29922", "#f85149", "#3fb950",
+	    "#7d8590" } },
+	{ "tokyo-night", { "#c0caf5", "#565f89", "#292e42", "#283457",
+	    "#7aa2f7", "#7dcfff", "#e0af68", "#f7768e", "#9ece6a",
+	    "#565f89" } },
+	{ "catppuccin-mocha", { "#cdd6f4", "#6c7086", "#313244", "#45475a",
+	    "#cba6f7", "#89b4fa", "#f9e2af", "#f38ba8", "#a6e3a1",
+	    "#6c7086" } },
+	{ "nord", { "#eceff4", "#7b88a1", "#434c5e", "#3b4252",
+	    "#88c0d0", "#81a1c1", "#ebcb8b", "#bf616a", "#a3be8c",
+	    "#7b88a1" } },
+	{ "gruvbox-dark", { "#ebdbb2", "#928374", "#3c3836", "#504945",
+	    "#fe8019", "#83a598", "#fabd2f", "#fb4934", "#b8bb26",
+	    "#928374" } },
+	{ "dracula", { "#f8f8f2", "#6272a4", "#44475a", "#44475a",
+	    "#bd93f9", "#8be9fd", "#f1fa8c", "#ff5555", "#50fa7b",
+	    "#6272a4" } },
+	{ "charcoal", { "#c4c4c4", "#6b6b6b", "#2a2a2a", "#2e2e2e",
+	    "#e0e0e0", "#6cb6ff", "#e5c07b", "#ff6b6b", "#7ee787",
+	    "#6b6b6b" } },
+	{ "solarized-dark", { "#93a1a1", "#586e75", "#0a4352", "#073642",
+	    "#268bd2", "#2aa198", "#b58900", "#dc322f", "#859900",
+	    "#586e75" } },
+	{ "rose-pine", { "#e0def4", "#6e6a86", "#26233a", "#2a2738",
+	    "#ebbcba", "#c4a7e7", "#f6c177", "#eb6f92", "#9ccfd8",
+	    "#6e6a86" } },
+	{ "kanagawa", { "#dcd7ba", "#727169", "#2a2a37", "#2d4f67",
+	    "#7e9cd8", "#7fb4ca", "#e6c384", "#ff5d62", "#98bb6c",
+	    "#727169" } },
+	{ "terminal", { "default", "colour8", "colour8", "colour8",
+	    "colour6", "colour4", "colour3", "colour1", "colour2",
+	    "colour8" } }
 };
+#define TODO_THEME_DEFAULT "github-dark"
 
 static char *todo_role_colour[TODO_ROLE_COUNT];
 /* Set while drawing on the selection background. */
@@ -423,8 +454,7 @@ static void	todo_send_card_state(int64_t, int, int64_t, const char *);
 static void	todo_send_add_project(const char *);
 static void	todo_queue_project(const char *);
 static void	todo_flush_projects(void);
-static void	todo_spawn_server(void);
-static char	*todo_server_path(void);
+static char	*todo_helper_path(const char *);
 static void	todo_project_update(struct json_node *);
 static void	todo_open_first_project(struct client *);
 static struct session *todo_ensure_session(int64_t, const char *,
@@ -1114,23 +1144,23 @@ todo_add_spinner(struct evbuffer *line)
 	todo_render_spinners++;
 }
 
+/* The AI state: its mark and its word, both in the state's colour. */
 static void
 todo_add_ai_state(struct evbuffer *line, const char *state)
 {
 	if (strcmp(state, "working") == 0) {
 		todo_add_spinner(line);
+		todo_add_fg(line, TODO_ROLE_ACTIVE);
 		evbuffer_add(line, "作業中", strlen("作業中"));
 	} else if (strcmp(state, "waiting") == 0) {
 		todo_add_fg(line, TODO_ROLE_ATTENTION);
-		evbuffer_add(line, "?", 1);
-		todo_add_fg(line, TODO_ROLE_TEXT);
-		evbuffer_add(line, "確認待ち", strlen("確認待ち"));
+		evbuffer_add(line, "?確認待ち", strlen("?確認待ち"));
 	} else if (strcmp(state, "replied") == 0) {
 		todo_add_fg(line, TODO_ROLE_OK);
-		evbuffer_add(line, "✓", strlen("✓"));
-		todo_add_fg(line, TODO_ROLE_TEXT);
-		evbuffer_add(line, "返答済み", strlen("返答済み"));
-	}
+		evbuffer_add(line, "✓返答済み", strlen("✓返答済み"));
+	} else
+		return;
+	todo_add_fg(line, TODO_ROLE_TEXT);
 }
 
 static void
@@ -1176,7 +1206,9 @@ todo_add_ci(struct evbuffer *line, struct github_card *card)
 		todo_add_fg(line, TODO_ROLE_TEXT);
 	} else if (card->ci != NULL && strcmp(card->ci, "pending") == 0) {
 		todo_add_spinner(line);
+		todo_add_fg(line, TODO_ROLE_ACTIVE);
 		evbuffer_add(line, "CI", 2);
+		todo_add_fg(line, TODO_ROLE_TEXT);
 	} else {
 		todo_add_fg(line, TODO_ROLE_IDLE);
 		evbuffer_add(line, "CI", 2);
@@ -1364,8 +1396,10 @@ todo_add_github_line(struct evbuffer *line, struct github_card *card,
 			if (EVBUFFER_LENGTH(line) != 0)
 				evbuffer_add(line, " ", 1);
 			todo_add_spinner(line);
+			todo_add_fg(line, TODO_ROLE_ACTIVE);
 			evbuffer_add(line, action->pending,
 			    strlen(action->pending));
+			todo_add_fg(line, TODO_ROLE_TEXT);
 		} else if (card->failed != NULL) {
 			if (EVBUFFER_LENGTH(line) != 0)
 				evbuffer_add(line, " ", 1);
@@ -2699,6 +2733,7 @@ todo_connect(void)
 		goto fail_free;
 	}
 	bufferevent_enable(todo_event, EV_READ|EV_WRITE);
+	todo_helper_pid = -1;
 	todo_send("{\"op\":\"subscribe\"}\n");
 	todo_flush_projects();
 
@@ -2715,6 +2750,8 @@ static void
 todo_retry_callback(__unused int fd, __unused short events, __unused void *data)
 {
 	todo_connect();
+	if (todo_event == NULL)
+		todo_helper_pid = todo_spawn_helper("amux-todo");
 }
 
 static void
@@ -2836,16 +2873,29 @@ todo_colour(enum todo_colour_role role)
 	return (colour);
 }
 
-/* Put every role back to the built-in terminal theme. */
+/* Set every role from a built-in theme; 0 if there is none by that name. */
+static int
+todo_theme_builtin(const char *name)
+{
+	u_int	i, j;
+
+	for (i = 0; i < nitems(todo_themes); i++) {
+		if (strcmp(todo_themes[i].name, name) != 0)
+			continue;
+		for (j = 0; j < TODO_ROLE_COUNT; j++) {
+			free(todo_role_colour[j]);
+			todo_role_colour[j] = xstrdup(todo_themes[i].colours[j]);
+		}
+		return (1);
+	}
+	return (0);
+}
+
+/* Put every role back to the default built-in theme. */
 static void
 todo_theme_defaults(void)
 {
-	u_int	i;
-
-	for (i = 0; i < TODO_ROLE_COUNT; i++) {
-		free(todo_role_colour[i]);
-		todo_role_colour[i] = xstrdup(todo_role_terminal[i]);
-	}
+	todo_theme_builtin(TODO_THEME_DEFAULT);
 }
 
 /* Override only the roles the theme file names. */
@@ -2934,8 +2984,9 @@ todo_make_dir(const char *path)
 }
 
 /*
- * Load the theme file settings.json names. Only the roles it names override
- * terminal; a theme that cannot be read falls back and is reported once.
+ * Load the theme settings.json names: a built-in theme, then a theme file of
+ * the same name, whose roles override it. A theme that is neither, or a file
+ * that cannot be read, keeps the default and is reported once.
  */
 static void
 todo_theme_load(struct client *c, struct json_node *root)
@@ -2944,17 +2995,21 @@ todo_theme_load(struct client *c, struct json_node *root)
 	const char		*name;
 	struct json_node	*theme;
 	char			*path, *input;
+	int			 builtin;
 
 	if (home == NULL ||
 	    json_find_string(root, "theme", &name, NULL) != 0 ||
 	    *name == '\0')
 		return;
+	builtin = todo_theme_builtin(name);
 	xasprintf(&path, "%s/.config/amux/themes/%s.json", home, name);
 	input = todo_read_file(path);
 	free(path);
 	if (input == NULL) {
-		status_message_set(c, -1, 1, 0, 0,
-		    "theme not found: %s", name);
+		if (!builtin) {
+			status_message_set(c, -1, 1, 0, 0,
+			    "theme not found: %s", name);
+		}
 		return;
 	}
 	theme = json_parse(input, NULL);
@@ -4946,29 +5001,68 @@ const struct cmd_entry cmd_todo_entry = {
 };
 
 static char *
-todo_server_path(void)
+todo_helper_path(const char *name)
 {
-	char	*path;
+	const char	*path, *look;
+	char		*copy, *dir, *next;
+	char		*program;
 
-	if ((path = todo_sibling_path("amux-todo")) != NULL)
-		return (path);
-	return (xstrdup("amux-todo"));
+	if ((program = todo_sibling_path(name)) != NULL)
+		return (program);
+
+	path = getenv("PATH");
+	if (path == NULL)
+		return (NULL);
+	copy = xstrdup(path);
+	for (dir = copy; (next = strsep(&dir, ":")) != NULL; ) {
+		look = next;
+		if (*look == '\0')
+			look = ".";
+		xasprintf(&program, "%s/%s", look, name);
+		if (access(program, X_OK) == 0) {
+			free(copy);
+			return (program);
+		}
+		free(program);
+	}
+	free(copy);
+	return (NULL);
 }
 
-static void
-todo_spawn_server(void)
+/*
+ * Not a job, so that job_kill_all leaves it running for the other amux
+ * servers in this HOME; it ends by itself when the last one disconnects.
+ */
+pid_t
+todo_spawn_helper(const char *name)
 {
-	char	*path;
-	char	*argv[3];
+	char	*program;
+	pid_t	 pid;
 
-	path = todo_server_path();
-	argv[0] = path;
-	argv[1] = (char *)"serve";
-	argv[2] = NULL;
-	if (job_run(NULL, 2, argv, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-	    JOB_NOWAIT, -1, -1) == NULL)
-		log_debug("could not start amux-todo");
-	free(path);
+	if ((program = todo_helper_path(name)) == NULL)
+		return (-1);
+	switch (pid = fork()) {
+	case -1:
+		log_debug("could not start %s", name);
+		break;
+	case 0:
+		closefrom(STDERR_FILENO + 1);
+		execl(program, program, "serve", (char *)NULL);
+		_exit(127);
+	}
+	free(program);
+	return (pid);
+}
+
+/*
+ * A helper this server started but never reached was never subscribed, so it
+ * would not see a last disconnect and end by itself.
+ */
+void
+todo_stop(void)
+{
+	if (todo_helper_pid != -1)
+		kill(todo_helper_pid, SIGTERM);
 }
 
 void
@@ -4976,8 +5070,7 @@ todo_start(void)
 {
 	evtimer_set(&todo_retry, todo_retry_callback, NULL);
 	todo_reload_settings(NULL);
-	todo_spawn_server();
-	todo_connect();
+	todo_retry_callback(-1, 0, NULL);
 	events_add_sink("client-session-changed", todo_session_changed, NULL);
 	events_add_sink("client-session-changed", todo_start_callback, NULL);
 	evtimer_set(&todo_reshow_timer, todo_reshow_callback, NULL);

@@ -875,3 +875,48 @@ fn subscriber_gets_card_states_then_changes() {
     let ev = recv_card_states(&mut sub);
     assert_eq!(ev["states"], json!([{"kind": "pr", "number": 31, "state": "fixing"}]), "{ev}");
 }
+
+fn still_running(child: &mut Child) -> bool {
+    thread::sleep(Duration::from_millis(300));
+    child.try_wait().unwrap().is_none()
+}
+
+fn wait_exit(child: &mut Child, what: &str) -> std::process::ExitStatus {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        assert!(Instant::now() < deadline, "{what}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+// Every amux server in one HOME shares one amux-todo, which ends with the last
+// of them instead of with the one that started it (#55).
+#[test]
+fn serve_ends_when_the_last_subscriber_leaves_and_keeps_its_writes() {
+    let env = Env::new("lifetime");
+    let mut server = env.start();
+
+    let out = env.run(&["add", "1", "from the cli"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(still_running(&mut server.child), "a CLI connection ended it");
+
+    let mut a = server.connect();
+    a.send(&json!({"op": "subscribe"}));
+    let mut b = server.connect();
+    b.send(&json!({"op": "subscribe"}));
+    a.send(&json!({"op": "add", "project_id": 1, "title": "last words"}));
+    while titles(&b.recv_todos()["todos"]).len() < 2 {}
+
+    drop(a);
+    assert!(still_running(&mut server.child), "it ended while a subscriber remained");
+    drop(b);
+    let status = wait_exit(&mut server.child, "it kept running after the last subscriber left");
+    assert!(status.success(), "{status:?}");
+
+    let again = env.start();
+    let l = again.connect().call(json!({"op": "list", "project_id": 1}));
+    assert_eq!(titles(&l["todos"]), vec!["from the cli", "last words"]);
+}
