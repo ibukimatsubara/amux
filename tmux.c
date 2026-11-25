@@ -464,10 +464,13 @@ main(int argc, char **argv)
 		environ_set(global_environ, "PWD", 0, "%s", cwd);
 	expand_paths(TMUX_CONF, &cfg_files, &cfg_nfiles, 1);
 
-	while ((opt = getopt(argc, argv, "2c:CDdf:hlL:NqS:T:uUvV")) != -1) {
+	while ((opt = getopt(argc, argv, "2Ac:CDdf:hlL:NqS:T:uUvV")) != -1) {
 		switch (opt) {
 		case '2':
 			tty_parse_features("256", ":,", &feat, NULL);
+			break;
+		case 'A':
+			flags |= CLIENT_ARGUMENTS;
 			break;
 		case 'c':
 			shell_command = optarg;

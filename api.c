@@ -189,6 +189,23 @@ api_get(struct api_call *call, const char *name)
 	return (NULL);
 }
 
+/* Print command output, leaving JSON as UTF-8 whatever the client locale. */
+static void
+api_print_data(struct cmdq_item *item, struct evbuffer *evb, int utf8)
+{
+	struct client	*c = cmdq_get_client(item);
+	uint64_t	 flags;
+
+	if (!utf8 || c == NULL) {
+		cmdq_print_data(item, evb);
+		return;
+	}
+	flags = c->flags;
+	c->flags |= CLIENT_UTF8;
+	cmdq_print_data(item, evb);
+	c->flags = flags;
+}
+
 /* A JSON string, or null. */
 void
 api_string(struct evbuffer *evb, const char *s)
@@ -245,7 +262,7 @@ api_error(struct cmdq_item *item, struct api_call *call, const char *error,
 		api_string(evb, reason);
 		evbuffer_add_printf(evb, ",\"retryable\":false,\"details\":{},"
 		    "\"exitCode\":%d}", code);
-		cmdq_print_data(item, evb);
+		api_print_data(item, evb, 1);
 		evbuffer_free(evb);
 	} else
 		cmdq_error(item, "%s", reason);
@@ -254,10 +271,11 @@ api_error(struct cmdq_item *item, struct api_call *call, const char *error,
 	free(reason);
 }
 
-static void
+static enum cmd_retval
 api_run(struct cmdq_item *item, struct api_call *call)
 {
 	struct evbuffer	*out;
+	enum cmd_retval	 retval = CMD_RETURN_NORMAL;
 
 	if (!call->failed)
 		call->cmd->exec(item, call);
@@ -266,12 +284,15 @@ api_run(struct cmdq_item *item, struct api_call *call)
 		if (EVBUFFER_LENGTH(out) == 0)
 			out = call->json;
 		if (EVBUFFER_LENGTH(out) != 0)
-			cmdq_print_data(item, out);
+			api_print_data(item, out, out == call->json);
 	}
+	if (call->error_return && call->failed)
+		retval = CMD_RETURN_ERROR;
 	evbuffer_free(call->json);
 	evbuffer_free(call->text);
 	free(call->input);
 	free(call);
+	return (retval);
 }
 
 static void
@@ -332,6 +353,9 @@ api_exec(struct cmdq_item *item, const char *object, struct args *args)
 		free(name);
 		goto out;
 	}
+	/* A failed project add stops the following commands in its group. */
+	if (strcmp(call->cmd->name, "project add") == 0)
+		call->error_return = 1;
 	free(name);
 
 	for (i = 1; i < n; i++) {
@@ -358,7 +382,8 @@ api_exec(struct cmdq_item *item, const char *object, struct args *args)
 			call->values[j] = "";
 		else if (api_is_positional(o))
 			call->values[j] = word;
-		else if (i + 1 == n) {
+		else if (i + 1 == n ||
+		    strncmp(args_string(args, i + 1), "--", 2) == 0) {
 			api_error(item, call, "missing_argument",
 			    "%s needs a value", word);
 			goto out;
@@ -385,12 +410,15 @@ api_exec(struct cmdq_item *item, const char *object, struct args *args)
 			return (CMD_RETURN_WAIT);
 		}
 	}
-	api_run(item, call);
-	return (CMD_RETURN_NORMAL);
+	return (api_run(item, call));
 
 out:
 	evbuffer_free(call->json);
 	evbuffer_free(call->text);
+	if (call->error_return) {
+		free(call);
+		return (CMD_RETURN_ERROR);
+	}
 	free(call);
 	return (CMD_RETURN_NORMAL);
 }
@@ -653,9 +681,14 @@ api_mcp_find(const char *tool)
 {
 	char	*name;
 	const struct api_command *cmd;
+	size_t	 len;
 
 	name = xstrdup(tool);
-	name[strcspn(name, "_")] = ' ';
+	if ((len = strcspn(name, "_")) == strlen(name)) {
+		free(name);
+		return (NULL);
+	}
+	name[len] = ' ';
 	cmd = api_find(name);
 	free(name);
 	return (cmd);
@@ -690,6 +723,7 @@ api_mcp_call(const char *id, struct json_node *params, const char *socket)
 	argc++;
 	argv[argc++] = xstrdup("-S");
 	argv[argc++] = xstrdup(socket);
+	argv[argc++] = xstrdup("-A");
 	argv[argc++] = xstrndup(cmd->name, strcspn(cmd->name, " "));
 	argv[argc++] = xstrdup(strchr(cmd->name, ' ') + 1);
 	for (i = 0; i < API_OPTIONS; i++) {

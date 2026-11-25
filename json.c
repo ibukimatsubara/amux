@@ -34,7 +34,8 @@
  * - Numbers are 64-bit signed integers in base 10; there are no fractions and
  *   no exponents.
  * - There is no null, and a string may not be empty.
- * - json_parse_extended also accepts null and scalar array members.
+ * - json_parse_extended also accepts null, empty strings and scalar array
+ *   members.
  * - Escapes are validated but not decoded.
  * - A key may not appear twice in the same object. Note that because escapes
  *   are not decoded, duplicate keys may go undetected.
@@ -1019,6 +1020,12 @@ json_parse_string(struct json_token **tok, struct json_parse_ctx *pctx,
 	if ((*tok)->type != TOK_QUOTE)
 		goto fail;
 	(*tok)++;
+	if ((*tok)->type == TOK_QUOTE &&
+	    (pctx->flags & JSON_PARSE_EXTENDED)) {
+		(*tok)++;
+		str = xstrdup("");
+		return (json_create_node(parent, NODE_STRING, key, str));
+	}
 	if ((*tok)->type != TOK_VALUE)
 		goto fail;
 

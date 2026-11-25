@@ -110,18 +110,22 @@ import socket, sys, threading
 path = sys.argv[1]
 cards = ('{"event":"cards","project":"1","banner":null,"cards":['
     '{"number":7,"kind":"issue","title":"Build the API","column":"implementation","issues":[],"pending":null,"failed":null,"state":"todo"},'
-    '{"number":8,"kind":"pr","title":"Add the API","column":"review","issues":[7],"pending":null,"failed":null,"state":"review_waiting","ci":"success","conflict":"clean"}'
+    '{"number":8,"kind":"pr","title":"Add the API","column":"review","issues":[7],"pending":null,"failed":null,"state":"review_waiting","ci":"success","conflict":"clean"},'
+    '{"number":9,"kind":"pr","title":"Fold the API","column":"review","issues":[10],"pending":null,"failed":null,"state":"review_waiting","ci":"success","conflict":"clean"}'
     ']}\n').encode()
 srv = socket.socket(socket.AF_UNIX)
 srv.bind(path)
 srv.listen()
 def serve(conn):
     f = conn.makefile("rwb", buffering=0)
-    for line in f:
-        if b'"subscribe"' in line:
-            f.write(cards)
-        else:
-            f.write(b'{"ok":true}\n')
+    try:
+        for line in f:
+            if b'"subscribe"' in line:
+                f.write(cards)
+            else:
+                f.write(b'{"ok":true}\n')
+    except OSError:
+        pass
 while True:
     c, _ = srv.accept()
     threading.Thread(target=serve, args=(c,), daemon=True).start()
@@ -136,6 +140,7 @@ $AMUX new-session -d -s main -x 170 -y 30 "exec sleep 100" || exit 1
 $AMUX project add "$HOME/proj" || fail "project add failed"
 wait_for '$AMUX has-session -t proj 2>/dev/null' "no proj session"
 $TEST_AMUX_TODO add 1 "Write the docs" >/dev/null || fail "todo add failed"
+$TEST_AMUX_TODO add 1 "日本語の資料" >/dev/null || fail "todo add failed"
 
 # --- projects ---
 
@@ -143,6 +148,9 @@ $AMUX project list --json | check "any(p['name'] == 'proj' and
     p['workspace'] == '$PROJ' and p['id'] == '1' for p in d['items'])" ||
 	fail "project list does not return proj"
 $AMUX project list | grep -q proj || fail "project list has no table"
+out=$($AMUX project add "$HOME/nope" \; display-message -p after 2>&1)
+[ $? -ne 0 ] || fail "a bad project add succeeded"
+echo "$out" | grep -q after && fail "a bad project add ran the next command"
 
 # --- cards ---
 
@@ -155,13 +163,26 @@ $AMUX todo show "$TODO_ID" --json | check "d['title'] == 'Write the docs' and
     d['project']['name'] == 'proj' and d['board']['column'] == 'todo' and
     d['sessions'] == []" || fail "todo show is wrong"
 wait_for "$AMUX issue list --json | check \"[i['number'] for i in
-    d['items']] == [7]\" 2>/dev/null" "issue list does not return #7"
+    d['items']] == [7, 10]\" 2>/dev/null" "issue list does not return #7 and #10"
 $AMUX issue show 7 --project proj --json | check "d['title'] == 'Build the API'
     and d['board']['column'] == 'implementation' and d['ai'] is None" ||
 	fail "issue show is wrong"
+$AMUX issue show 10 --project proj --json | check "d['number'] == 10 and
+    d['title'] == 'Fold the API'" ||
+	fail "issue show does not find the Issue folded into a PR"
 $AMUX pr list --project proj --json | check "[(p['number'], p['board']['column'],
     p['board']['status'], p['checks']['ci']) for p in d['items']] ==
-    [(8, 'review', 'review_waiting', 'success')]" || fail "pr list is wrong"
+    [(8, 'review', 'review_waiting', 'success'),
+     (9, 'review', 'review_waiting', 'success')]" || fail "pr list is wrong"
+
+env -u AMUX -u TMUX LC_ALL=C LANG=C LC_CTYPE=C \
+    $AMUX todo list --json >"$DIR/utf8.json" ||
+	fail "todo list --json failed under a non-UTF-8 locale"
+python3 - "$DIR/utf8.json" <<'EOF' || fail "JSON output is not UTF-8"
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert "日本語の資料" in [t["title"] for t in d["items"]], d
+EOF
 
 # --- conversations ---
 
@@ -187,16 +208,43 @@ $AMUX session list --json | check "[s['id'] for s in d['items']] == ['$SID']" ||
 $AMUX session show "$SID" --json | check "d['id'] == '$SID' and
     isinstance(d['screen'], str)" || fail "session show is wrong"
 
+AGENT_PANE=$($AMUX display -p -t "$SID" '#{pane_id}')
 PID=$($AMUX display -p -t "$SID" '#{pane_pid}')
+$AMUX split-window -t "$SID" "exec cat >>'$HOME/shell-in'" ||
+	fail "split-window failed"
+SHELL_PANE=$($AMUX display -p -t "$SID" '#{pane_id}')
+[ "$SHELL_PANE" != "$AGENT_PANE" ] ||
+	fail "the split did not make the shell pane active"
 printf 'and test it\n' | $AMUX session send "$SID" --message-stdin --json |
     check "d['id'] == '$SID'" || fail "session send failed"
 wait_for 'grep -q "and test it" "$HOME/in-$PID"' "the message was not typed"
+[ -f "$HOME/shell-in" ] && grep -q "and test it" "$HOME/shell-in" &&
+	fail "session send typed into the shell pane"
 $AMUX session stop "$SID" --json | check "d['id'] == '$SID'" ||
 	fail "session stop failed"
 wait_for 'grep -q "$(printf "\033")" "$HOME/in-$PID"' "stop did not press Escape"
+[ -f "$HOME/shell-in" ] && grep -q "$(printf "\033")" "$HOME/shell-in" &&
+	fail "session stop pressed Escape in the shell pane"
 $AMUX has-session -t "$SID" 2>/dev/null || fail "stop closed the conversation"
 $AMUX session show "$SID" --json | check "d['ai'] is None" ||
 	fail "the stopped conversation still shows an AI state"
+
+$AMUX kill-pane -t "$AGENT_PANE" || fail "kill-pane failed"
+$AMUX session show "$SID" --json >"$DIR/err.json"
+[ $? -eq 3 ] || fail "show does not fail without the agent pane"
+check "d['error'] == 'session_not_found'" <"$DIR/err.json" ||
+	fail "show does not name a missing agent pane"
+printf 'lost\n' | $AMUX session send "$SID" --message-stdin --json \
+    >"$DIR/err.json"
+[ $? -eq 3 ] || fail "send does not fail without the agent pane"
+check "d['error'] == 'session_not_found'" <"$DIR/err.json" ||
+	fail "send does not name a missing agent pane"
+[ -f "$HOME/shell-in" ] && grep -q lost "$HOME/shell-in" &&
+	fail "send fell back to the shell pane"
+$AMUX session stop "$SID" --json >"$DIR/err.json"
+[ $? -eq 3 ] || fail "stop does not fail without the agent pane"
+check "d['error'] == 'session_not_found'" <"$DIR/err.json" ||
+	fail "stop does not name a missing agent pane"
 
 # --- errors ---
 
@@ -214,6 +262,14 @@ $AMUX session bogus --json >"$DIR/err.json"
 [ $? -eq 2 ] || fail "an unknown action does not exit 2"
 check "d['error'] == 'unknown_command'" <"$DIR/err.json" ||
 	fail "an unknown action is not unknown_command"
+
+# A conversation can start on an Issue that is only in a PR's issues.
+printf -- '- fold it\n' | $AMUX session start --project proj \
+    --about issue:10 --message-stdin --json >"$DIR/fold.json" ||
+	fail "session start on a folded Issue failed: $(cat "$DIR/fold.json")"
+check "d['about']['kind'] == 'issue' and d['about']['number'] == 10 and
+    d['about']['title'] == 'Fold the API'" \
+    <"$DIR/fold.json" || fail "session start on a folded Issue is wrong"
 
 # --- schedules ---
 
@@ -242,25 +298,38 @@ $AMUX schedule enable nightly --json | check "d['enabled'] is True" ||
 $AMUX schedule edit nightly --rename weekly --json | check "d['name'] ==
     'weekly'" || fail "schedule edit --rename failed"
 $AMUX schedule edit weekly --rename nightly >/dev/null || fail "rename back failed"
+$AMUX schedule edit nightly --rename --json >"$DIR/err.json"
+[ $? -eq 2 ] || fail "a missing --rename value does not exit 2"
+check "d['error'] == 'missing_argument'" <"$DIR/err.json" ||
+	fail "a missing --rename value is not missing_argument"
+$AMUX schedule show nightly --json | check "d['name'] == 'nightly'" ||
+	fail "a missing --rename value changed the schedule"
 $AMUX schedule show nope --json >"$DIR/err.json"
 [ $? -eq 3 ] || fail "a missing schedule does not exit 3"
 
 # --- MCP ---
 
 PATH=$(dirname "$TEST_TMUX"):$PATH
-cat >"$DIR/mcp.in" <<'EOF'
+mkdir -p "$HOME/dir;"
+SEMI_DIR=$(cd "$HOME/dir;" && pwd -P)
+cat >"$DIR/mcp.in" <<EOF
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":2,"method":"tools/list"}
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"project_list","arguments":{}}}
 {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"session_send","arguments":{"id":"@999","message":"hi"}}}
 {"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"schedule_edit","arguments":{"name":"nightly","rename":"daily"}}}
+{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"project_add","arguments":{"dir":"$SEMI_DIR"}}}
+{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"project_add","arguments":{"dir":""}}}
+{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"todo_list","arguments":{}}}
+{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"noseparator","arguments":{}}}
 EOF
-$AMUX mcp <"$DIR/mcp.in" >"$DIR/mcp.out" || fail "amux mcp failed"
-python3 - "$DIR/mcp.out" <<'EOF' || fail "amux mcp answered wrongly: $(cat "$DIR/mcp.out")"
+env -u AMUX -u TMUX LC_ALL=C LANG=C LC_CTYPE=C \
+    $AMUX mcp <"$DIR/mcp.in" >"$DIR/mcp.out" || fail "amux mcp failed"
+python3 - "$DIR/mcp.out" "$SEMI_DIR" <<'EOF' || fail "amux mcp answered wrongly: $(cat "$DIR/mcp.out")"
 import json, sys
 r = {m["id"]: m for m in map(json.loads, open(sys.argv[1])) if "id" in m}
-assert set(r) == {1, 2, 3, 4, 5}, r
+assert set(r) == {1, 2, 3, 4, 5, 6, 7, 8, 9}, r
 assert r[1]["result"]["serverInfo"]["name"] == "amux"
 tools = {t["name"]: t for t in r[2]["result"]["tools"]}
 assert {"session_start", "session_send", "session_stop", "project_list",
@@ -274,6 +343,18 @@ assert r[4]["result"]["isError"] is True
 assert "session_not_found" in r[4]["result"]["content"][0]["text"]
 assert {"name", "rename"} <= set(tools["schedule_edit"]["inputSchema"]["properties"])
 assert json.loads(r[5]["result"]["content"][0]["text"])["name"] == "daily", r[5]
+
+# A trailing semicolon is data, not the start of another command.
+assert not r[6]["result"].get("isError"), r[6]
+out = json.loads(r[6]["result"]["content"][0]["text"])
+assert out["workspace"] == sys.argv[2] and out["created"] is True, out
+# An empty argument is an error with the call's id, not a parse error.
+assert r[7]["result"]["isError"] is True, r[7]
+assert "invalid_argument" in r[7]["result"]["content"][0]["text"], r[7]
+# JSON keeps UTF-8 even when the client's locale is not UTF-8.
+out = json.loads(r[8]["result"]["content"][0]["text"])
+assert "日本語の資料" in [t["title"] for t in out["items"]], out
+assert r[9]["error"]["message"] == "unknown tool", r[9]
 EOF
 
 exit 0

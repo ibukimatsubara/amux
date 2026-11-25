@@ -2150,6 +2150,7 @@ struct cmd_parse_input {
 #define CMD_PARSE_NOALIAS 0x4
 #define CMD_PARSE_VERBOSE 0x8
 #define CMD_PARSE_ONEGROUP 0x10
+#define CMD_PARSE_ARGUMENTS 0x20
 
 	const char		*file;
 	u_int			 line;
@@ -2458,6 +2459,7 @@ struct client {
 #define CLIENT_CONTROL_DISCARD 0x10000000000ULL
 #define CLIENT_SIDESTATUSOFF 0x20000000000ULL
 #define CLIENT_TODO_WINDOW 0x40000000000ULL
+#define CLIENT_ARGUMENTS 0x80000000000ULL
 #define CLIENT_ALLREDRAWFLAGS		\
 	(CLIENT_REDRAWWINDOW|		\
 	 CLIENT_REDRAWSTATUS|		\
@@ -4512,6 +4514,7 @@ struct api_call {
 	char			*input;
 	int			 as_json;
 	int			 failed;
+	int			 error_return;
 	struct evbuffer		*json;
 	struct evbuffer		*text;
 };

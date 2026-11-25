@@ -4281,6 +4281,8 @@ todo_spawn_card_common(struct session *s, struct client *c,
 	    todo_card_kind_names[card->kind]);
 	options_set_string(wl->window->options, "@card_id", 0, "%lld",
 	    (long long)card->id);
+	options_set_string(wl->window->options, "@card_pane", 0, "%u",
+	    wl->window->active->id);
 	if (shell)
 		options_set_string(wl->window->options, "@card_shell", 0, "1");
 	else {
@@ -5152,8 +5154,65 @@ todo_api_add_screen(struct evbuffer *evb, struct window_pane *wp)
 	evbuffer_free(screen);
 }
 
+/*
+ * Find a card by number. An Issue folded into a PR is found through the PR's
+ * issues; the PR's title and column stand in because its own card is gone.
+ */
+static int
+todo_api_github_find(struct session *s, int is_pr, int64_t number,
+    struct github_card *out, u_int *column)
+{
+	struct github_card	 gc;
+	u_int			 c, row, i;
+
+	for (c = 1; c < TODO_COLUMNS; c++) {
+		for (row = 0; github_card_at(s, c, row, &gc); row++) {
+			if (gc.is_pr != is_pr || gc.number != number)
+				continue;
+			*out = gc;
+			*column = c;
+			return (1);
+		}
+	}
+	if (is_pr)
+		return (0);
+	for (c = 1; c < TODO_COLUMNS; c++) {
+		for (row = 0; github_card_at(s, c, row, &gc); row++) {
+			if (!gc.is_pr)
+				continue;
+			for (i = 0; i < gc.nissues; i++) {
+				if (gc.issues[i] != number)
+					continue;
+				*out = gc;
+				out->is_pr = 0;
+				out->number = number;
+				*column = c;
+				return (1);
+			}
+		}
+	}
+	return (0);
+}
+
+/* The pane the conversation was started in; NULL once it has closed. */
+static struct window_pane *
+todo_api_card_pane(struct window *w)
+{
+	const char	*value, *errstr;
+	u_int		 id;
+
+	if (options_get_only(w->options, "@card_pane") == NULL)
+		return (NULL);
+	value = options_get_string(w->options, "@card_pane");
+	id = strtonum(value, 0, UINT_MAX, &errstr);
+	if (errstr != NULL)
+		return (NULL);
+	return (window_pane_find_by_id(id));
+}
+
 static void
-todo_api_add_session(struct evbuffer *evb, struct winlink *wl, int screen)
+todo_api_add_session(struct evbuffer *evb, struct winlink *wl,
+    struct window_pane *wp)
 {
 	struct window		*w = wl->window;
 	struct todo_project	*p = NULL;
@@ -5161,6 +5220,7 @@ todo_api_add_session(struct evbuffer *evb, struct winlink *wl, int screen)
 	struct github_card	 gc;
 	const char		*title = NULL, *agent = NULL;
 	int64_t			 project_id;
+	u_int			 column;
 
 	todo_window_card(w, &card);
 	if (todo_project_id(wl->session, &project_id))
@@ -5182,6 +5242,9 @@ todo_api_add_session(struct evbuffer *evb, struct winlink *wl, int screen)
 		if (p != NULL && github_card_find(p->project_id,
 		    card.kind == TODO_CARD_PR, card.id, &gc))
 			title = gc.title;
+		else if (p != NULL && card.kind == TODO_CARD_ISSUE &&
+		    todo_api_github_find(wl->session, 0, card.id, &gc, &column))
+			title = gc.title;
 	}
 	evbuffer_add(evb, ",\"title\":", 9);
 	api_string(evb, title);
@@ -5192,9 +5255,9 @@ todo_api_add_session(struct evbuffer *evb, struct winlink *wl, int screen)
 	evbuffer_add(evb, ",\"ai\":", 6);
 	todo_api_add_ai(evb, w);
 	evbuffer_add(evb, ",\"can_send\":true,\"can_stop\":true", 32);
-	if (screen) {
+	if (wp != NULL) {
 		evbuffer_add(evb, ",\"screen\":", 10);
-		todo_api_add_screen(evb, w->active);
+		todo_api_add_screen(evb, wp);
 	}
 	evbuffer_add(evb, "}", 1);
 }
@@ -5229,7 +5292,7 @@ todo_api_add_sessions(struct evbuffer *evb, struct session *s,
 			continue;
 		if (comma)
 			evbuffer_add(evb, ",", 1);
-		todo_api_add_session(evb, wlp[i], 0);
+		todo_api_add_session(evb, wlp[i], NULL);
 		comma = 1;
 	}
 	if (n != 0)
@@ -5310,6 +5373,53 @@ todo_api_add_github(struct api_call *call, struct session *s,
 	    gc->title);
 }
 
+/* List the Issues, including those folded into a PR. */
+static void
+todo_api_list_issues(struct api_call *call, struct session *s,
+    struct todo_project *p, int *comma)
+{
+	struct github_card	 gc, gc1;
+	int64_t			*seen = NULL;
+	u_int			 nseen = 0, c, row, i, j;
+
+	for (c = 1; c < TODO_COLUMNS; c++) {
+		for (row = 0; github_card_at(s, c, row, &gc); row++) {
+			if (gc.is_pr) {
+				for (i = 0; i < gc.nissues; i++) {
+					for (j = 0; j < nseen; j++) {
+						if (seen[j] == gc.issues[i])
+							break;
+					}
+					if (j != nseen)
+						continue;
+					gc1 = gc;
+					gc1.is_pr = 0;
+					gc1.number = gc.issues[i];
+					if ((*comma)++)
+						evbuffer_add(call->json, ",", 1);
+					todo_api_add_github(call, s, p, &gc1, c, 0);
+					seen = xreallocarray(seen, nseen + 1,
+					    sizeof *seen);
+					seen[nseen++] = gc1.number;
+				}
+				continue;
+			}
+			for (j = 0; j < nseen; j++) {
+				if (seen[j] == gc.number)
+					break;
+			}
+			if (j != nseen)
+				continue;
+			if ((*comma)++)
+				evbuffer_add(call->json, ",", 1);
+			todo_api_add_github(call, s, p, &gc, c, 0);
+			seen = xreallocarray(seen, nseen + 1, sizeof *seen);
+			seen[nseen++] = gc.number;
+		}
+	}
+	free(seen);
+}
+
 /* The cards of a kind in --project, or in every project. */
 static void
 todo_api_list(struct cmdq_item *item, struct api_call *call,
@@ -5341,6 +5451,10 @@ todo_api_list(struct cmdq_item *item, struct api_call *call,
 		}
 		if (s == NULL)
 			continue;
+		if (kind == TODO_CARD_ISSUE) {
+			todo_api_list_issues(call, s, p, &comma);
+			continue;
+		}
 		for (column = 1; column < TODO_COLUMNS; column++) {
 			for (row = 0; github_card_at(s, column, row, &gc);
 			    row++) {
@@ -5364,7 +5478,7 @@ todo_api_show(struct cmdq_item *item, struct api_call *call, int is_pr)
 	const char		*value = api_get(call, "NUMBER"), *errstr;
 	const char		*kind = is_pr ? "pr" : "issue";
 	int64_t			 number;
-	u_int			 column, row;
+	u_int			 column;
 
 	number = strtonum(value, 1, LLONG_MAX, &errstr);
 	if (errstr != NULL) {
@@ -5374,16 +5488,10 @@ todo_api_show(struct cmdq_item *item, struct api_call *call, int is_pr)
 	}
 	if ((p = todo_api_project(item, call)) == NULL)
 		return;
-	if ((s = todo_project_session(p->project_id)) != NULL) {
-		for (column = 1; column < TODO_COLUMNS; column++) {
-			for (row = 0; github_card_at(s, column, row, &gc);
-			    row++) {
-				if (gc.is_pr != is_pr || gc.number != number)
-					continue;
-				todo_api_add_github(call, s, p, &gc, column, 1);
-				return;
-			}
-		}
+	if ((s = todo_project_session(p->project_id)) != NULL &&
+	    todo_api_github_find(s, is_pr, number, &gc, &column)) {
+		todo_api_add_github(call, s, p, &gc, column, 1);
+		return;
 	}
 	api_error(item, call, is_pr ? "pr_not_found" : "issue_not_found",
 	    "no %s #%lld in %s", kind, (long long)number, p->name);
@@ -5520,7 +5628,7 @@ todo_api_session_list(struct cmdq_item *item, struct api_call *call)
 				continue;
 			if (comma++)
 				evbuffer_add(call->json, ",", 1);
-			todo_api_add_session(call->json, wl, 0);
+			todo_api_add_session(call->json, wl, NULL);
 			todo_api_add_text(call->text, "@%u\t%s\t%s:%lld",
 			    wl->window->id, p->name,
 			    todo_card_kind_names[card.kind],
@@ -5548,13 +5656,30 @@ todo_api_session(struct cmdq_item *item, struct api_call *call)
 	return (TAILQ_FIRST(&w->winlinks));
 }
 
+/* The pane to send to, or NULL after an error when it has closed. */
+static struct window_pane *
+todo_api_session_pane(struct cmdq_item *item, struct api_call *call,
+    struct winlink *wl)
+{
+	struct window_pane	*wp;
+
+	if ((wp = todo_api_card_pane(wl->window)) == NULL) {
+		api_error(item, call, "session_not_found",
+		    "the pane of conversation %s is gone", api_get(call, "ID"));
+	}
+	return (wp);
+}
+
 void
 todo_api_session_show(struct cmdq_item *item, struct api_call *call)
 {
-	struct winlink	*wl;
+	struct winlink		*wl;
+	struct window_pane	*wp;
 
-	if ((wl = todo_api_session(item, call)) != NULL)
-		todo_api_add_session(call->json, wl, 1);
+	if ((wl = todo_api_session(item, call)) == NULL)
+		return;
+	if ((wp = todo_api_session_pane(item, call, wl)) != NULL)
+		todo_api_add_session(call->json, wl, wp);
 }
 
 /* Start Claude Code on a card in the background, like a schedule does. */
@@ -5621,7 +5746,7 @@ todo_api_session_start(struct cmdq_item *item, struct api_call *call)
 	oo = wl->window->options;
 	options_set_string(oo, "@ai_state", 0, "working");
 	window_ai_state_changed(oo, s, wl->window, NULL, "working", 1);
-	todo_api_add_session(call->json, wl, 0);
+	todo_api_add_session(call->json, wl, NULL);
 	todo_api_add_text(call->text, "@%u", wl->window->id);
 }
 
@@ -5643,7 +5768,8 @@ todo_api_session_send(struct cmdq_item *item, struct api_call *call)
 	}
 	if ((wl = todo_api_session(item, call)) == NULL)
 		return;
-	wp = wl->window->active;
+	if ((wp = todo_api_session_pane(item, call, wl)) == NULL)
+		return;
 	if (wp->fd != -1 && (~wp->flags & PANE_INPUTOFF)) {
 		bracket = (wp->screen->mode & MODE_BRACKETPASTE);
 		if (bracket)
@@ -5666,7 +5792,7 @@ todo_api_session_send(struct cmdq_item *item, struct api_call *call)
 			bufferevent_write(wp->event, "\033[201~", 6);
 		bufferevent_write(wp->event, "\r", 1);
 	}
-	todo_api_add_session(call->json, wl, 0);
+	todo_api_add_session(call->json, wl, NULL);
 	todo_api_add_text(call->text, "@%u", wl->window->id);
 }
 
@@ -5682,7 +5808,8 @@ todo_api_session_stop(struct cmdq_item *item, struct api_call *call)
 
 	if ((wl = todo_api_session(item, call)) == NULL)
 		return;
-	wp = wl->window->active;
+	if ((wp = todo_api_session_pane(item, call, wl)) == NULL)
+		return;
 	if (wp->fd != -1 && (~wp->flags & PANE_INPUTOFF))
 		bufferevent_write(wp->event, "\033", 1);
 	/* Claude Code runs no hook when interrupted, so clear the state here. */
@@ -5694,6 +5821,6 @@ todo_api_session_stop(struct cmdq_item *item, struct api_call *call)
 		    1);
 		free(old);
 	}
-	todo_api_add_session(call->json, wl, 0);
+	todo_api_add_session(call->json, wl, NULL);
 	todo_api_add_text(call->text, "@%u", wl->window->id);
 }
