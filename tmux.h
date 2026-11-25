@@ -4444,6 +4444,8 @@ struct github_card {
 	u_int		 nassignees;
 	char		**reviewers;
 	u_int		 nreviewers;
+	char		*author;
+	int		 author_trusted;
 	char		*ci;
 	char		*conflict;
 	char		*state;
@@ -4474,9 +4476,15 @@ char		*todo_self_path(void);
 char		*todo_sibling_path(const char *);
 void		 todo_reload_settings(void);
 void		 todo_add_project(const char *);
+void		 todo_add(int64_t, const char *);
 void		 todo_cards_changed(int64_t, int);
 void		 todo_ai_state_changed(struct session *);
 struct session	*todo_project_session(int64_t);
+int		 todo_project_id_by_name(const char *, int64_t *);
+int		 todo_project_is_named(int64_t, const char *);
+int64_t		 todo_todo_last_id(int64_t);
+int64_t		 todo_todo_find(int64_t, const char *, int64_t);
+int		 todo_schedule_run(int64_t, int, int64_t, const char *, u_int *);
 int		 todo_github_order(struct session *, const struct github_card *,
 		     int64_t *);
 int		 todo_typing(struct client *);
@@ -4486,6 +4494,19 @@ char		*todo_project_path(struct client *, const char *);
 char		*todo_project_tabs(struct client *, struct session *);
 u_int		 todo_width(struct client *);
 char		*todo_get(struct client *, struct session *);
+
+/* schedule.c */
+void		 schedule_start(void);
+void		 schedule_reload_settings(void);
+void		 schedule_cards_changed(int64_t, const char *,
+		     const struct github_card *, u_int, int);
+void		 schedule_todos_changed(int64_t);
+void		 schedule_ai_state_changed(struct session *, struct window *,
+		     const char *);
+const char	*schedule_card_state(int64_t, int, int64_t);
+const char	*schedule_card_failure(int64_t, int, int64_t);
+const char	*schedule_todo_state(int64_t, int64_t);
+const char	*schedule_todo_failure(int64_t, int64_t);
 
 /* json.c */
 struct json_node	*json_parse(const char *, char **);

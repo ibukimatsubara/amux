@@ -10,7 +10,8 @@
 #include "tmux.h"
 
 /*
- * Reloads settings.json, the TODO keys and the TODO side status size.
+ * Reloads settings.json, the TODO keys and the TODO side status size, and
+ * the schedules.
  */
 
 static enum cmd_retval	cmd_reload_settings_exec(struct cmd *,
@@ -35,6 +36,7 @@ cmd_reload_settings_exec(__unused struct cmd *self,
 	struct client	*c;
 
 	todo_reload_settings();
+	schedule_reload_settings();
 	recalculate_sizes();
 	TAILQ_FOREACH(c, &clients, entry) {
 		if (c->session != NULL)

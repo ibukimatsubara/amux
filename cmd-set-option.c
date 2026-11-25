@@ -400,6 +400,9 @@ out:
 		    (old_state == NULL || strcmp(old_state, value) != 0))
 			options_set_string(oo, "@ai_state_at", 0, "%lld",
 			    ++ai_state_counter);
+		if (value != NULL && scope == OPTIONS_TABLE_WINDOW &&
+		    (old_state == NULL || strcmp(old_state, value) != 0))
+			schedule_ai_state_changed(target->s, target->w, value);
 		github_ai_state_changed(target->s, value);
 	}
 	free(old_state);
