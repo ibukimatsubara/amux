@@ -2903,6 +2903,43 @@ input_program_message(const char *value)
 	return (clean_name(decoded, 1));
 }
 
+/* The card state a program status reports, or NULL for no change. */
+static const char *
+input_card_state(const char *state)
+{
+	if (strcmp(state, "working") == 0)
+		return ("working");
+	if (strcmp(state, "blocked") == 0)
+		return ("waiting");
+	if (strcmp(state, "done") == 0 || strcmp(state, "error") == 0)
+		return ("replied");
+	return (NULL);
+}
+
+/* Show a program status on the amux card the pane belongs to. */
+static void
+input_card_ai_state(struct window_pane *wp, const char *state)
+{
+	struct winlink	*wl;
+	struct options	*oo;
+	const char	*value;
+	char		*old = NULL;
+
+	if (wp->window == NULL ||
+	    options_get_only(wp->window->options, "@card_kind") == NULL)
+		return;
+	if ((value = input_card_state(state)) == NULL)
+		return;
+	if ((wl = TAILQ_FIRST(&wp->window->winlinks)) == NULL)
+		return;
+	oo = wp->window->options;
+	if (options_get_only(oo, "@ai_state") != NULL)
+		old = xstrdup(options_get_string(oo, "@ai_state"));
+	options_set_string(oo, "@ai_state", 0, "%s", value);
+	window_ai_state_changed(oo, wl->session, wp->window, old, value, 1);
+	free(old);
+}
+
 /* Parse program status. */
 static void
 input_program_status(struct window_pane *wp, const char *p)
@@ -2955,6 +2992,8 @@ input_program_status(struct window_pane *wp, const char *p)
 	    strcmp(state, "error") != 0 &&
 	    strcmp(state, "clear") != 0)
 		goto out;
+
+	input_card_ai_state(wp, state);
 
 	if (strcmp(state, "clear") == 0) {
 		free(state);

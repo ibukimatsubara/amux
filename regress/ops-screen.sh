@@ -246,11 +246,13 @@ wait_for 'screen | grep -q "新しい会話を始める"' "C-] did not come back
 [ "$(screen | grep -c "Claude Code")" -ge 2 ] ||
 	fail "the menu does not list both conversations"
 
-# Rows: new, shell, then the conversations newest first. The right side
-# follows the conversation rows.
-keys k k k k
-selected | grep -q "新しい会話を始める" || fail "k k k k did not select the first row"
+# Rows: new, the other agents, shell, then the conversations newest first.
+# The right side follows the conversation rows.
+keys k k k k k k k
+selected | grep -q "新しい会話を始める" || fail "k k k k k k k did not select the first row"
 keys j
+selected | grep -q "Codex で始める" || fail "j did not select the first other agent's row"
+keys j j j
 selected | grep -q "シェルを開く" || fail "j did not select the shell row"
 keys j
 wait_for '[ "$(pid)" = "$B" ]' "the right side does not show the newest conversation's row"

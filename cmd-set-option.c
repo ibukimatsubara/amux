@@ -28,9 +28,6 @@
  * Set an option.
  */
 
-/* Orders @ai_state changes; the clock cannot separate ones in a second. */
-static long long ai_state_counter;
-
 static enum args_parse_type	cmd_set_option_args_parse(struct args *,
 				    u_int, char **);
 static enum cmd_retval		cmd_set_option_exec(struct cmd *,
@@ -396,14 +393,8 @@ out:
 		github_projects_changed();
 	if (name != NULL && strcmp(name, "@ai_state") == 0) {
 		/* The card order needs when the AI state last changed. */
-		if (value != NULL && scope == OPTIONS_TABLE_WINDOW &&
-		    (old_state == NULL || strcmp(old_state, value) != 0))
-			options_set_string(oo, "@ai_state_at", 0, "%lld",
-			    ++ai_state_counter);
-		if (value != NULL && scope == OPTIONS_TABLE_WINDOW &&
-		    (old_state == NULL || strcmp(old_state, value) != 0))
-			schedule_ai_state_changed(target->s, target->w, value);
-		github_ai_state_changed(target->s, value);
+		window_ai_state_changed(oo, target->s, target->w, old_state,
+		    value, scope == OPTIONS_TABLE_WINDOW);
 	}
 	free(old_state);
 	free(argument);
