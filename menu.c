@@ -71,15 +71,21 @@ menu_get_size(struct menu *menu, enum box_lines lines, u_int *sx, u_int *sy)
 	}
 }
 
-/* A filter menu keeps the size it opened with while it filters. */
+/*
+ * A filter menu keeps the size it opened with while it filters. The rows
+ * fit a window wy high below the border and the filter line.
+ */
 void
-menu_get_filter_size(struct menu *menu, enum box_lines lines, u_int *sx,
-    u_int *sy)
+menu_get_filter_size(struct menu *menu, enum box_lines lines, u_int wy,
+    u_int *sx, u_int *sy)
 {
-	u_int	rows = menu->count;
+	u_int	rows = menu->count, extra;
 
 	if (rows > MENU_FILTER_ROWS)
 		rows = MENU_FILTER_ROWS;
+	extra = (lines == BOX_LINES_NONE) ? 1 : 3;
+	if (rows + extra > wy)
+		rows = (wy > extra) ? wy - extra : 1;
 	menu_get_size(menu, lines, sx, sy);
 	*sy = *sy - menu->count + rows + 1;
 }
@@ -88,7 +94,8 @@ static void
 menu_data_size(struct menu_data *md, u_int *sx, u_int *sy)
 {
 	if (md->flags & MENU_FILTER)
-		menu_get_filter_size(md->menu, md->border_lines, sx, sy);
+		menu_get_filter_size(md->menu, md->border_lines, md->w->sy, sx,
+		    sy);
 	else
 		menu_get_size(md->menu, md->border_lines, sx, sy);
 }
@@ -837,6 +844,11 @@ menu_resize(struct menu_data *md, struct window *w)
 	}
 	md->px = nx;
 	md->py = ny;
+
+	/* Keep the selected row on screen when the window gets shorter. */
+	if ((md->flags & MENU_FILTER) && md->choice != -1 &&
+	    (u_int)md->choice >= md->offset + menu_filter_rows(md))
+		md->offset = md->choice - menu_filter_rows(md) + 1;
 }
 
 int
@@ -868,7 +880,7 @@ menu_display(struct menu *menu, int flags, int starting_choice,
 	if (lines == BOX_LINES_DEFAULT)
 		lines = options_get_number(o, "menu-border-lines");
 	if (flags & MENU_FILTER)
-		menu_get_filter_size(menu, lines, &sx, &sy);
+		menu_get_filter_size(menu, lines, w->sy, &sx, &sy);
 	else
 		menu_get_size(menu, lines, &sx, &sy);
 	if (sx >= w->sx)

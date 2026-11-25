@@ -128,7 +128,7 @@ sleep 0.5
 screen | grep -q "> typed" ||
 	fail "the first candidates reset the open picker"
 keys Escape
-shown && fail "Escape did not close the picker"
+wait_for '! shown' "Escape did not close the picker"
 
 pick alpha
 wait_for '[ -n "$(session_at "$HOME/Code/alpha")" ]' "alpha was not registered"
@@ -181,10 +181,9 @@ wait_for shown "P did not open the picker"
 keys -l "beta"
 mv "$HOME/Code/beta" "$HOME/Code/moved" || exit 1
 keys Enter
-sleep 0.5
+wait_for 'screen | grep -q "no such directory"' "no message for the moved folder"
 [ "$(client_session)" = "main" ] || fail "choosing a moved folder left main"
 $INNER list-sessions -F '#{session_path}' | grep -q "/beta\$" &&
 	fail "a moved folder was registered"
-screen | grep -q "no such directory" || fail "no message for the moved folder"
 
 exit 0

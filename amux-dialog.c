@@ -20,11 +20,11 @@ amux_dialog_open(struct client *c, const char *title, char **items, u_int n,
 {
 	struct window		*w = c->session->curw->window;
 	struct menu		*menu;
-	struct menu_item	 item = { NULL, KEYC_NONE, NULL };
+	struct menu_item	*item;
 	enum box_lines		 lines;
 	const char		*cp;
-	char			*name, *trimmed;
-	u_int			 i, j, sx, sy, px, py, wx, wy, limit;
+	char			*name;
+	u_int			 i, j, sx, sy, px, py, wx, wy, limit, width;
 
 	/* A window that has just been made may not have its final size yet. */
 	if (w->flags & WINDOW_RESIZE) {
@@ -37,15 +37,18 @@ amux_dialog_open(struct client *c, const char *title, char **items, u_int n,
 	lines = options_get_number(w->options, "menu-border-lines");
 
 	/*
-	 * Shorten items so the border (4 columns, or 2 without) and a column
-	 * on each side of the dialog fit in the window.
+	 * Items keep their whole text so the filter matches all of it, but the
+	 * dialog is narrowed so the border (4 columns, or 2 without) and a
+	 * column on each side fit in the window; drawing cuts the rows to it.
+	 * menu_add_item would cut the text itself, so items are added here.
 	 */
 	limit = (lines == BOX_LINES_NONE) ? 4 : 6;
 	limit = (wx > limit) ? wx - limit : 1;
 
 	menu = menu_create(title);
+	menu->items = xcalloc(n == 0 ? 1 : n, sizeof *menu->items);
 	for (i = 0; i < n; i++) {
-		/* Menu items are formats, so keep # from starting one. */
+		/* Item names are drawn as formats, so keep # from starting one. */
 		name = xmalloc(2 * strlen(items[i]) + 1);
 		for (cp = items[i], j = 0; *cp != '\0'; cp++) {
 			if (*cp == '#')
@@ -53,14 +56,17 @@ amux_dialog_open(struct client *c, const char *title, char **items, u_int n,
 			name[j++] = *cp;
 		}
 		name[j] = '\0';
-		trimmed = format_trim_left(name, limit);
-		item.name = trimmed;
-		menu_add_item(menu, &item, NULL, c, NULL);
-		free(trimmed);
-		free(name);
+		item = &menu->items[menu->count++];
+		item->name = name;
+		item->key = KEYC_NONE;
+		if ((width = format_width(name)) > menu->width)
+			menu->width = width;
 	}
+	if (menu->width > limit)
+		menu->width = limit;
+	menu->item_width = menu->width;
 
-	menu_get_filter_size(menu, lines, &sx, &sy);
+	menu_get_filter_size(menu, lines, wy, &sx, &sy);
 	px = (sx < wx) ? (wx - sx) / 2 : 0;
 	py = (sy < wy) ? (wy - sy) / 2 : 0;
 	menu_display(menu, MENU_FILTER, 0, NULL, px, py, c, lines, NULL, NULL,

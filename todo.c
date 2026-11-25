@@ -151,9 +151,15 @@ struct todo_picker_data {
 	u_int			  n;
 };
 
-/* The client to move once the project chosen in the picker has a session. */
-static struct client		*todo_switch_client;
-static char			*todo_switch_dir;
+/* A client to move once the project it chose in the picker has a session. */
+struct todo_switch {
+	struct client		*c;
+	char			*dir;
+
+	TAILQ_ENTRY(todo_switch) entry;
+};
+static TAILQ_HEAD(, todo_switch) todo_switches =
+    TAILQ_HEAD_INITIALIZER(todo_switches);
 
 static int			 todo_picker_done;
 static struct events_sink	*todo_picker_sink;
@@ -207,6 +213,7 @@ static struct session *todo_ensure_session(int64_t, const char *,
 static struct todo_project *todo_find_project_dir(const char *);
 static void	todo_candidates_update(struct json_node *);
 static struct todo_choice *todo_choices(u_int *);
+static void	todo_switch_free(struct todo_switch *);
 static void	todo_choose_project(struct client *, const char *);
 static void	todo_open_picker(struct client *);
 static void	todo_picker_callback(struct menu *, u_int, key_code, void *);
@@ -880,7 +887,7 @@ todo_project_update(struct json_node *project)
 {
 	struct todo_project	*p;
 	struct session		*s;
-	struct client		*c;
+	struct todo_switch	*ts, *ts1;
 	const char		*name, *dir;
 	char			*name_copy, *dir_copy;
 	int64_t			 id;
@@ -907,16 +914,16 @@ todo_project_update(struct json_node *project)
 	p->dir = dir_copy;
 
 	s = todo_ensure_session(id, p->name, p->dir);
-	if (s == NULL || todo_switch_dir == NULL ||
-	    strcmp(todo_switch_dir, p->dir) != 0)
+	if (s == NULL)
 		return;
-	TAILQ_FOREACH(c, &clients, entry) {
-		if (c == todo_switch_client && (~c->flags & CLIENT_DEAD))
-			server_client_set_session(c, s);
+	TAILQ_FOREACH_SAFE(ts, &todo_switches, entry, ts1) {
+		if (ts->c->flags & CLIENT_DEAD)
+			todo_switch_free(ts);
+		else if (strcmp(ts->dir, p->dir) == 0) {
+			server_client_set_session(ts->c, s);
+			todo_switch_free(ts);
+		}
 	}
-	todo_switch_client = NULL;
-	free(todo_switch_dir);
-	todo_switch_dir = NULL;
 }
 
 static void
@@ -989,15 +996,32 @@ todo_choices(u_int *count)
 	return (list);
 }
 
+static void
+todo_switch_free(struct todo_switch *ts)
+{
+	TAILQ_REMOVE(&todo_switches, ts, entry);
+	server_client_unref(ts->c);
+	free(ts->dir);
+	free(ts);
+}
+
 /*
  * Move the client to the project in dir, registering it first if needed. A
- * new project's session only exists once the server replies.
+ * new project's session only exists once the server replies; a later choice
+ * by the same client replaces the move it is waiting for.
  */
 static void
 todo_choose_project(struct client *c, const char *dir)
 {
 	struct todo_project	*p;
+	struct todo_switch	*ts, *ts1;
 	struct session		*s;
+	char			*path;
+
+	TAILQ_FOREACH_SAFE(ts, &todo_switches, entry, ts1) {
+		if (ts->c == c || (ts->c->flags & CLIENT_DEAD))
+			todo_switch_free(ts);
+	}
 
 	if ((p = todo_find_project_dir(dir)) != NULL) {
 		s = todo_ensure_session(p->project_id, p->name, p->dir);
@@ -1005,10 +1029,16 @@ todo_choose_project(struct client *c, const char *dir)
 			server_client_set_session(c, s);
 		return;
 	}
-	todo_switch_client = c;
-	free(todo_switch_dir);
-	todo_switch_dir = xstrdup(dir);
-	todo_add_project(dir);
+	if ((path = todo_project_path(c, dir)) == NULL) {
+		status_message_set(c, -1, 1, 0, 0, "no such directory: %s", dir);
+		return;
+	}
+	ts = xmalloc(sizeof *ts);
+	ts->c = c;
+	c->references++;
+	ts->dir = path;
+	TAILQ_INSERT_TAIL(&todo_switches, ts, entry);
+	todo_add_project(path);
 }
 
 static char *
@@ -1154,7 +1184,9 @@ todo_open_first_picker(void)
 		if (c->session == NULL || (c->flags & CLIENT_DEAD) ||
 		    todo_project_id(c->session, &id))
 			continue;
-		todo_open_picker(c);
+		/* A picker the user has opened keeps what they typed. */
+		if (c->session->curw->window->menu == NULL)
+			todo_open_picker(c);
 		return (1);
 	}
 	return (0);
