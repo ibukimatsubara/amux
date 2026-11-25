@@ -1,7 +1,7 @@
 #!/bin/sh
 
 # Codex, Pi and dsh-tui open from a card like Claude Code: settings.json "agent"
-# picks the one Enter opens, the operation menu starts any of them, the header
+# picks the one Enter opens, the m dialog starts any of them, the header
 # names the agent, and each one's state shows on the card.
 
 PATH=/bin:/usr/bin
@@ -185,11 +185,11 @@ for event in ("UserPromptSubmit", "PermissionRequest", "Stop"):
                     sys.exit("%s: %r" % (event, r))
 ' "$HOME/.codex/hooks.json" || fail "the amux hooks fail outside amux"
 
-# The operation menu starts the other agents; the settings' agent is the
-# new-conversation row.
+# The dialog starts the other agents; the settings' agent is the
+# new-conversation row. From it: Claude Code, Pi, dsh-tui, then the shell.
 keys C-]
 keys m
-wait_for 'screen | grep -q "新しい会話を始める"' "m does not show the operation menu"
+wait_for 'screen | grep -q "新しい会話を始める"' "m does not show the dialog"
 screen | grep -q "Claude Code で始める" || fail "the menu cannot start Claude Code"
 screen | grep -q "Pi で始める" || fail "the menu cannot start Pi"
 screen | grep -q "dsh-tui で始める" || fail "the menu cannot start dsh-tui"
@@ -197,8 +197,8 @@ screen | grep -q "Codex で始める" && fail "the settings' agent has a second 
 
 # Pi runs with amux's extension, which reports its state with OSC 7501 as
 # dsh-tui does (the real Pi runs it; the stand-in only checks it is there).
-keys P
-wait_for '[ -f "$HOME/pi-args" ]' "P did not start pi"
+keys j j Enter
+wait_for '[ -f "$HOME/pi-args" ]' "Pi で始める did not start pi"
 ext=$(sed -n 's/.*-e \([^ ]*\).*/\1/p' "$HOME/pi-args")
 [ -n "$ext" ] && [ -f "$ext" ] || fail "pi is not given an extension: $(cat "$HOME/pi-args")"
 for event in agent_start agent_settled; do
@@ -210,9 +210,9 @@ wait_for 'screen | grep -q "pi  fix the bug"' "the header does not name pi"
 # dsh-tui reports its state with OSC 7501.
 keys C-]
 keys m
-wait_for 'screen | grep -q "dsh-tui で始める"' "m does not show the operation menu again"
-keys D
-wait_for '[ -f "$HOME/dsh-tui-args" ]' "D did not start dsh-tui"
+wait_for 'screen | grep -q "dsh-tui で始める"' "m does not show the dialog again"
+keys j j j Enter
+wait_for '[ -f "$HOME/dsh-tui-args" ]' "dsh-tui で始める did not start dsh-tui"
 type_line working
 wait_for '[ "$(state dsh-tui)" = working ]' "dsh-tui's working did not set working"
 type_line blocked
@@ -220,21 +220,21 @@ wait_for '[ "$(state dsh-tui)" = waiting ]' "dsh-tui's blocked did not set waiti
 type_line done
 wait_for '[ "$(state dsh-tui)" = replied ]' "dsh-tui's done did not set replied"
 
-# Claude Code still opens from the menu, with its hooks.
+# Claude Code still opens from the dialog, with its hooks.
 keys C-]
 keys m
-wait_for 'screen | grep -q "Claude Code で始める"' "m does not show the operation menu a third time"
-keys C
-wait_for '[ -f "$HOME/claude-args" ]' "C did not start claude"
+wait_for 'screen | grep -q "Claude Code で始める"' "m does not show the dialog a third time"
+keys j Enter
+wait_for '[ -f "$HOME/claude-args" ]' "Claude Code で始める did not start claude"
 grep -q -- "--settings" "$HOME/claude-args" || fail "claude is not given its hooks"
 
 # Opening Codex again does not add the hooks twice.
 keys C-]
 keys m
-wait_for 'screen | grep -q "新しい会話を始める"' "m does not show the operation menu a fourth time"
+wait_for 'screen | grep -q "新しい会話を始める"' "m does not show the dialog a fourth time"
 rm "$HOME/codex-args"
-keys n
-wait_for '[ -f "$HOME/codex-args" ]' "n did not start codex"
+keys Enter
+wait_for '[ -f "$HOME/codex-args" ]' "新しい会話を始める did not start codex"
 python3 -c '
 import json, sys
 hooks = json.load(open(sys.argv[1]))["hooks"]

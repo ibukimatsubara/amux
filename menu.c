@@ -90,6 +90,23 @@ menu_get_filter_size(struct menu *menu, enum box_lines lines, u_int wy,
 	*sy = *sy - menu->count + rows + 1;
 }
 
+/*
+ * A menu taller than the window is shown a window of rows that scrolls with
+ * the choice; the size is the part of it that fits.
+ */
+void
+menu_get_scroll_size(struct menu *menu, enum box_lines lines, u_int wy,
+    u_int *sx, u_int *sy)
+{
+	u_int	rows = menu->count, extra;
+
+	extra = (lines == BOX_LINES_NONE) ? 0 : 2;
+	if (rows + extra > wy)
+		rows = (wy > extra) ? wy - extra : 1;
+	menu_get_size(menu, lines, sx, sy);
+	*sy = *sy - menu->count + rows;
+}
+
 static void
 menu_data_size(struct menu_data *md, u_int *sx, u_int *sy)
 {
@@ -97,7 +114,8 @@ menu_data_size(struct menu_data *md, u_int *sx, u_int *sy)
 		menu_get_filter_size(md->menu, md->border_lines, md->w->sy, sx,
 		    sy);
 	else
-		menu_get_size(md->menu, md->border_lines, sx, sy);
+		menu_get_scroll_size(md->menu, md->border_lines, md->w->sy, sx,
+		    sy);
 }
 
 static u_int
@@ -109,6 +127,36 @@ menu_filter_rows(struct menu_data *md)
 	if (md->border_lines != BOX_LINES_NONE)
 		sy -= 2;
 	return (sy - 1);
+}
+
+/* The item rows a menu without a filter line can show. */
+static u_int
+menu_rows(struct menu_data *md)
+{
+	u_int	sx, sy;
+
+	menu_data_size(md, &sx, &sy);
+	if (md->border_lines != BOX_LINES_NONE)
+		sy -= 2;
+	return (sy);
+}
+
+/* Scroll so the chosen row is one of the rows on screen. */
+static void
+menu_keep_choice_visible(struct menu_data *md)
+{
+	u_int	rows = menu_rows(md), max;
+
+	max = (md->menu->count > rows) ? md->menu->count - rows : 0;
+	if (md->offset > max)
+		md->offset = max;
+
+	if (md->choice == -1)
+		return;
+	if (md->choice < (int)md->offset)
+		md->offset = md->choice;
+	else if (md->choice >= (int)(md->offset + rows))
+		md->offset = md->choice - rows + 1;
 }
 
 /* A filter match: the item's number and how well it matched. */
@@ -281,6 +329,31 @@ menu_filter_draw(struct menu_data *md, struct screen_write_ctx *ctx)
 	    &md->border_style_gc, &md->selected_style_gc);
 	free(tmp.items);
 	free(input);
+}
+
+/* Draw the rows that fit, scrolled so the choice is among them. */
+static void
+menu_scroll_draw(struct menu_data *md, struct screen_write_ctx *ctx)
+{
+	struct menu	 tmp, *menu = md->menu;
+	u_int		 rows = menu_rows(md), i;
+	int		 choice = -1;
+
+	if (menu->count <= rows) {
+		screen_write_menu(ctx, menu, md->choice, md->border_lines,
+		    &md->style_gc, &md->border_style_gc, &md->selected_style_gc);
+		return;
+	}
+	memcpy(&tmp, menu, sizeof tmp);
+	tmp.items = xcalloc(rows, sizeof *tmp.items);
+	tmp.count = rows;
+	for (i = 0; i < rows; i++)
+		tmp.items[i] = menu->items[md->offset + i];
+	if (md->choice != -1)
+		choice = md->choice - md->offset;
+	screen_write_menu(ctx, &tmp, choice, md->border_lines, &md->style_gc,
+	    &md->border_style_gc, &md->selected_style_gc);
+	free(tmp.items);
 }
 
 void
@@ -488,10 +561,8 @@ menu_update(struct menu_data *md)
 
 	if (md->flags & MENU_FILTER)
 		menu_filter_draw(md, &ctx);
-	else {
-		screen_write_menu(&ctx, menu, md->choice, md->border_lines,
-		    &md->style_gc, &md->border_style_gc, &md->selected_style_gc);
-	}
+	else
+		menu_scroll_draw(md, &ctx);
 	screen_write_stop(&ctx);
 }
 
@@ -542,7 +613,7 @@ menu_get_cursor(struct menu_data *md, u_int *cx, u_int *cy)
 	if (md->choice == -1 || (md->flags & MENU_FILTER))
 		*cy = md->py;
 	else
-		*cy = md->py + border + md->choice;
+		*cy = md->py + border + ((u_int)md->choice - md->offset);
 }
 
 struct screen *
@@ -621,6 +692,10 @@ menu_key(struct client *c, struct menu_data *md, struct key_event *event)
 			n = md->nshown - md->offset;
 			if (n > (int)rows)
 				n = rows;
+		} else {
+			rows = menu_rows(md);
+			if (n > (int)rows)
+				n = rows;
 		}
 		if (m->x < md->px || m->x >= md->px + menu_width(md) ||
 		    m->y < top || m->y >= top + n) {
@@ -683,6 +758,7 @@ menu_key(struct client *c, struct menu_data *md, struct key_event *event)
 				md->choice--;
 			name = menu->items[md->choice].name;
 		} while ((name == NULL || *name == '-') && md->choice != old);
+		menu_keep_choice_visible(md);
 		server_redraw_window_menu(md->w);
 		return (0);
 	case KEYC_BSPACE:
@@ -706,6 +782,7 @@ menu_key(struct client *c, struct menu_data *md, struct key_event *event)
 				md->choice++;
 			name = menu->items[md->choice].name;
 		} while ((name == NULL || *name == '-') && md->choice != old);
+		menu_keep_choice_visible(md);
 		server_redraw_window_menu(md->w);
 		return (0);
 	case KEYC_PPAGE:
@@ -724,6 +801,7 @@ menu_key(struct client *c, struct menu_data *md, struct key_event *event)
 					break;
 			}
 		}
+		menu_keep_choice_visible(md);
 		server_redraw_window_menu(md->w);
 		break;
 	case KEYC_NPAGE:
@@ -746,6 +824,7 @@ menu_key(struct client *c, struct menu_data *md, struct key_event *event)
 			md->choice--;
 			name = menu->items[md->choice].name;
 		}
+		menu_keep_choice_visible(md);
 		server_redraw_window_menu(md->w);
 		break;
 	case 'g':
@@ -756,6 +835,7 @@ menu_key(struct client *c, struct menu_data *md, struct key_event *event)
 			md->choice++;
 			name = menu->items[md->choice].name;
 		}
+		menu_keep_choice_visible(md);
 		server_redraw_window_menu(md->w);
 		break;
 	case 'G':
@@ -766,6 +846,7 @@ menu_key(struct client *c, struct menu_data *md, struct key_event *event)
 			md->choice--;
 			name = menu->items[md->choice].name;
 		}
+		menu_keep_choice_visible(md);
 		server_redraw_window_menu(md->w);
 		break;
 	case 'f'|KEYC_CTRL:
@@ -787,6 +868,8 @@ chosen:
 	idx = md->choice;
 	if (md->flags & MENU_FILTER)
 		idx = md->shown[md->choice];
+	if (idx >= menu->count)
+		return (1);
 	item = &menu->items[idx];
 	if (item->name == NULL || *item->name == '-') {
 		if (md->flags & MENU_STAYOPEN)
@@ -845,10 +928,16 @@ menu_resize(struct menu_data *md, struct window *w)
 	md->px = nx;
 	md->py = ny;
 
+	if (screen_size_x(&md->s) != sx || screen_size_y(&md->s) != sy)
+		screen_resize(&md->s, sx, sy, 0);
+
 	/* Keep the selected row on screen when the window gets shorter. */
-	if ((md->flags & MENU_FILTER) && md->choice != -1 &&
-	    (u_int)md->choice >= md->offset + menu_filter_rows(md))
-		md->offset = md->choice - menu_filter_rows(md) + 1;
+	if (md->flags & MENU_FILTER) {
+		if (md->choice != -1 &&
+		    (u_int)md->choice >= md->offset + menu_filter_rows(md))
+			md->offset = md->choice - menu_filter_rows(md) + 1;
+	} else
+		menu_keep_choice_visible(md);
 }
 
 int
@@ -882,7 +971,7 @@ menu_display(struct menu *menu, int flags, int starting_choice,
 	if (flags & MENU_FILTER)
 		menu_get_filter_size(menu, lines, w->sy, &sx, &sy);
 	else
-		menu_get_size(menu, lines, &sx, &sy);
+		menu_get_scroll_size(menu, lines, w->sy, &sx, &sy);
 	if (sx >= w->sx)
 		px = 0;
 	else if (px + sx > w->sx)
@@ -965,6 +1054,9 @@ menu_display(struct menu *menu, int flags, int starting_choice,
 			}
 		}
 	}
+
+	if (~md->flags & MENU_FILTER)
+		menu_keep_choice_visible(md);
 
 	menu_close(md->w);
 	md->w->menu = md;
