@@ -393,7 +393,7 @@ wait_for 'screen | grep "一覧の列幅を直す" | grep -q "返答済み"' \
 screen | grep -q "詳しく" && fail "the title is more than the first line"
 
 # Enter on the conversation row goes into its open window.
-keys j j j j j j Enter
+keys j j j Enter
 wait_for '! dialog && [ "$(pid)" = "$A" ]' "Enter did not go into the conversation"
 keys -l "a-one"
 wait_for 'typed a-one' "keys do not reach the conversation"
@@ -408,7 +408,7 @@ keys m
 wait_for 'screen | grep -q "一覧の列幅を直す"' "the ended conversation is not listed"
 screen | grep "一覧の列幅を直す" | grep -q "返答済み" &&
 	fail "the ended conversation still shows a state"
-keys j j j j j j Enter
+keys j j j Enter
 wait_for '[ "$(windows)" -eq 2 ] && [ "$(shown)" = "todo $ID" ]' \
 	"Enter did not resume the ended conversation"
 R=$(pid)
@@ -455,13 +455,13 @@ wait_for 'screen | grep -q "すべての会話（18件）"' "the dialog does not
 [ "$(screen | grep -c "old-\\|一覧の列幅を直す")" -eq 5 ] ||
 	fail "the dialog does not list the newest five"
 screen | grep -q "たった今" || fail "the conversation rows do not show how long ago"
-keys j j j j j j j j j j Enter
+keys j j j j j j j Enter
 wait_for '[ "$(screen | grep -c "old-")" -ge 6 ]' "the row for all does not list all the conversations"
 
 # More rows than the screen holds: the dialog scrolls, so the selected row is
-# always one on the screen. From the new conversation row: the other agents,
-# the shell, then the 18 conversations.
-keys j j j j j j j j j j j j j j j j j j j j j j
+# always one on the screen. From the new conversation row: the shell, then
+# the 18 conversations.
+keys j j j j j j j j j j j j j j j j j j j
 # A taller screen shows more of the list, still within it.
 $OUTER resize-window -t outer -y 40 || exit 1
 wait_for '[ "$(screen | grep -c "old-[0-9]\\|一覧の列幅を直す")" -eq 17 ]' \
@@ -525,8 +525,8 @@ keys m
 wait_for 'screen | grep -q "Approve"' "the PR does not offer approve"
 screen | grep -q "マージ" || fail "the PR does not offer merge"
 screen | grep -q "GitHub に任せる" && fail "the PR still has GitHub に任せる"
-# From the new conversation row: the other agents, shell, Approve, マージ.
-keys j j j j j j Enter
+# From the new conversation row: shell, Approve, マージ.
+keys j j j Enter
 wait_for '! dialog' "Enter on マージ did not close the dialog"
 wait_for 'grep -q "\"merge\"" "$DIR/requests" && grep -q "\"number\":7" "$DIR/requests"' \
 	"Enter on マージ did not merge the PR"
@@ -546,7 +546,7 @@ $INNER set -w -t "$W" @card_id 8 || exit 1
 $INNER set -w -t "$W" @ai_state working || exit 1
 wait_for 'screen | grep -o "│#[78] " | head -1 | grep -q "#8"' \
 	"PR 8 did not move above PR 7"
-keys j j j j j j Enter
+keys j j j Enter
 wait_for 'grep "\"action\"" "$DIR/requests" | grep -q "\"number\":7"' \
 	"the choice did not act on the card the dialog was opened on"
 grep -q '"number":8' "$DIR/requests" && fail "the choice acted on the card that took its place"

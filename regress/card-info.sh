@@ -198,11 +198,11 @@ cards 1 null null
 
 # m on the PR in review sets レビュー中 by hand; amux-todo keeps it.
 keys l l
-# From the new conversation row: the other agents, shell, Approve, マージ,
+# From the new conversation row: shell, Approve, マージ,
 # クローズ, then the review states from レビュー待ち.
 keys m
 wait_for 'screen | grep -q "レビュー中"' "m does not offer the review column's states"
-keys j j j j j j j j j Enter
+keys j j j j j j Enter
 wait_for 'below "#10" 2 | grep -q "○レビュー中"' "the state set by hand is not shown"
 wait_for 'states | grep -q "^pr:10:reviewing$"' "amux-todo does not keep the state set by hand"
 
@@ -215,7 +215,7 @@ below "#10" 2 | grep -q "○レビュー中" || fail "GitHub's state replaced th
 keys m
 wait_for 'screen | grep -q "判断待ち"' "m does not open again"
 screen | grep -q "GitHub に任せる" && fail "m still offers to give the state back"
-keys j j j j j j j j j j j j Enter
+keys j j j j j j j j j Enter
 wait_for 'below "#10" 2 | grep -q "!判断待ち"' "判断待ち is not shown"
 wait_for 'states | grep -q "^pr:10:decision$"' "amux-todo does not keep 判断待ち"
 # Before amux-github has the repo's data it sends no cards; the state set by

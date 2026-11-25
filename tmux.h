@@ -4363,6 +4363,7 @@ __dead void printflike(1, 2) fatalx(const char *, ...);
 #define MENU_TAB 0x2
 #define MENU_STAYOPEN 0x4
 #define MENU_FILTER 0x8
+#define MENU_TODO_DIALOG 0x10
 struct menu	*menu_create(const char *);
 void		 menu_add_items(struct menu *, const struct menu_item *,
 		    struct cmdq_item *, struct client *,
@@ -4561,6 +4562,7 @@ int		 todo_typing(struct client *);
 int		 todo_view_only(struct client *);
 int		 todo_ops(struct client *);
 int		 todo_ops_key(struct client *, struct cmdq_item *, key_code);
+int		 todo_dialog_key(struct client *, key_code);
 int		 todo_project_id(struct session *, int64_t *);
 char		*todo_project_path(struct client *, const char *);
 char		*todo_project_tabs(struct client *, struct session *);
@@ -4607,6 +4609,9 @@ void		 schedule_api_enable(struct cmdq_item *, struct api_call *);
 void		 schedule_api_disable(struct cmdq_item *, struct api_call *);
 int		 schedule_get(u_int, const char **, char **, int *);
 void		 schedule_toggle(u_int);
+char		*schedule_get_json(u_int);
+int		 schedule_set_json(u_int, const char *, char **);
+int		 schedule_add_json(const char *, char **);
 
 /* json.c */
 struct json_node	*json_parse(const char *, char **);
@@ -4642,6 +4647,8 @@ struct json_node	*json_add_string(struct json_node *, const char *,
 			     const char *);
 struct json_node	*json_add_boolean(struct json_node *, const char *, int);
 void			 json_remove(struct json_node *);
+int			 json_array_set(struct json_node *, u_int, struct json_node *);
+void			 json_array_add(struct json_node *, struct json_node *);
 void			 json_set_string(struct json_node *, const char *,
 			     const char *);
 void			 json_set_number(struct json_node *, const char *,

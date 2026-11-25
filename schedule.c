@@ -520,45 +520,69 @@ schedule_parse_when(struct json_node *when, struct schedule *sc)
 	schedule_parse_strings(when, "labels", &sc->labels, &sc->nlabels);
 }
 
-static void
-schedule_parse_schedule(struct json_node *node, u_int index)
+/*
+ * Parse one schedule as loading does. Returns 0 and fills out, or -1 with
+ * reason set when loading would discard it. The caller owns out.
+ */
+static int
+schedule_parse_schedule(struct json_node *node, u_int index,
+    struct schedule *out, const char **reason)
 {
 	struct schedule	 sc;
 	struct json_node	*trigger, *when;
 	const char	*value;
-	u_int		 i;
 
 	memset(&sc, 0, sizeof sc);
 	sc.index = index;
-	if (json_find_string(node, "name", &value, NULL) != 0)
-		return;
+	if (json_find_string(node, "name", &value, NULL) != 0) {
+		if (reason != NULL)
+			*reason = "no name";
+		goto fail;
+	}
 	sc.name = json_decode_string(value);
 	if (json_find_boolean(node, "enabled", &sc.enabled, NULL) != 0)
 		sc.enabled = 0;
 	schedule_parse_strings(node, "projects", &sc.projects, &sc.nprojects);
 	if (json_find_object(node, "trigger", &trigger, NULL) != 0 ||
-	    schedule_parse_trigger(trigger, &sc) != 0)
+	    schedule_parse_trigger(trigger, &sc) != 0) {
+		if (reason != NULL)
+			*reason = "an invalid trigger";
 		goto fail;
+	}
 	if (sc.trigger == SCHEDULE_GITHUB || sc.trigger == SCHEDULE_HOOK)
 		sc.when_author_trusted = 1;
 	if (json_find_object(node, "when", &when, NULL) == 0)
 		schedule_parse_when(when, &sc);
 	if (json_find_string(node, "marks", &value, NULL) == 0)
 		sc.mark = schedule_mark_parse(value);
-	if (json_find_string(node, "prompt", &value, NULL) != 0)
+	if (json_find_string(node, "prompt", &value, NULL) != 0) {
+		if (reason != NULL)
+			*reason = "no prompt";
 		goto fail;
+	}
 	sc.prompt = json_decode_string(value);
-	schedule_add_parsed(&sc);
-	return;
+	*out = sc;
+	return (0);
 
 fail:
-	for (i = 0; i < sc.nprojects; i++)
-		free(sc.projects[i]);
-	free(sc.projects);
-	for (i = 0; i < sc.nlabels; i++)
-		free(sc.labels[i]);
-	free(sc.labels);
-	free(sc.name);
+	schedule_free(&sc);
+	return (-1);
+}
+
+/* Check an edited schedule the way loading does; -1 with the reason. */
+static int
+schedule_check_json(struct json_node *node, const char *what, char **error)
+{
+	struct schedule	 sc;
+	const char	*reason = NULL;
+
+	if (schedule_parse_schedule(node, 0, &sc, &reason) == 0) {
+		schedule_free(&sc);
+		return (0);
+	}
+	xasprintf(error, "the %s schedule has %s; not saved", what,
+	    reason == NULL ? "an invalid form" : reason);
+	return (-1);
 }
 
 /* The parsed schedules.json, written with the defaults if missing. */
@@ -583,6 +607,7 @@ schedule_parse_file(void)
 static void
 schedule_load(void)
 {
+	struct schedule		 sc;
 	struct json_node	*root, *array, *node;
 	int64_t			 max_fix_runs;
 	u_int			 index = 0;
@@ -595,8 +620,12 @@ schedule_load(void)
 		schedule_max_fix_runs = (int)max_fix_runs;
 	if (json_find_array(root, "schedules", &array, NULL) == 0) {
 		for (node = json_array_first(array); node != NULL;
-		    node = json_array_next(node))
-			schedule_parse_schedule(node, index++);
+		    node = json_array_next(node)) {
+			if (schedule_parse_schedule(node, index, &sc,
+			    NULL) == 0)
+				schedule_add_parsed(&sc);
+			index++;
+		}
 	}
 	json_destroy_node(root);
 }
@@ -1484,6 +1513,186 @@ schedule_toggle(u_int i)
 	sc->save_enabled = 1;
 	if (!evtimer_pending(&schedule_save_timer, NULL))
 		evtimer_add(&schedule_save_timer, &tv);
+}
+
+/* The i-th schedule's JSON, for editing; NULL when there is no such one. */
+char *
+schedule_get_json(u_int i)
+{
+	struct json_node	*root, *array, *node;
+	char			*output;
+	u_int			 index;
+
+	if (i >= schedule_count)
+		return (NULL);
+	if ((root = schedule_parse_file()) == NULL)
+		return (NULL);
+	if (json_find_array(root, "schedules", &array, NULL) != 0) {
+		json_destroy_node(root);
+		return (NULL);
+	}
+	node = json_array_first(array);
+	for (index = 0; node != NULL && index < schedules[i].index;
+	    index++)
+		node = json_array_next(node);
+	if (node == NULL)
+		output = NULL;
+	else
+		output = json_to_string_pretty(node);
+	json_destroy_node(root);
+	return (output);
+}
+
+/* Parse schedules.json for the settings screen; NULL after a message. */
+static struct json_node *
+schedule_edit_root(char **error)
+{
+	struct json_node	*root;
+	char			*input, *cause = NULL;
+
+	input = schedule_read();
+	if (input == NULL) {
+		*error = xstrdup("schedules.json is not readable");
+		return (NULL);
+	}
+	root = json_parse_extended(input, &cause);
+	free(input);
+	if (root == NULL) {
+		xasprintf(error, "schedules.json is not valid JSON: %s",
+		    cause == NULL ? "" : cause);
+		free(cause);
+	}
+	return (root);
+}
+
+/* Write an edited schedules.json; -1 after a message. */
+static int
+schedule_edit_save(struct json_node *root, char **error)
+{
+	char	*path, *output;
+
+	if ((path = schedule_path()) == NULL) {
+		*error = xstrdup("no home directory");
+		return (-1);
+	}
+	output = json_to_string_pretty(root);
+	schedule_make_dir();
+	if (todo_write_file(path, output) != 0)
+		xasprintf(error, "schedules.json could not be written: %s",
+		    path);
+	free(output);
+	free(path);
+	return (*error == NULL ? 0 : -1);
+}
+
+/*
+ * Replace the i-th schedule with JSON edited in $EDITOR, checking the
+ * schedule of the same name is still in the same place, as the screen's own
+ * saving does. Returns -1 with the reason in error.
+ */
+int
+schedule_set_json(u_int i, const char *json, char **error)
+{
+	struct json_node	*root, *array, *node, *new;
+	const char		*value;
+	char			*name, *cause = NULL;
+	u_int			 index;
+
+	*error = NULL;
+	if (i >= schedule_count) {
+		*error = xstrdup("no such schedule");
+		return (-1);
+	}
+	new = json_parse_extended(json, &cause);
+	if (new == NULL) {
+		xasprintf(error, "the edited schedule is not valid JSON: %s",
+		    cause == NULL ? "" : cause);
+		free(cause);
+		return (-1);
+	}
+	if (schedule_check_json(new, "edited", error) != 0) {
+		json_destroy_node(new);
+		return (-1);
+	}
+	if ((root = schedule_edit_root(error)) == NULL) {
+		json_destroy_node(new);
+		return (-1);
+	}
+	if (json_find_array(root, "schedules", &array, NULL) != 0) {
+		*error = xstrdup("schedules.json has no schedules");
+		goto fail;
+	}
+	node = json_array_first(array);
+	for (index = 0; node != NULL && index < schedules[i].index;
+	    index++)
+		node = json_array_next(node);
+	if (node == NULL ||
+	    json_find_string(node, "name", &value, NULL) != 0) {
+		*error = xstrdup("schedules.json changed; not saved");
+		schedule_reload_settings();
+		goto fail;
+	}
+	name = json_decode_string(value);
+	if (strcmp(name, schedules[i].name) != 0) {
+		free(name);
+		*error = xstrdup("schedules.json changed; not saved");
+		schedule_reload_settings();
+		goto fail;
+	}
+	free(name);
+	json_array_set(array, schedules[i].index, new);
+	new = NULL;
+	if (schedule_edit_save(root, error) != 0)
+		goto fail;
+	json_destroy_node(root);
+	schedule_reload_settings();
+	return (0);
+
+fail:
+	json_destroy_node(root);
+	json_destroy_node(new);
+	return (-1);
+}
+
+/* Add JSON edited in $EDITOR to the end of schedules.json. */
+int
+schedule_add_json(const char *json, char **error)
+{
+	struct json_node	*root, *array, *new;
+	char			*cause = NULL;
+
+	*error = NULL;
+	new = json_parse_extended(json, &cause);
+	if (new == NULL) {
+		xasprintf(error, "the new schedule is not valid JSON: %s",
+		    cause == NULL ? "" : cause);
+		free(cause);
+		return (-1);
+	}
+	if (schedule_check_json(new, "new", error) != 0) {
+		json_destroy_node(new);
+		return (-1);
+	}
+	if ((root = schedule_edit_root(error)) == NULL) {
+		json_destroy_node(new);
+		return (-1);
+	}
+	if (json_find_array(root, "schedules", &array, NULL) != 0) {
+		*error = xstrdup("schedules.json has no schedules");
+		goto fail;
+	}
+	json_array_add(array, new);
+	new = NULL;
+	if (schedule_edit_save(root, error) != 0)
+		goto fail;
+	json_destroy_node(root);
+	schedule_reload_settings();
+	return (0);
+
+fail:
+	json_destroy_node(root);
+	json_destroy_node(new);
+	return (-1);
 }
 
 void

@@ -182,13 +182,6 @@ static const char *todo_agent_names[TODO_AGENT_COUNT] = {
 	"dsh-tui"
 };
 
-static const char *todo_agent_start_text[TODO_AGENT_COUNT] = {
-	"Claude Code で始める",
-	"Codex で始める",
-	"Pi で始める",
-	"dsh-tui で始める"
-};
-
 static const char *todo_agent_display_names[TODO_AGENT_COUNT] = {
 	"Claude Code",
 	"Codex",
@@ -338,7 +331,6 @@ static const char *todo_column_states[TODO_COLUMNS][6] = {
 enum todo_dialog_type {
 	TODO_DIALOG_NONE,
 	TODO_DIALOG_NEW,
-	TODO_DIALOG_AGENT,
 	TODO_DIALOG_SHELL,
 	TODO_DIALOG_CONVERSATION,
 	TODO_DIALOG_ALL,
@@ -351,7 +343,6 @@ struct todo_dialog_row {
 	char			*session_id;	/* a conversation amux-todo keeps */
 	u_int			 window;	/* or an open window without one */
 	const char		*name;		/* the action or state */
-	enum todo_agent		 agent;	/* or the agent it starts */
 };
 
 /* The card the action dialog was opened on and what its rows do. */
@@ -394,6 +385,7 @@ enum todo_settings_kind {
 	TODO_SETTINGS_HEADING,
 	TODO_SETTINGS_THEME,
 	TODO_SETTINGS_WIDTH,
+	TODO_SETTINGS_AGENT,
 	TODO_SETTINGS_PROJECT,
 	TODO_SETTINGS_SCHEDULE,
 	TODO_SETTINGS_KEY
@@ -442,6 +434,8 @@ static const struct todo_key_row {
 	{ "右の列へ", TODO_ACTION_RIGHT, NULL },
 	{ "開く", TODO_ACTION_OPEN, NULL },
 	{ "看板へ戻る", TODO_ACTION_COUNT, "Escape" },
+	{ "スケジュールを編集", TODO_ACTION_COUNT, "e" },
+	{ "スケジュールを追加", TODO_ACTION_COUNT, "a" },
 	{ "会話", TODO_ACTION_COUNT, NULL },
 	{ "看板へ戻る", TODO_ACTION_BACK, NULL }
 };
@@ -451,6 +445,7 @@ static const u_int todo_width_presets[] = { 50, 60, 67, 75, 85 };
 /* What the settings screen changed and is still to write to settings.json. */
 #define TODO_SAVE_THEME 0x1
 #define TODO_SAVE_WIDTH 0x2
+#define TODO_SAVE_AGENT 0x4
 static int			 todo_save_flags;
 static struct event		 todo_save_timer;
 
@@ -644,8 +639,6 @@ static struct winlink *todo_spawn_card_common(struct session *,
 		    enum todo_agent, const char *, const char *, int);
 static void	todo_open(struct client *, struct cmdq_item *);
 static void	todo_new(struct client *, struct cmdq_item *, int);
-static void	todo_new_agent(struct client *, struct cmdq_item *,
-		    enum todo_agent);
 static void	todo_back(struct client *);
 static void	todo_menu(struct client *);
 static void	todo_dialog_open(struct client *, int);
@@ -4897,22 +4890,6 @@ todo_open(struct client *c, struct cmdq_item *item)
 		todo_enter(c, wl);
 }
 
-/* Start another conversation for the selected card with one agent. */
-static void
-todo_new_agent(struct client *c, struct cmdq_item *item,
-    enum todo_agent agent)
-{
-	struct winlink		*wl;
-	struct todo_card	 card;
-	struct todo		*t;
-	struct github_card	 gc = { 0 };
-
-	if (!todo_selected_card(c, &card, &t, &gc))
-		return;
-	if ((wl = todo_spawn_card_agent(c, item, &card, agent)) != NULL)
-		todo_enter(c, wl);
-}
-
 /* Start another conversation for the selected card and enter it. */
 static void
 todo_new(struct client *c, struct cmdq_item *item, int shell)
@@ -5207,6 +5184,33 @@ todo_ops_key(struct client *c, __unused struct cmdq_item *item, key_code key)
 	return (todo_settings_key(c, key));
 }
 
+/* Open the project picker after the dialog has closed. */
+static enum cmd_retval
+todo_dialog_project(__unused struct cmdq_item *item, void *data)
+{
+	struct client	*c = data;
+
+	if ((~c->flags & CLIENT_DEAD) && c->session != NULL)
+		todo_open_picker(c);
+	server_client_unref(c);
+	return (CMD_RETURN_NORMAL);
+}
+
+/*
+ * The board's project key while the action dialog is open: close the dialog
+ * and open the project picker, as the board does. The picker is opened on a
+ * later queue turn, after the menu is gone, so it is not closed with it.
+ */
+int
+todo_dialog_key(struct client *c, key_code key)
+{
+	if (!todo_is_action_key(TODO_ACTION_PROJECT, key))
+		return (0);
+	c->references++;
+	cmdq_append(c, cmdq_get_callback(todo_dialog_project, c));
+	return (1);
+}
+
 static void
 todo_dialog_free(struct todo_dialog_data *dd)
 {
@@ -5274,9 +5278,6 @@ todo_dialog_run(struct cmdq_item *item, void *data)
 			break;
 		case TODO_DIALOG_NEW:
 			todo_new(c, item, 0);
-			break;
-		case TODO_DIALOG_AGENT:
-			todo_new_agent(c, item, row->agent);
 			break;
 		case TODO_DIALOG_SHELL:
 			todo_new(c, item, 1);
@@ -5371,13 +5372,6 @@ todo_dialog_open(struct client *c, int all)
 	todo_dialog_add_row(&items, &rows, &n, text, TODO_DIALOG_NONE);
 	todo_dialog_add_row(&items, &rows, &n, xstrdup("新しい会話を始める"),
 	    TODO_DIALOG_NEW);
-	for (i = 0; i < TODO_AGENT_COUNT; i++) {
-		if (i == todo_settings.agent)
-			continue;
-		todo_dialog_add_row(&items, &rows, &n,
-		    xstrdup(todo_agent_start_text[i]), TODO_DIALOG_AGENT);
-		rows[n - 1].agent = (enum todo_agent)i;
-	}
 	todo_dialog_add_row(&items, &rows, &n, xstrdup("シェルを開く"),
 	    TODO_DIALOG_SHELL);
 
@@ -5439,7 +5433,7 @@ todo_dialog_open(struct client *c, int all)
 	dd->project_id = project_id;
 	dd->rows = rows;
 	dd->n = n;
-	amux_dialog_open(c, title, items, n, MENU_NOMOUSE, 1,
+	amux_dialog_open(c, title, items, n, MENU_NOMOUSE|MENU_TODO_DIALOG, 1,
 	    todo_dialog_callback, dd);
 	/* After opening: a dialog it replaced clears the flag as it closes. */
 	c->flags |= (CLIENT_TODO_DIALOG|CLIENT_REDRAWSTATUS);
@@ -5518,6 +5512,9 @@ todo_settings_rows(u_int category, struct todo_settings_row **rowsp)
 		xasprintf(&value, "%u%%", todo_settings.width_percent);
 		todo_settings_add(&rows, &n, TODO_SETTINGS_WIDTH,
 		    xstrdup("TODO 欄の幅"), value, 0);
+		todo_settings_add(&rows, &n, TODO_SETTINGS_AGENT,
+		    xstrdup("既定のエージェント"),
+		    xstrdup(todo_agent_display_names[todo_settings.agent]), 0);
 		break;
 	case TODO_SETTINGS_PROJECTS:
 		count = todo_ordered_projects(&list);
@@ -5753,6 +5750,10 @@ todo_save_callback(__unused int fd, __unused short events,
 		json_set_number(root, "todo_width_percent",
 		    todo_settings.width_percent);
 	}
+	if (todo_save_flags & TODO_SAVE_AGENT) {
+		json_set_string(root, "agent",
+		    todo_agent_names[todo_settings.agent]);
+	}
 	output = json_to_string_pretty(root);
 	todo_make_dir(dir);
 	if (todo_write_file(path, output) != 0)
@@ -5873,6 +5874,209 @@ todo_settings_next_width(void)
 	todo_save_soon(TODO_SAVE_WIDTH);
 	recalculate_sizes();
 	todo_redraw_clients();
+}
+
+/* Use the next default agent; saved to settings.json at once. */
+static void
+todo_settings_next_agent(void)
+{
+	todo_settings.agent = (todo_settings.agent + 1) % TODO_AGENT_COUNT;
+	todo_save_soon(TODO_SAVE_AGENT);
+	todo_redraw_clients();
+}
+
+/*
+ * A schedule being edited in $EDITOR: the temporary file the editor opens,
+ * its original contents (to tell an edit from an unchanged file), the place of
+ * the schedule it replaces, and whether it is a new schedule to add.
+ */
+struct todo_schedule_edit {
+	struct client	*c;
+	char		*path;
+	char		*text;
+	u_int		 index;
+	int		 add;
+};
+
+/* Write text to a temporary file; NULL on failure. */
+static char *
+todo_schedule_temp(const char *text)
+{
+	char	*path;
+	FILE	*f;
+	int	 fd;
+
+	xasprintf(&path, "%samux-schedule.XXXXXXXX", _PATH_TMP);
+	if ((fd = mkstemp(path)) == -1) {
+		free(path);
+		return (NULL);
+	}
+	if ((f = fdopen(fd, "w")) == NULL) {
+		close(fd);
+		unlink(path);
+		free(path);
+		return (NULL);
+	}
+	fwrite(text, 1, strlen(text), f);
+	fclose(f);
+	return (path);
+}
+
+/* The JSON of the skeleton added schedules start from. */
+static const char todo_schedule_template[] =
+"{\n"
+"  \"name\": \"新しいスケジュール\",\n"
+"  \"enabled\": false,\n"
+"  \"projects\": [],\n"
+"  \"trigger\": {\"daily\": \"09:00\"},\n"
+"  \"prompt\": \"\"\n"
+"}\n";
+
+/*
+ * Save or add the edited schedule. The temporary file stays while a save
+ * fails, so the edit is not lost and its path can be shown.
+ */
+static void
+todo_schedule_edit_done(char *buf, __unused size_t len, void *data)
+{
+	struct todo_schedule_edit	*ed = data;
+	struct client			*c = ed->c;
+	char				*json, *error = NULL, *message;
+	int				 ok, changed;
+
+	/* The keys come back to the settings screen. */
+	if (c != NULL) {
+		if (~c->flags & CLIENT_DEAD)
+			c->flags &= ~CLIENT_TODO_WINDOW;
+		c->flags |= CLIENT_REDRAWSTATUS;
+		server_client_unref(c);
+		ed->c = NULL;
+	}
+
+	json = todo_read_file(ed->path);
+	if (buf == NULL) {
+		changed = (json != NULL &&
+		    strcmp(json, ed->text) != 0);
+		if (changed) {
+			xasprintf(&message, "the editor failed; the schedule "
+			    "was not saved; the edited schedule is in %s",
+			    ed->path);
+			todo_settings_message(message);
+			free(message);
+		} else {
+			unlink(ed->path);
+			todo_settings_message(
+			    "the editor failed; the schedule was not saved");
+		}
+		goto out;
+	}
+	if (json == NULL) {
+		xasprintf(&message,
+		    "the edited schedule is not readable; it is in %s",
+		    ed->path);
+		todo_settings_message(message);
+		free(message);
+		goto out;
+	}
+	if (strcmp(json, ed->text) == 0) {
+		unlink(ed->path);
+		goto out;
+	}
+	if (ed->add)
+		ok = schedule_add_json(json, &error);
+	else
+		ok = schedule_set_json(ed->index, json, &error);
+	if (ok != 0) {
+		xasprintf(&message, "%s; the edited schedule is in %s",
+		    error == NULL ? "the schedule was not saved" : error,
+		    ed->path);
+		todo_settings_message(message);
+		free(message);
+	} else
+		unlink(ed->path);
+	free(error);
+
+out:
+	free(buf);
+	free(json);
+	free(ed->path);
+	free(ed->text);
+	free(ed);
+	todo_redraw_clients();
+}
+
+/* Open $EDITOR on one schedule, or a new one, after the key has returned. */
+static enum cmd_retval
+todo_schedule_edit_start(__unused struct cmdq_item *item, void *data)
+{
+	struct todo_schedule_edit	*ed = data;
+	struct client			*c = ed->c;
+	const char			*editor;
+	char				*command, *editor_arg, *path_arg;
+
+	if ((c->flags & CLIENT_DEAD) || c->session == NULL) {
+		free(ed);
+		server_client_unref(c);
+		return (CMD_RETURN_NORMAL);
+	}
+	if (ed->add)
+		ed->text = xstrdup(todo_schedule_template);
+	else if ((ed->text = schedule_get_json(ed->index)) == NULL) {
+		todo_settings_message("the schedule is not readable");
+		goto fail;
+	}
+	if ((ed->path = todo_schedule_temp(ed->text)) == NULL) {
+		todo_settings_message("a temporary file could not be made");
+		goto fail;
+	}
+	if ((editor = getenv("EDITOR")) == NULL || *editor == '\0')
+		editor = "vi";
+	/*
+	 * Edit our temporary file, not the one spawn_editor makes: the extra
+	 * path spawn_editor appends is only the shell's $2.
+	 */
+	path_arg = args_escape(ed->path);
+	editor_arg = args_escape(editor);
+	xasprintf(&command, "sh -c 'eval \"$1 \\\"$0\\\"\"' %s %s",
+	    path_arg, editor_arg);
+	free(path_arg);
+	free(editor_arg);
+	if (spawn_editor(c, ed->text, strlen(ed->text), command,
+	    todo_schedule_edit_done, ed) == NULL) {
+		free(command);
+		unlink(ed->path);
+		todo_settings_message("the editor could not be opened");
+		goto fail;
+	}
+	free(command);
+	/* The editor is on the window: its keys go there until it closes. */
+	c->flags |= CLIENT_TODO_WINDOW;
+	c->todo_window = c->session->curw->window->id;
+	return (CMD_RETURN_NORMAL);
+
+fail:
+	free(ed->path);
+	free(ed->text);
+	free(ed);
+	server_client_unref(c);
+	return (CMD_RETURN_NORMAL);
+}
+
+/*
+ * Edit one schedule, or add a new one, in $EDITOR on a later queue turn, so
+ * the key returns before schedules.json is read or a file is written.
+ */
+static void
+todo_schedule_edit(struct client *c, u_int index, int add)
+{
+	struct todo_schedule_edit	*ed;
+
+	ed = xcalloc(1, sizeof *ed);
+	ed->c = c;
+	ed->index = index;
+	ed->add = add;
+	c->references++;
+	cmdq_append(c, cmdq_get_callback(todo_schedule_edit_start, ed));
 }
 
 /* Move the selected project along the project row; amux-todo follows. */
@@ -5999,6 +6203,9 @@ todo_settings_change(struct client *c, struct todo_settings_row *row)
 	case TODO_SETTINGS_WIDTH:
 		todo_settings_next_width();
 		break;
+	case TODO_SETTINGS_AGENT:
+		todo_settings_next_agent();
+		break;
 	case TODO_SETTINGS_SCHEDULE:
 		schedule_toggle(row->index);
 		break;
@@ -6027,7 +6234,10 @@ todo_settings_key(struct client *c, key_code key)
 	if (key == '\033') {
 		c->todo_mode = TODO_MODE_BOARD;
 		todo_show_card(c);
-	} else if (!c->todo_settings_right) {
+	} else if (c->todo_settings_category == TODO_SETTINGS_SCHEDULES &&
+	    key == 'a')
+		todo_schedule_edit(c, 0, 1);
+	else if (!c->todo_settings_right) {
 		if (todo_is_action_key(TODO_ACTION_DOWN, key)) {
 			c->todo_settings_category = (c->todo_settings_category +
 			    1) % TODO_SETTINGS_COUNT;
@@ -6067,6 +6277,9 @@ todo_settings_key(struct client *c, key_code key)
 	else if (c->todo_settings_category == TODO_SETTINGS_PROJECTS &&
 	    key == 'd')
 		todo_settings_remove(c);
+	else if (c->todo_settings_category == TODO_SETTINGS_SCHEDULES &&
+	    key == 'e')
+		todo_schedule_edit(c, rows[row].index, 0);
 	else
 		handled = 0;
 	todo_settings_free(rows, n);
