@@ -1,0 +1,240 @@
+#!/bin/sh
+
+# The board looks like herdr: thin lines instead of boxes, numbered project
+# tabs, background colours instead of reverse video and a header over the
+# agent pane. Colours come from roles in a theme file chosen in settings.json;
+# without one, or with a missing one, the built-in terminal theme is used.
+
+PATH=/bin:/usr/bin
+TERM=screen
+LC_ALL=C.UTF-8
+export PATH TERM LC_ALL
+
+[ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
+if [ -z "$TEST_AMUX_TODO" ]; then
+	for b in release debug; do
+		f=$(readlink -f ../todo-server/target/$b/amux-todo)
+		[ -x "$f" ] && TEST_AMUX_TODO=$f && break
+	done
+fi
+[ -x "$TEST_AMUX_TODO" ] || {
+	echo "no amux-todo: build it with cargo build in todo-server" >&2
+	exit 1
+}
+
+DIR=$(mktemp -d) || exit 1
+TMUX_TMPDIR=$DIR
+HOME=$DIR/home
+AMUX_GITHUB_SOCKET=$DIR/github.sock
+export TMUX_TMPDIR HOME AMUX_GITHUB_SOCKET
+mkdir -p "$HOME/.config/amux" "$HOME/proj" "$DIR/bin"
+PROJ=$(cd "$HOME/proj" && pwd -P)
+SOCKET=$DIR/amux-$(id -u)/todo.sock
+INNER="$TEST_TMUX -Ltheme-inner -f/dev/null"
+OUTER="$TEST_TMUX -Ltheme-outer -f/dev/null"
+TODO_PID=
+FAKE_PID=
+
+# A stand-in for Claude Code: each one records where it runs and what it is
+# typed, by its own pid.
+cat >"$DIR/bin/claude" <<EOF
+#!/bin/sh
+pwd -P >"$HOME/cwd-\$\$"
+stty -echo -icanon min 1
+exec cat >>"$HOME/in-\$\$"
+EOF
+chmod +x "$DIR/bin/claude"
+PATH=$DIR/bin:$PATH
+export PATH
+
+fail()
+{
+	echo "$*" >&2
+	echo "--- screen ---" >&2
+	$OUTER capture-pane -pt outer >&2
+	echo "--- windows ---" >&2
+	$INNER list-windows -t proj -F '#{window_index} #{window_active} #{@card_kind} #{@card_id} #{pane_pid}' >&2
+	exit 1
+}
+
+cleanup()
+{
+	$OUTER kill-server 2>/dev/null
+	$INNER kill-server 2>/dev/null
+	[ -n "$TODO_PID" ] && kill "$TODO_PID" 2>/dev/null
+	[ -n "$FAKE_PID" ] && kill "$FAKE_PID" 2>/dev/null
+	rm -rf "$DIR"
+}
+trap cleanup 0 1 15
+
+wait_for()
+{
+	i=0
+	while [ "$i" -lt 60 ]; do
+		eval "$1" && return 0
+		sleep 0.05
+		i=$((i + 1))
+	done
+	fail "timed out: $2"
+}
+
+keys()
+{
+	$OUTER send-keys -t outer "$@" || exit 1
+	sleep 0.2
+}
+
+screen()
+{
+	$OUTER capture-pane -pt outer
+}
+
+# What the right side shows: the active pane of the project session.
+right()
+{
+	$INNER capture-pane -p -t proj
+}
+
+current()
+{
+	$INNER display -p -t proj "$1"
+}
+
+windows()
+{
+	$INNER list-windows -t proj -F x | wc -l
+}
+
+# The card the window on the right belongs to, as "kind id".
+shown()
+{
+	current '#{@card_kind} #{@card_id}'
+}
+
+typed()
+{
+	pid=$(current '#{pane_pid}')
+	grep -q "$1" "$HOME/in-$pid" 2>/dev/null
+}
+
+cards()
+{
+	printf '{"event":"cards","project":"1","banner":null,"cards":[%s]}\n' \
+	    "$1" >"$DIR/event.json.new"
+	mv "$DIR/event.json.new" "$DIR/event.json"
+}
+
+issue()
+{
+	printf '{"number":%s,"kind":"issue","title":"%s","column":"implementation","issues":[],"pending":null,"failed":null}' \
+	    "$1" "$2"
+}
+
+pr()
+{
+	printf '{"number":%s,"kind":"pr","title":"%s","column":"%s","issues":[%s],"pending":null,"failed":null}' \
+	    "$1" "$2" "$3" "$4"
+}
+
+cat >"$DIR/fake-github.py" <<'EOF'
+import os, socket, sys, threading, time
+path, event = sys.argv[1:3]
+srv = socket.socket(socket.AF_UNIX)
+srv.bind(path)
+srv.listen()
+def serve(conn):
+    f = conn.makefile("rwb", buffering=0)
+    for line in f:
+        if b'"subscribe"' in line:
+            threading.Thread(target=push, args=(f,), daemon=True).start()
+        else:
+            f.write(b'{"ok":true}\n')
+def push(f):
+    last = None
+    while True:
+        try:
+            st = os.stat(event).st_mtime_ns
+            if st != last:
+                last = st
+                f.write(open(event, "rb").read().replace(b"\n", b"") + b"\n")
+        except OSError:
+            return
+        time.sleep(0.05)
+while True:
+    c, _ = srv.accept()
+    threading.Thread(target=serve, args=(c,), daemon=True).start()
+EOF
+
+cards ""
+python3 "$DIR/fake-github.py" "$AMUX_GITHUB_SOCKET" "$DIR/event.json" &
+FAKE_PID=$!
+$TEST_AMUX_TODO serve &
+TODO_PID=$!
+wait_for '[ -S "$SOCKET" ] && [ -S "$AMUX_GITHUB_SOCKET" ]' "servers did not start"
+
+$INNER new-session -d -s main -x 160 -y 20 "exec sleep 100" || exit 1
+$INNER set -g status-interval 0 || exit 1
+$INNER project add "$HOME/proj" || fail "project add failed"
+wait_for '$INNER has-session -t proj 2>/dev/null' "no proj session"
+$OUTER new-session -d -s outer -x 160 -y 20 "$INNER attach -t proj" || exit 1
+$OUTER set -g status off || exit 1
+wait_for 'screen | grep -q "承認済み"' "the board is not shown"
+ID=$($TEST_AMUX_TODO add 1 "fix the bug" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+wait_for 'screen | grep -q "fix the bug"' "the TODO is not shown"
+
+esc()
+{
+	$OUTER capture-pane -ept outer
+}
+
+# The line of the screen, with its escapes, that has $1.
+esc_line()
+{
+	esc | grep -F -- "$1" | head -1
+}
+
+# Columns are split by thin vertical lines, not boxes.
+heading=$(screen | grep "承認済み" | head -1)
+[ "$(printf '%s' "$heading" | grep -o '│' | wc -l)" -ge 4 ] ||
+	fail "the columns are not split by vertical lines: $heading"
+screen | grep -q '[┌┐└┘]' && fail "the board still draws boxes"
+
+# A line under the project row and one over the status line.
+[ "$(screen | grep -c '^─\{20,\}')" -ge 2 ] ||
+	fail "there are no lines under the project row and over the status line"
+
+# The project row shows numbered tabs; the current one has a background and
+# an underline, and no reverse video anywhere.
+screen | grep -q " 1 proj " || fail "the project row has no numbered tab"
+esc_line " 1 proj " | grep -q '\[[0-9;]*4[;m]' || fail "the current project is not underlined"
+esc | grep -q '\[[0-9;]*;7m\|\[7m\|\[7;' && fail "reverse video is still used"
+
+# The selected card has a background colour on its line.
+esc_line "fix the bug" | grep -Eq '\[([0-9;]*;)?(4[0-7]|10[0-7]|48;[25];[0-9;]+)m' ||
+	fail "the selected card has no background colour"
+
+# The agent pane has a header with the AI state mark, the agent and the title.
+keys Enter
+wait_for 'screen | grep -q "claude  fix the bug"' \
+	"the agent pane has no header with the agent and the card title"
+keys C-]
+
+# A theme file overrides only the roles it names, after reload-settings.
+mkdir -p "$HOME/.config/amux/themes"
+cat >"$HOME/.config/amux/themes/mine.json" <<'EOF'
+{"colors": {"selection_bg": "#ff0000"}}
+EOF
+printf '{"theme": "mine"}\n' >"$HOME/.config/amux/settings.json"
+$INNER reload-settings || fail "reload-settings failed"
+wait_for 'esc_line "fix the bug" | grep -q "48;2;255;0;0"' \
+	"the theme's selection_bg is not used after reload-settings"
+
+# A theme that does not exist falls back to terminal and says so once.
+printf '{"theme": "nothere"}\n' >"$HOME/.config/amux/settings.json"
+$INNER reload-settings || fail "reload-settings failed"
+wait_for '! esc_line "fix the bug" | grep -q "48;2;255;0;0"' \
+	"a missing theme does not fall back to terminal"
+[ "$($INNER show-messages | grep -c nothere)" -eq 1 ] ||
+	fail "a missing theme is not reported once"
+
+exit 0
