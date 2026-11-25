@@ -2159,7 +2159,8 @@ todo_project_id_by_name(const char *name, int64_t *project_id)
 	if (name == NULL)
 		return (0);
 	RB_FOREACH(p, todo_projects, &todo_projects) {
-		if (p->name != NULL && strcmp(p->name, name) == 0) {
+		if (!p->archived && p->name != NULL &&
+		    strcmp(p->name, name) == 0) {
 			*project_id = p->project_id;
 			return (1);
 		}
@@ -2172,7 +2173,8 @@ todo_project_is_named(int64_t project_id, const char *name)
 {
 	struct todo_project	*p;
 
-	if (name == NULL || (p = todo_find_project(project_id)) == NULL)
+	if (name == NULL || (p = todo_find_project(project_id)) == NULL ||
+	    p->archived)
 		return (0);
 	return (p->name != NULL && strcmp(p->name, name) == 0);
 }
@@ -3058,9 +3060,12 @@ todo_write_file(const char *path, const char *data)
 {
 	FILE	*f;
 	size_t	 len = strlen(data);
-	char	*tmp;
+	char	*tmp, real[PATH_MAX];
 	int	 error;
 
+	/* A symlinked file, from dotfiles say, is written through the link. */
+	if (realpath(path, real) != NULL)
+		path = real;
 	/* Write beside it and rename, so a failed write keeps the old file. */
 	xasprintf(&tmp, "%s.amux", path);
 	if ((f = fopen(tmp, "wb")) == NULL) {
@@ -3985,7 +3990,9 @@ todo_session_changed(__unused const char *name, struct event_payload *ep,
 	if ((c = event_payload_get_client(ep, "client")) == NULL)
 		return;
 	c->todo_sel_set = 0;
-	c->todo_mode = TODO_MODE_BOARD;
+	/* Settings are not per project: taking one off keeps them open. */
+	if (c->todo_mode != TODO_MODE_SETTINGS)
+		c->todo_mode = TODO_MODE_BOARD;
 	todo_show(c);
 }
 
@@ -5464,7 +5471,9 @@ todo_settings_key(struct client *c, key_code key)
 			c->todo_settings_right = (n != 0);
 		else
 			handled = 0;
-	} else if (todo_is_action_key(TODO_ACTION_DOWN, key)) {
+	} else if (n == 0)
+		c->todo_settings_right = 0;
+	else if (todo_is_action_key(TODO_ACTION_DOWN, key)) {
 		while (++row < n && rows[row].kind == TODO_SETTINGS_HEADING)
 			;
 		if (row < n)
