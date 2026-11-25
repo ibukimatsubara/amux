@@ -788,3 +788,90 @@ fn candidates_take_nested_repos_and_only_session_lines() {
         .collect();
     assert_eq!(dirs, vec![parent.as_str(), child.as_str()], "{ev}");
 }
+
+// ---------- 人が付けたカードの状態（#30） ----------
+
+fn recv_card_states(sub: &mut Conn) -> Value {
+    for _ in 0..20 {
+        let ev = sub.recv();
+        if ev["event"] == "card_states" {
+            return ev;
+        }
+    }
+    panic!("no card_states event");
+}
+
+#[test]
+fn card_states_are_saved_listed_and_survive_restart() {
+    let env = Env::new("cardstate");
+    {
+        let mut server = env.start();
+        let mut c = server.connect();
+        let r = c.call(json!({"op": "set_card_state", "project_id": 1, "kind": "pr", "number": 31, "state": "reviewing"}));
+        assert_eq!(r["ok"], true, "{r}");
+        let r = c.call(json!({"op": "set_card_state", "project_id": 1, "kind": "issue", "number": 23, "state": "decision"}));
+        assert_eq!(r["ok"], true, "{r}");
+        let r = c.call(json!({"op": "set_card_state", "project_id": 2, "kind": "pr", "number": 31, "state": "fixing"}));
+        assert_eq!(r["ok"], true, "{r}");
+
+        let l = c.call(json!({"op": "list_card_states", "project_id": 1}));
+        assert_eq!(l["ok"], true, "{l}");
+        assert_eq!(
+            l["states"],
+            json!([{"kind": "issue", "number": 23, "state": "decision"}, {"kind": "pr", "number": 31, "state": "reviewing"}]),
+            "only project 1, ordered by kind and number: {l}"
+        );
+        thread::sleep(Duration::from_millis(300));
+        server.kill();
+    }
+    let server = env.start();
+    let l = server.connect().call(json!({"op": "list_card_states", "project_id": 2}));
+    assert_eq!(l["states"], json!([{"kind": "pr", "number": 31, "state": "fixing"}]), "{l}");
+}
+
+#[test]
+fn clearing_a_card_state_removes_it() {
+    let env = Env::new("cardclear");
+    let mut server = env.start();
+    let mut c = server.connect();
+    c.call(json!({"op": "set_card_state", "project_id": 1, "kind": "pr", "number": 31, "state": "reviewing"}));
+    let r = c.call(json!({"op": "set_card_state", "project_id": 1, "kind": "pr", "number": 31, "state": null}));
+    assert_eq!(r["ok"], true, "{r}");
+    let l = c.call(json!({"op": "list_card_states", "project_id": 1}));
+    assert_eq!(l["states"], json!([]), "{l}");
+    thread::sleep(Duration::from_millis(300));
+    server.kill();
+    let server = env.start();
+    let l = server.connect().call(json!({"op": "list_card_states", "project_id": 1}));
+    assert_eq!(l["states"], json!([]), "a cleared state stays cleared after restart: {l}");
+}
+
+#[test]
+fn unknown_card_states_are_refused() {
+    let env = Env::new("cardbad");
+    let server = env.start();
+    let mut c = server.connect();
+    let r = c.call(json!({"op": "set_card_state", "project_id": 1, "kind": "pr", "number": 31, "state": "exploded"}));
+    assert_eq!(r["ok"], false, "{r}");
+    let r = c.call(json!({"op": "set_card_state", "project_id": 1, "kind": "todo", "number": 31, "state": "reviewing"}));
+    assert_eq!(r["ok"], false, "only issue and pr cards take a card state: {r}");
+    let l = c.call(json!({"op": "list_card_states", "project_id": 1}));
+    assert_eq!(l["states"], json!([]), "{l}");
+}
+
+#[test]
+fn subscriber_gets_card_states_then_changes() {
+    let env = Env::new("cardsub");
+    let server = env.start();
+    server.connect().call(json!({"op": "set_card_state", "project_id": 1, "kind": "pr", "number": 31, "state": "reviewing"}));
+
+    let mut sub = server.connect();
+    sub.send(&json!({"op": "subscribe"}));
+    let ev = recv_card_states(&mut sub);
+    assert_eq!(ev["project_id"], 1, "{ev}");
+    assert_eq!(ev["states"], json!([{"kind": "pr", "number": 31, "state": "reviewing"}]), "{ev}");
+
+    sub.send(&json!({"op": "set_card_state", "project_id": 1, "kind": "pr", "number": 31, "state": "fixing"}));
+    let ev = recv_card_states(&mut sub);
+    assert_eq!(ev["states"], json!([{"kind": "pr", "number": 31, "state": "fixing"}]), "{ev}");
+}
