@@ -1349,6 +1349,37 @@ json_remove(struct json_node *node)
 	json_destroy_node(node);
 }
 
+/* Replace an array member with a node, given the member's place. */
+int
+json_array_set(struct json_node *array, u_int index, struct json_node *node)
+{
+	struct json_node	*member;
+	u_int		 i;
+
+	if (array->type != NODE_ARRAY)
+		return (-1);
+	member = TAILQ_FIRST(&array->members);
+	for (i = 0; i < index && member != NULL; i++)
+		member = TAILQ_NEXT(member, aentry);
+	if (member == NULL)
+		return (-1);
+	node->parent = array;
+	TAILQ_INSERT_BEFORE(member, node, aentry);
+	TAILQ_REMOVE(&array->members, member, aentry);
+	json_destroy_node(member);
+	return (0);
+}
+
+/* Add a node to the end of an array. */
+void
+json_array_add(struct json_node *array, struct json_node *node)
+{
+	if (array->type != NODE_ARRAY)
+		fatalx("json_array_add: not an array");
+	node->parent = array;
+	TAILQ_INSERT_TAIL(&array->members, node, aentry);
+}
+
 /* Set a string field of an object node, adding it if missing. */
 void
 json_set_string(struct json_node *parent, const char *key, const char *value)

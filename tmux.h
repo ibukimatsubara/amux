@@ -4608,6 +4608,9 @@ void		 schedule_api_enable(struct cmdq_item *, struct api_call *);
 void		 schedule_api_disable(struct cmdq_item *, struct api_call *);
 int		 schedule_get(u_int, const char **, char **, int *);
 void		 schedule_toggle(u_int);
+char		*schedule_get_json(u_int);
+int		 schedule_set_json(u_int, const char *, char **);
+int		 schedule_add_json(const char *, char **);
 
 /* json.c */
 struct json_node	*json_parse(const char *, char **);
@@ -4643,6 +4646,8 @@ struct json_node	*json_add_string(struct json_node *, const char *,
 			     const char *);
 struct json_node	*json_add_boolean(struct json_node *, const char *, int);
 void			 json_remove(struct json_node *);
+int			 json_array_set(struct json_node *, u_int, struct json_node *);
+void			 json_array_add(struct json_node *, struct json_node *);
 void			 json_set_string(struct json_node *, const char *,
 			     const char *);
 void			 json_set_number(struct json_node *, const char *,

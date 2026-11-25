@@ -176,6 +176,13 @@ static const char *todo_agent_start_text[TODO_AGENT_COUNT] = {
 	"dsh-tui で始める"
 };
 
+static const char *todo_agent_labels[TODO_AGENT_COUNT] = {
+	"Claude Code",
+	"Codex",
+	"Pi",
+	"dsh-tui"
+};
+
 static const key_code todo_agent_keys[TODO_AGENT_COUNT] = {
 	'C',
 	'X',
@@ -361,6 +368,7 @@ enum todo_settings_kind {
 	TODO_SETTINGS_HEADING,
 	TODO_SETTINGS_THEME,
 	TODO_SETTINGS_WIDTH,
+	TODO_SETTINGS_AGENT,
 	TODO_SETTINGS_PROJECT,
 	TODO_SETTINGS_SCHEDULE,
 	TODO_SETTINGS_KEY
@@ -409,6 +417,8 @@ static const struct todo_key_row {
 	{ "右の列へ", TODO_ACTION_RIGHT, NULL },
 	{ "開く", TODO_ACTION_OPEN, NULL },
 	{ "看板へ戻る", TODO_ACTION_COUNT, "Escape" },
+	{ "スケジュールを編集", TODO_ACTION_COUNT, "e" },
+	{ "スケジュールを追加", TODO_ACTION_COUNT, "a" },
 	{ "会話", TODO_ACTION_COUNT, NULL },
 	{ "看板へ戻る", TODO_ACTION_BACK, NULL }
 };
@@ -418,6 +428,7 @@ static const u_int todo_width_presets[] = { 50, 60, 67, 75, 85 };
 /* What the settings screen changed and is still to write to settings.json. */
 #define TODO_SAVE_THEME 0x1
 #define TODO_SAVE_WIDTH 0x2
+#define TODO_SAVE_AGENT 0x4
 static int			 todo_save_flags;
 static struct event		 todo_save_timer;
 
@@ -5094,6 +5105,9 @@ todo_settings_rows(u_int category, struct todo_settings_row **rowsp)
 		xasprintf(&value, "%u%%", todo_settings.width_percent);
 		todo_settings_add(&rows, &n, TODO_SETTINGS_WIDTH,
 		    xstrdup("TODO 欄の幅"), value, 0);
+		todo_settings_add(&rows, &n, TODO_SETTINGS_AGENT,
+		    xstrdup("既定のエージェント"),
+		    xstrdup(todo_agent_labels[todo_settings.agent]), 0);
 		break;
 	case TODO_SETTINGS_PROJECTS:
 		count = todo_ordered_projects(&list);
@@ -5329,6 +5343,10 @@ todo_save_callback(__unused int fd, __unused short events,
 		json_set_number(root, "todo_width_percent",
 		    todo_settings.width_percent);
 	}
+	if (todo_save_flags & TODO_SAVE_AGENT) {
+		json_set_string(root, "agent",
+		    todo_agent_names[todo_settings.agent]);
+	}
 	output = json_to_string_pretty(root);
 	todo_make_dir(dir);
 	if (todo_write_file(path, output) != 0)
@@ -5449,6 +5467,150 @@ todo_settings_next_width(void)
 	todo_save_soon(TODO_SAVE_WIDTH);
 	recalculate_sizes();
 	todo_redraw_clients();
+}
+
+/* Use the next default agent; saved to settings.json at once. */
+static void
+todo_settings_next_agent(void)
+{
+	todo_settings.agent = (todo_settings.agent + 1) % TODO_AGENT_COUNT;
+	todo_save_soon(TODO_SAVE_AGENT);
+	todo_redraw_clients();
+}
+
+/*
+ * A schedule being edited in $EDITOR: the temporary file, the place of the
+ * schedule it replaces, and whether it is a new schedule to add on the end.
+ */
+struct todo_schedule_edit {
+	char	*path;
+	u_int	 index;
+	int	 add;
+};
+
+/* Write text to a temporary file for the editor; NULL on failure. */
+static char *
+todo_schedule_temp(const char *text)
+{
+	char	*path;
+	FILE	*f;
+	int	 fd;
+
+	xasprintf(&path, "%samux-schedule.XXXXXXXX", _PATH_TMP);
+	if ((fd = mkstemp(path)) == -1) {
+		free(path);
+		return (NULL);
+	}
+	if ((f = fdopen(fd, "w")) == NULL) {
+		close(fd);
+		unlink(path);
+		free(path);
+		return (NULL);
+	}
+	fwrite(text, 1, strlen(text), f);
+	fclose(f);
+	return (path);
+}
+
+/* Read back the edited schedule and save or add it, then show the result. */
+static enum cmd_retval
+todo_schedule_edit_done(__unused struct cmdq_item *item, void *data)
+{
+	struct todo_schedule_edit	*ed = data;
+	char				*json, *error = NULL;
+	int				 ok;
+
+	json = todo_read_file(ed->path);
+	unlink(ed->path);
+	if (json == NULL)
+		todo_settings_message(
+		    "the edited schedule is not readable");
+	else {
+		if (ed->add)
+			ok = schedule_add_json(json, &error);
+		else
+			ok = schedule_set_json(ed->index, json, &error);
+		if (!ok)
+			todo_settings_message(error == NULL ?
+			    "the schedule was not saved" : error);
+		free(error);
+		free(json);
+	}
+	free(ed->path);
+	free(ed);
+	todo_redraw_clients();
+	return (CMD_RETURN_NORMAL);
+}
+
+/* The JSON of the skeleton added schedules start from. */
+static const char todo_schedule_template[] =
+"{\n"
+"  \"name\": \"新しいスケジュール\",\n"
+"  \"enabled\": false,\n"
+"  \"projects\": [],\n"
+"  \"trigger\": {\"daily\": \"09:00\"},\n"
+"  \"prompt\": \"\"\n"
+"}\n";
+
+/*
+ * Edit one schedule, or add a new one, in $EDITOR in a popup. The save runs
+ * after the editor exits, as display-popup waits for its pane.
+ */
+static void
+todo_schedule_edit(struct client *c, u_int index, int add)
+{
+	struct todo_schedule_edit	*ed;
+	struct args_value		*values;
+	struct cmd_parse_result		*pr;
+	const char			*editor;
+	const char			*argv[7];
+	char				*command, *path, *text;
+
+	if (add)
+		text = xstrdup(todo_schedule_template);
+	else if ((text = schedule_get_json(index)) == NULL) {
+		todo_settings_message("the schedule is not readable");
+		return;
+	}
+	path = todo_schedule_temp(text);
+	free(text);
+	if (path == NULL) {
+		todo_settings_message("a temporary file could not be made");
+		return;
+	}
+
+	if ((editor = getenv("EDITOR")) == NULL || *editor == '\0')
+		editor = "vi";
+	xasprintf(&command, "%s %s", editor, path);
+
+	argv[0] = "display-popup";
+	argv[1] = "-E";
+	argv[2] = "-w";
+	argv[3] = "90%";
+	argv[4] = "-h";
+	argv[5] = "90%";
+	argv[6] = command;
+	values = args_from_vector(7, (char **)argv);
+	pr = cmd_parse_from_arguments(values, 7, NULL);
+	args_free_values(values, 7);
+	free(values);
+	if (pr->status != CMD_PARSE_SUCCESS) {
+		free(pr->error);
+		free(command);
+		unlink(path);
+		free(path);
+		todo_settings_message("the editor could not be opened");
+		return;
+	}
+	cmdq_append(c, cmdq_get_command(pr->cmdlist, NULL));
+	cmd_list_free(pr->cmdlist);
+
+	ed = xmalloc(sizeof *ed);
+	ed->path = path;
+	ed->index = index;
+	ed->add = add;
+	cmdq_append(c, cmdq_get_callback(todo_schedule_edit_done, ed));
+	free(command);
 }
 
 /* Move the selected project along the project row; amux-todo follows. */
@@ -5575,6 +5737,9 @@ todo_settings_change(struct client *c, struct todo_settings_row *row)
 	case TODO_SETTINGS_WIDTH:
 		todo_settings_next_width();
 		break;
+	case TODO_SETTINGS_AGENT:
+		todo_settings_next_agent();
+		break;
 	case TODO_SETTINGS_SCHEDULE:
 		schedule_toggle(row->index);
 		break;
@@ -5643,6 +5808,12 @@ todo_settings_key(struct client *c, key_code key)
 	else if (c->todo_settings_category == TODO_SETTINGS_PROJECTS &&
 	    key == 'd')
 		todo_settings_remove(c);
+	else if (c->todo_settings_category == TODO_SETTINGS_SCHEDULES &&
+	    key == 'e')
+		todo_schedule_edit(c, rows[row].index, 0);
+	else if (c->todo_settings_category == TODO_SETTINGS_SCHEDULES &&
+	    key == 'a')
+		todo_schedule_edit(c, 0, 1);
 	else
 		handled = 0;
 	todo_settings_free(rows, n);
