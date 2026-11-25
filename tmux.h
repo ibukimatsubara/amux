@@ -1334,10 +1334,11 @@ struct window_pane_resize {
 };
 TAILQ_HEAD(window_pane_resizes, window_pane_resize);
 
-/* What the TODO side shows: the board, or the selected card's menu. */
+/* What the TODO side shows: the board, a card's menu or the settings. */
 enum todo_mode {
 	TODO_MODE_BOARD,
-	TODO_MODE_OPS
+	TODO_MODE_OPS,
+	TODO_MODE_SETTINGS
 };
 
 /*
@@ -2410,6 +2411,9 @@ struct client {
 	int64_t			 todo_ops_id;
 	u_int			 todo_ops_row;
 	int64_t			 todo_ops_window;	/* -1 off a conversation */
+	u_int			 todo_settings_category;
+	u_int			 todo_settings_row;
+	int			 todo_settings_right;
 	struct event		 cycle_timer;
 	enum client_theme	 theme;
 	enum client_theme	 active_theme;
@@ -4534,7 +4538,12 @@ void		 amux_dialog_open(struct client *, const char *,
 void		 todo_start(void);
 char		*todo_self_path(void);
 char		*todo_sibling_path(const char *);
+pid_t		 todo_spawn_helper(const char *);
+void		 todo_stop(void);
 void		 todo_reload_settings(struct client *);
+void		 todo_settings_message(const char *);
+char		*todo_read_file(const char *);
+int		 todo_write_file(const char *, const char *);
 void		 todo_add_project(const char *);
 void		 todo_add(int64_t, const char *);
 void		 todo_cards_changed(int64_t, int);
@@ -4597,6 +4606,8 @@ void		 schedule_api_create(struct cmdq_item *, struct api_call *);
 void		 schedule_api_edit(struct cmdq_item *, struct api_call *);
 void		 schedule_api_enable(struct cmdq_item *, struct api_call *);
 void		 schedule_api_disable(struct cmdq_item *, struct api_call *);
+int		 schedule_get(u_int, const char **, char **, int *);
+void		 schedule_toggle(u_int);
 
 /* json.c */
 struct json_node	*json_parse(const char *, char **);
@@ -4605,6 +4616,7 @@ struct json_node	*json_parse_extended(const char *, char **);
 void			 json_destroy_node(struct json_node *);
 char			*json_decode_string(const char *);
 char			*json_to_string(struct json_node *);
+char			*json_to_string_pretty(struct json_node *);
 struct json_node	*json_find(struct json_node *, const char *);
 struct json_node	*json_array_first(struct json_node *);
 struct json_node	*json_array_next(struct json_node *);
@@ -4631,5 +4643,11 @@ struct json_node	*json_add_string(struct json_node *, const char *,
 			     const char *);
 struct json_node	*json_add_boolean(struct json_node *, const char *, int);
 void			 json_remove(struct json_node *);
+void			 json_set_string(struct json_node *, const char *,
+			     const char *);
+void			 json_set_number(struct json_node *, const char *,
+			     int64_t);
+void			 json_set_boolean(struct json_node *, const char *,
+			     int);
 
 #endif /* TMUX_H */

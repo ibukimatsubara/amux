@@ -1114,14 +1114,23 @@ fail:
 	return (NULL);
 }
 
-/* Append a node as JSON. */
 static void
-json_string_append(struct evbuffer *buffer, struct json_node *node)
+json_newline(struct evbuffer *buffer, int indent)
+{
+	if (indent >= 0)
+		evbuffer_add_printf(buffer, "\n%*s", indent * 2, "");
+}
+
+/* Append a node as JSON, on indented lines when indent is not -1. */
+static void
+json_string_append(struct evbuffer *buffer, struct json_node *node, int indent)
 {
 	struct json_node	*field, *member;
 	const char	*s;
-	int		 comma = 0;
+	int		 comma = 0, inner = -1;
 
+	if (indent >= 0)
+		inner = indent + 1;
 	switch (node->type) {
 	case NODE_STRING:
 		evbuffer_add_printf(buffer, "\"%s\"", node->str);
@@ -1144,10 +1153,15 @@ json_string_append(struct evbuffer *buffer, struct json_node *node)
 		RB_FOREACH(field, json_fields, &node->fields) {
 			if (comma)
 				evbuffer_add(buffer, ",", 1);
+			json_newline(buffer, inner);
 			evbuffer_add_printf(buffer, "\"%s\":", field->key);
-			json_string_append(buffer, field);
+			if (indent >= 0)
+				evbuffer_add(buffer, " ", 1);
+			json_string_append(buffer, field, inner);
 			comma = 1;
 		}
+		if (comma)
+			json_newline(buffer, indent);
 		evbuffer_add(buffer, "}", 1);
 		break;
 	case NODE_ARRAY:
@@ -1155,17 +1169,19 @@ json_string_append(struct evbuffer *buffer, struct json_node *node)
 		TAILQ_FOREACH(member, &node->members, aentry) {
 			if (comma)
 				evbuffer_add(buffer, ",", 1);
-			json_string_append(buffer, member);
+			json_newline(buffer, inner);
+			json_string_append(buffer, member, inner);
 			comma = 1;
 		}
+		if (comma)
+			json_newline(buffer, indent);
 		evbuffer_add(buffer, "]", 1);
 		break;
 	}
 }
 
-/* Convert a node back to JSON. */
-char *
-json_to_string(struct json_node *node)
+static char *
+json_to_string_indent(struct json_node *node, int indent)
 {
 	struct evbuffer	*buffer;
 	char		*out;
@@ -1175,10 +1191,26 @@ json_to_string(struct json_node *node)
 	buffer = evbuffer_new();
 	if (buffer == NULL)
 		fatalx("out of memory");
-	json_string_append(buffer, node);
+	json_string_append(buffer, node, indent);
+	if (indent >= 0)
+		evbuffer_add(buffer, "\n", 1);
 	out = xmemdup(EVBUFFER_DATA(buffer), EVBUFFER_LENGTH(buffer));
 	evbuffer_free(buffer);
 	return (out);
+}
+
+/* Convert a node back to JSON. */
+char *
+json_to_string(struct json_node *node)
+{
+	return (json_to_string_indent(node, -1));
+}
+
+/* Convert a node back to JSON for a person to read, ending in a newline. */
+char *
+json_to_string_pretty(struct json_node *node)
+{
+	return (json_to_string_indent(node, 0));
 }
 
 /* Escape a value for a new string node. */
@@ -1288,6 +1320,22 @@ json_add_boolean(struct json_node *parent, const char *key, int value)
 	return (node);
 }
 
+/* Replace the field key of an object node with a new node of type. */
+static struct json_node *
+json_set(struct json_node *parent, const char *key, enum json_node_type type)
+{
+	struct json_node	 find, *node;
+
+	find.key = (char *)key;
+	if ((node = RB_FIND(json_fields, &parent->fields, &find)) != NULL) {
+		RB_REMOVE(json_fields, &parent->fields, node);
+		json_destroy_node(node);
+	}
+	node = json_create_node(parent, type, key, NULL);
+	json_insert(parent, node);
+	return (node);
+}
+
 /* Take a node out of its parent and free it. */
 void
 json_remove(struct json_node *node)
@@ -1299,4 +1347,25 @@ json_remove(struct json_node *node)
 	else
 		TAILQ_REMOVE(&parent->members, node, aentry);
 	json_destroy_node(node);
+}
+
+/* Set a string field of an object node, adding it if missing. */
+void
+json_set_string(struct json_node *parent, const char *key, const char *value)
+{
+	json_set(parent, key, NODE_STRING)->str = json_encode(value);
+}
+
+/* Set a number field of an object node, adding it if missing. */
+void
+json_set_number(struct json_node *parent, const char *key, int64_t value)
+{
+	json_set(parent, key, NODE_NUMBER)->num = value;
+}
+
+/* Set a boolean field of an object node, adding it if missing. */
+void
+json_set_boolean(struct json_node *parent, const char *key, int value)
+{
+	json_set(parent, key, NODE_BOOLEAN)->boolean = value;
 }
