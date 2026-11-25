@@ -3,7 +3,7 @@
 # The board looks like herdr: thin lines instead of boxes, numbered project
 # tabs, background colours instead of reverse video and a header over the
 # agent pane. Colours come from roles in a theme file chosen in settings.json;
-# without one, or with a missing one, the built-in terminal theme is used.
+# without one, or with a missing one, the built-in github-dark theme is used.
 
 PATH=/bin:/usr/bin
 TERM=screen
@@ -214,6 +214,11 @@ esc | grep -q '\[[0-9;]*;7m\|\[7m\|\[7;' && fail "reverse video is still used"
 esc_line "fix the bug" | grep -Eq '\[([0-9;]*;)?(4[0-7]|10[0-7]|48;[25];[0-9;]+)m' ||
 	fail "the selected card has no background colour"
 
+# Without a theme in settings.json, the built-in github-dark is used: the
+# selected card has its selection background (#1f2a3a).
+esc_line "fix the bug" | grep -q "48;2;31;42;58" ||
+	fail "the default theme is not github-dark"
+
 # The selected column heading and card stay readable: no dim text in the
 # colour of the selection background (in terminal both are colour8).
 esc | grep -q "$(printf '\033')\[90m$(printf '\033')\[100m" &&
@@ -227,6 +232,32 @@ keys C-]
 wait_for 'screen | grep -q "claude  fix the bug"' \
 	"the header goes away when the keys go back to the board"
 
+# A state's word has the state's colour, not only its mark (github-dark's ok
+# is #3fb950).
+W=$($INNER list-windows -t proj -F '#{window_id} #{@card_kind}' | sed -n 's/ todo$//p' | head -1)
+$INNER set -w -t "$W" @ai_state replied || fail "set @ai_state failed"
+wait_for 'esc | grep -q "38;2;63;185;80m返答済み"' \
+	"the word of the replied state does not have the ok colour"
+
+# Every built-in theme can be chosen by name, and terminal uses the terminal's
+# own colours.
+for t in github-dark:31,42,58 tokyo-night:40,52,87 catppuccin-mocha:69,71,90 \
+    nord:59,66,82 gruvbox-dark:80,73,69 dracula:68,71,90 charcoal:46,46,46 \
+    solarized-dark:7,54,66 rose-pine:42,39,56 kanagawa:45,79,103; do
+	name=${t%%:*}
+	rgb=$(printf '%s' "${t#*:}" | sed 's/,/;/g')
+	printf '{"theme": "%s"}\n' "$name" >"$HOME/.config/amux/settings.json"
+	$INNER reload-settings || fail "reload-settings failed"
+	wait_for 'esc_line "fix the bug" | grep -q "48;2;$rgb"' \
+		"the built-in theme $name is not used"
+done
+[ "$($INNER show-messages | grep -c "theme not")" -eq 0 ] ||
+	fail "a built-in theme is reported as missing"
+printf '{"theme": "terminal"}\n' >"$HOME/.config/amux/settings.json"
+$INNER reload-settings || fail "reload-settings failed"
+wait_for '! esc_line "fix the bug" | grep -q "48;2;"' \
+	"terminal still uses colours of its own"
+
 # A theme file overrides only the roles it names, after reload-settings.
 mkdir -p "$HOME/.config/amux/themes"
 cat >"$HOME/.config/amux/themes/mine.json" <<'EOF'
@@ -237,11 +268,11 @@ $INNER reload-settings || fail "reload-settings failed"
 wait_for 'esc_line "fix the bug" | grep -q "48;2;255;0;0"' \
 	"the theme's selection_bg is not used after reload-settings"
 
-# A theme that does not exist falls back to terminal and says so once.
+# A theme that does not exist falls back to the default and says so once.
 printf '{"theme": "nothere"}\n' >"$HOME/.config/amux/settings.json"
 $INNER reload-settings || fail "reload-settings failed"
 wait_for '! esc_line "fix the bug" | grep -q "48;2;255;0;0"' \
-	"a missing theme does not fall back to terminal"
+	"a missing theme does not fall back to the default"
 [ "$($INNER show-messages | grep -c nothere)" -eq 1 ] ||
 	fail "a missing theme is not reported once"
 
