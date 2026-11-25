@@ -23,6 +23,7 @@ struct Issue {
     number: u64,
     title: String,
     state: String,
+    updated_at: String,
     #[serde(default)]
     node_id: String,
     #[serde(default)]
@@ -1845,6 +1846,7 @@ fn apply_graphql_update(
                     number: issue.number,
                     title: issue.title,
                     state: issue.state,
+                    updated_at: issue.updated_at,
                     node_id: issue.id,
                     labels: label_names(&issue.labels),
                     assignees: user_logins(&issue.assignees),
