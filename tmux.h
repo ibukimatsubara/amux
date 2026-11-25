@@ -2393,6 +2393,8 @@ struct client {
 	u_int			 todo_column;
 	u_int			 todo_row;
 	u_int			 todo_offset;
+	u_int			 todo_view;
+	int			 todo_view_set;
 	u_int			 todo_spinners;
 	int			 todo_sel_set;
 	int			 todo_sel_kind;
