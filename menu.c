@@ -692,6 +692,10 @@ menu_key(struct client *c, struct menu_data *md, struct key_event *event)
 			n = md->nshown - md->offset;
 			if (n > (int)rows)
 				n = rows;
+		} else {
+			rows = menu_rows(md);
+			if (n > (int)rows)
+				n = rows;
 		}
 		if (m->x < md->px || m->x >= md->px + menu_width(md) ||
 		    m->y < top || m->y >= top + n) {
@@ -864,6 +868,8 @@ chosen:
 	idx = md->choice;
 	if (md->flags & MENU_FILTER)
 		idx = md->shown[md->choice];
+	if (idx >= menu->count)
+		return (1);
 	item = &menu->items[idx];
 	if (item->name == NULL || *item->name == '-') {
 		if (md->flags & MENU_STAYOPEN)

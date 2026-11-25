@@ -286,6 +286,87 @@ printf '{"session_id":"%s","hook_event_name":"UserPromptSubmit","prompt":"一覧
 	fail "conversation-title failed"
 $INNER set -w -t "$($INNER list-windows -t proj -F '#{window_id} #{pane_pid}' |
     awk -v p="$A" '$2 == p { print $1 }')" @ai_state replied || exit 1
+
+# Claude Code's conversation changes with /clear and /resume: SessionStart
+# moves the window's @conversation and amux-todo's record to the new id. The
+# first prompt's hook records it without waiting for the request.
+PANE=$($INNER list-panes -t proj -F '#{pane_id} #{pane_pid}' |
+    awk -v p="$A" '$2 == p { print $1 }')
+[ -n "$PANE" ] || fail "the conversation's pane is gone"
+SETTINGS=$(arg "$A" --settings)
+python3 -c '
+import json, sys
+hooks = json.loads(sys.argv[1])["hooks"]
+submits = [h for g in hooks["UserPromptSubmit"] for h in g["hooks"]]
+title = [h for h in submits if "conversation-title" in h["command"]]
+state = [h for h in submits if "@ai_state" in h["command"]]
+assert title and title[0].get("async") is True, "the title hook waits for the request"
+assert state and not any(h.get("async") for h in state), "the state hook is asynchronous"
+assert any("conversation-session" in h["command"]
+    for g in hooks.get("SessionStart", []) for h in g["hooks"]), "no SessionStart hook"
+' "$SETTINGS" || fail "the hooks are not as expected"
+
+hook_command()
+{
+	python3 -c '
+import json, sys
+hooks = json.loads(sys.argv[1])["hooks"]
+for group in hooks.get(sys.argv[2], []):
+    for h in group["hooks"]:
+        if sys.argv[3] in h["command"]:
+            print(h["command"])
+            sys.exit(0)
+sys.exit(1)
+' "$(arg "$A" --settings)" "$1" "$2"
+}
+
+session_start()
+{
+	cmd=$(hook_command SessionStart conversation-session) ||
+		fail "no SessionStart hook in the settings"
+	AMUX=$(current '#{socket_path}') AMUX_BIN=$TEST_TMUX AMUX_PANE=$PANE \
+	    PATH=$(dirname "$TEST_AMUX_TODO"):$PATH sh -c "$cmd" <<EOF
+$1
+EOF
+}
+
+conversation_id()
+{
+	$INNER display -p -t "$PANE" '#{@conversation}'
+}
+
+conversations()
+{
+	todo_call '{"op":"list_conversations","project_id":1}'
+}
+
+SB=00000000-0000-4000-8000-000000000001
+SC=00000000-0000-4000-8000-000000000002
+session_start "{\"session_id\":\"$SB\",\"hook_event_name\":\"SessionStart\",\"source\":\"clear\"}"
+[ "$(conversation_id)" = "$SB" ] ||
+	fail "/clear did not move the window's conversation"
+conversations | grep -q "\"session_id\":\"$SB\"" ||
+	fail "/clear did not move the conversation kept by amux-todo"
+conversations | grep -q "\"title\":\"一覧の列幅を直す\"" ||
+	fail "/clear lost the conversation's title"
+conversations | grep -q "\"session_id\":\"$SA\"" &&
+	fail "/clear kept the old conversation"
+session_start "{\"session_id\":\"$SA\",\"hook_event_name\":\"SessionStart\",\"source\":\"resume\"}"
+[ "$(conversation_id)" = "$SA" ] ||
+	fail "/resume did not move the window's conversation"
+conversations | grep -q "\"session_id\":\"$SA\"" ||
+	fail "/resume did not move the conversation kept by amux-todo"
+conversations | grep -q "\"session_id\":\"$SB\"" &&
+	fail "/resume kept the conversation it left"
+session_start "{\"session_id\":\"$SC\",\"hook_event_name\":\"SessionStart\",\"source\":\"compact\"}"
+[ "$(conversation_id)" = "$SA" ] ||
+	fail "a source other than clear and resume moved the conversation"
+session_start "{\"session_id\":\"$SA\",\"hook_event_name\":\"SessionStart\",\"source\":\"startup\"}"
+[ "$(conversation_id)" = "$SA" ] ||
+	fail "startup changed the window's conversation"
+conversations | grep -q "\"session_id\":\"$SC\"" &&
+	fail "a source other than clear and resume recorded a conversation"
+
 keys m
 wait_for 'screen | grep "一覧の列幅を直す" | grep -q "返答済み"' \
 	"the conversation row does not show its title and state"
@@ -444,5 +525,27 @@ keys j j j j j j Enter
 wait_for 'grep "\"action\"" "$DIR/requests" | grep -q "\"number\":7"' \
 	"the choice did not act on the card the dialog was opened on"
 grep -q '"number":8' "$DIR/requests" && fail "the choice acted on the card that took its place"
+
+# A menu taller than the window scrolls. A click on its bottom border is not a
+# row: it must not choose a row that the window does not show.
+$INNER set -g mouse on || exit 1
+$INNER set -g @menu-hit none || exit 1
+H=$($INNER display -p -t proj '#{window_height}')
+[ -n "$H" ] || fail "the window has no height"
+set --
+i=0
+while [ "$i" -lt 30 ]; do
+	set -- "$@" "item-$i" "" "set -g @menu-hit $i"
+	i=$((i + 1))
+done
+$INNER display-menu -M -t proj -x 1 -y "$H" "$@" || exit 1
+sleep 0.3
+screen | grep -q "item-0" || fail "the long menu is not shown"
+screen | grep -q "item-29" && fail "the long menu is not scrolled"
+seq=$(printf '\033[<0;2;%sM\033[<0;2;%sm' "$H" "$H")
+$OUTER send-keys -t outer -l "$seq" || exit 1
+sleep 0.3
+[ "$($INNER show -gv @menu-hit)" = none ] ||
+	fail "a click on the bottom border chose a hidden row"
 
 exit 0

@@ -4059,14 +4059,17 @@ todo_hook_command(const char *amux, const char *state)
 }
 
 /*
- * Claude Code's hooks: the AI state for the card, and the first prompt names
- * the conversation in amux-todo. The hook is told which card it belongs to.
+ * Claude Code's hooks: the AI state for the card, the first prompt names
+ * the conversation in amux-todo, and SessionStart moves it when /clear or
+ * /resume changes the conversation. The hook is told which card it belongs
+ * to.
  */
 static char *
 todo_claude_settings(const char *amux, int64_t project_id,
     const struct todo_card *card)
 {
 	char	*command, *working, *title, *waiting, *replied, *settings;
+	char	*session;
 	char	*path;
 
 	command = todo_hook_command(amux, "working");
@@ -4079,6 +4082,19 @@ todo_claude_settings(const char *amux, int64_t project_id,
 	free(path);
 	title = todo_json_escape(command);
 	free(command);
+	path = todo_server_path();
+	xasprintf(&command,
+	    "if [ -n \"${AMUX_PANE-}\" ] && [ -n \"${AMUX_BIN-}\" ]; then "
+	    "old=$(\"$AMUX_BIN\" show-options -wv -t \"$AMUX_PANE\" "
+	    "@conversation 2>/dev/null) || old=; "
+	    "new=$('%s' conversation-session %lld %s %lld \"$old\") || true; "
+	    "[ -z \"$new\" ] || \"$AMUX_BIN\" set -w -t \"$AMUX_PANE\" "
+	    "@conversation \"$new\" >/dev/null 2>&1; fi; :", path,
+	    (long long)project_id, todo_card_kind_names[card->kind],
+	    (long long)card->id);
+	free(path);
+	session = todo_json_escape(command);
+	free(command);
 	command = todo_hook_command(amux, "waiting");
 	waiting = todo_json_escape(command);
 	free(command);
@@ -4090,13 +4106,17 @@ todo_claude_settings(const char *amux, int64_t project_id,
 	    "{\"hooks\":{"
 	    "\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\","
 	    "\"command\":\"%s\"},{\"type\":\"command\","
+	    "\"command\":\"%s\",\"async\":true}]}],"
+	    "\"SessionStart\":[{\"hooks\":[{\"type\":\"command\","
 	    "\"command\":\"%s\"}]}],"
 	    "\"Notification\":[{\"hooks\":[{\"type\":\"command\","
 	    "\"command\":\"%s\"}]}],"
 	    "\"Stop\":[{\"hooks\":[{\"type\":\"command\","
-	    "\"command\":\"%s\"}]}]}}", working, title, waiting, replied);
+	    "\"command\":\"%s\"}]}]}}", working, title, session, waiting,
+	    replied);
 	free(working);
 	free(title);
+	free(session);
 	free(waiting);
 	free(replied);
 	return (settings);

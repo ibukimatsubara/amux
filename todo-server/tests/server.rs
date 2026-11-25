@@ -888,6 +888,8 @@ fn recv_conversations(sub: &mut Conn) -> Value {
 
 const S1: &str = "11111111-1111-4111-8111-111111111111";
 const S2: &str = "22222222-2222-4222-8222-222222222222";
+const S3: &str = "33333333-3333-4333-8333-333333333333";
+const S4: &str = "44444444-4444-4444-8444-444444444444";
 
 // The UserPromptSubmit hook amux gives Claude Code for a card's conversation.
 fn prompt_hook(env: &Env, card: &[&str], session_id: &str, prompt: &str) {
@@ -904,6 +906,29 @@ fn prompt_hook(env: &Env, card: &[&str], session_id: &str, prompt: &str) {
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success(), "conversation-title failed");
     assert!(out.stdout.is_empty(), "the hook's output would be added to the prompt");
+}
+
+// The SessionStart hook amux gives Claude Code when /clear or /resume changes
+// the conversation of a card.
+fn session_start_hook(
+    env: &Env,
+    card: &[&str],
+    previous_session_id: &str,
+    session_id: &str,
+    source: &str,
+) -> Output {
+    let mut child = env
+        .command()
+        .arg("conversation-session")
+        .args(card)
+        .arg(previous_session_id)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = json!({"session_id": session_id, "hook_event_name": "SessionStart", "source": source});
+    child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+    child.wait_with_output().unwrap()
 }
 
 fn now_secs() -> u64 {
@@ -944,6 +969,52 @@ fn a_conversation_is_kept_from_its_first_prompt_and_survives_restart() {
     assert_eq!(list.len(), 1, "{l}");
     assert_eq!(list[0]["session_id"], S2, "{l}");
     assert_eq!(list[0]["title"], "PR を直す", "{l}");
+}
+
+#[test]
+fn session_start_moves_a_conversation_to_the_new_id() {
+    let env = Env::new("convmove");
+    {
+        let mut server = env.start();
+        let mut c = server.connect();
+        prompt_hook(&env, &["1", "todo", "4"], S1, "ログインを直す\n細かい説明");
+        let l = c.call(json!({"op": "list_conversations", "project_id": 1}));
+        let at = l["conversations"][0]["created_at"].as_u64().unwrap();
+
+        let out = session_start_hook(&env, &["1", "todo", "4"], S1, S2, "clear");
+        assert!(out.status.success(), "conversation-session failed: {out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{S2}\n"), "the hook gets the new id");
+        let l = c.call(json!({"op": "list_conversations", "project_id": 1}));
+        let list = l["conversations"].as_array().unwrap();
+        assert_eq!(list.len(), 1, "the old id is gone: {l}");
+        assert_eq!(list[0]["session_id"], S2, "{l}");
+        assert_eq!(list[0]["title"], "ログインを直す", "{l}");
+        assert_eq!(list[0]["created_at"].as_u64().unwrap(), at, "{l}");
+
+        let out = session_start_hook(&env, &["1", "todo", "4"], S2, S3, "compact");
+        assert!(out.status.success(), "conversation-session failed: {out:?}");
+        assert!(out.stdout.is_empty(), "another source does nothing: {out:?}");
+        let l = c.call(json!({"op": "list_conversations", "project_id": 1}));
+        assert_eq!(l["conversations"][0]["session_id"], S2, "{l}");
+
+        let out = session_start_hook(&env, &["1", "todo", "4"], S2, S2, "startup");
+        assert!(out.status.success(), "conversation-session failed: {out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{S2}\n"), "the hook gets the current id");
+
+        let out = session_start_hook(&env, &["1", "todo", "4"], S3, S4, "resume");
+        assert!(out.status.success(), "conversation-session failed: {out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{S4}\n"), "the hook gets the resumed id");
+        let l = c.call(json!({"op": "list_conversations", "project_id": 1}));
+        assert_eq!(l["conversations"].as_array().unwrap().len(), 1, "an unknown old id adds nothing: {l}");
+        assert_eq!(l["conversations"][0]["session_id"], S2, "{l}");
+
+        thread::sleep(Duration::from_millis(300));
+        server.kill();
+    }
+    let server = env.start();
+    let l = server.connect().call(json!({"op": "list_conversations", "project_id": 1}));
+    assert_eq!(l["conversations"][0]["session_id"], S2, "the move is saved: {l}");
+    assert_eq!(l["conversations"][0]["title"], "ログインを直す", "{l}");
 }
 
 #[test]
