@@ -875,3 +875,82 @@ fn subscriber_gets_card_states_then_changes() {
     let ev = recv_card_states(&mut sub);
     assert_eq!(ev["states"], json!([{"kind": "pr", "number": 31, "state": "fixing"}]), "{ev}");
 }
+
+fn recv_conversations(sub: &mut Conn) -> Value {
+    for _ in 0..20 {
+        let ev = sub.recv();
+        if ev["event"] == "conversations" {
+            return ev;
+        }
+    }
+    panic!("no conversations event");
+}
+
+const S1: &str = "11111111-1111-4111-8111-111111111111";
+const S2: &str = "22222222-2222-4222-8222-222222222222";
+
+#[test]
+fn conversations_are_saved_titled_by_the_first_prompt_and_survive_restart() {
+    let env = Env::new("conv");
+    {
+        let mut server = env.start();
+        let mut c = server.connect();
+        let r = c.call(json!({"op": "add_conversation", "project_id": 1, "kind": "todo", "number": 4, "session_id": S1, "created_at": 100}));
+        assert_eq!(r["ok"], true, "{r}");
+        let r = c.call(json!({"op": "add_conversation", "project_id": 2, "kind": "pr", "number": 7, "session_id": S2, "created_at": 200}));
+        assert_eq!(r["ok"], true, "{r}");
+
+        let hook = |prompt: &str| {
+            let mut child = env
+                .command()
+                .arg("conversation-title")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let input = json!({"session_id": S1, "hook_event_name": "UserPromptSubmit", "prompt": prompt});
+            child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+            assert!(child.wait().unwrap().success(), "conversation-title failed");
+        };
+        hook("一覧の列幅を直す\n細かい説明");
+        hook("二つめの依頼");
+
+        let l = c.call(json!({"op": "list_conversations", "project_id": 1}));
+        assert_eq!(l["ok"], true, "{l}");
+        assert_eq!(
+            l["conversations"],
+            json!([{"kind": "todo", "number": 4, "session_id": S1, "title": "一覧の列幅を直す", "created_at": 100}]),
+            "only project 1, titled by the first line of the first prompt: {l}"
+        );
+        thread::sleep(Duration::from_millis(300));
+        server.kill();
+    }
+    let server = env.start();
+    let l = server.connect().call(json!({"op": "list_conversations", "project_id": 2}));
+    assert_eq!(
+        l["conversations"],
+        json!([{"kind": "pr", "number": 7, "session_id": S2, "title": null, "created_at": 200}]),
+        "{l}"
+    );
+}
+
+#[test]
+fn subscriber_gets_conversations_then_changes() {
+    let env = Env::new("convsub");
+    let server = env.start();
+    server.connect().call(json!({"op": "add_conversation", "project_id": 1, "kind": "issue", "number": 3, "session_id": S1, "created_at": 100}));
+
+    let mut sub = server.connect();
+    sub.send(&json!({"op": "subscribe"}));
+    let ev = recv_conversations(&mut sub);
+    assert_eq!(ev["project_id"], 1, "{ev}");
+    assert_eq!(
+        ev["conversations"],
+        json!([{"kind": "issue", "number": 3, "session_id": S1, "title": null, "created_at": 100}]),
+        "{ev}"
+    );
+
+    sub.send(&json!({"op": "set_conversation_title", "session_id": S1, "title": "ログインを直す"}));
+    let ev = recv_conversations(&mut sub);
+    assert_eq!(ev["conversations"][0]["title"], "ログインを直す", "{ev}");
+}

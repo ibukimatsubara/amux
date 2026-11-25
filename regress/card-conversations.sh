@@ -212,47 +212,47 @@ keys -l "a-one"
 wait_for 'typed a-one' "keys do not reach the first claude"
 keys C-]
 
-# m n starts another Claude Code for the same card and gives it the keys.
+# m Enter starts another Claude Code for the same card and gives it the keys.
 keys m
 wait_for 'screen | grep -q "新しい会話を始める"' "m does not offer a new conversation on a TODO"
-keys n
+keys Enter
 wait_for '[ "$(current "#{pane_pid}")" != "$A" ] && [ "$(shown)" = "todo $ID" ]' \
-	"m n did not open a second conversation for the card"
+	"m Enter did not open a second conversation for the card"
 B=$(current '#{pane_pid}')
 wait_for '[ -f "$HOME/cwd-$B" ]' "the second claude did not start"
 keys -l "b-one"
 wait_for 'typed b-one' "keys do not reach the second claude"
-keys C-] Escape
+keys C-]
 [ "$(todo_windows)" -eq 2 ] || fail "the card does not have two conversations"
 
 # Back on the board, the right side shows the newest conversation.
 keys j k
 wait_for '[ "$(current "#{pane_pid}")" = "$B" ]' "the right side does not show the newest conversation"
 
-# m s opens a shell for the card in the project folder.
+# m j Enter opens a shell for the card in the project folder.
 keys m
 wait_for 'screen | grep -q "シェルを開く"' "m does not offer a shell"
-keys s
+keys j Enter
 wait_for '[ "$(current "#{pane_pid}")" != "$B" ] && [ "$(shown)" = "todo $ID" ]' \
-	"m s did not open a shell for the card"
+	"m j Enter did not open a shell for the card"
 S=$(current '#{pane_pid}')
 wait_for '[ -f "$HOME/shcwd-$S" ]' "the shell did not start"
 [ "$(cat "$HOME/shcwd-$S")" = "$PROJ" ] || fail "the shell is not in the project folder"
 keys -l "sh-one"
 wait_for 'typed sh-one' "keys do not reach the shell"
-keys C-] Escape
+keys C-]
 [ "$(todo_windows)" -eq 3 ] || fail "the card does not have three conversations"
 
-# m lists the conversations newest first; the last row is the first claude.
+# m lists the conversations newest first after the new conversation and
+# shell rows; the last one is the first claude.
 keys m
-wait_for '[ "$(screen | grep -c "Claude Code")" -eq 2 ] && screen | grep -q "  シェル"' \
+wait_for '[ "$(screen | grep -c "Claude Code")" -eq 2 ] && screen | grep -v "シェルを開く" | grep -q "シェル"' \
 	"the conversations are not listed"
-keys j j j j j
-wait_for '[ "$(current "#{pane_pid}")" = "$A" ]' "the last row does not show the first claude"
-keys l
+keys j j j j Enter
+wait_for '[ "$(current "#{pane_pid}")" = "$A" ]' "the last row does not go into the first claude"
 keys -l "a-two"
 wait_for 'typed a-two' "keys do not reach the picked conversation"
-keys C-] Escape
+keys C-]
 
 # The card shows the AI state of its newest Claude Code, not the shell's.
 win()
@@ -279,10 +279,10 @@ wait_for '[ "$(shown)" = "issue 3" ]' "Enter did not open the Issue's window"
 keys C-]
 keys m
 wait_for 'screen | grep -q "新しい会話を始める"' "m does not offer a new conversation on an Issue"
-keys n
+keys Enter
 wait_for '[ "$($INNER list-windows -t proj -F "#{@card_kind}" | grep -c issue)" -eq 2 ]' \
 	"the Issue does not have two conversations"
-keys C-] Escape
+keys C-]
 cards ""
 wait_for '[ "$($INNER list-windows -t proj -F "#{@card_kind}" | grep -c issue)" -eq 0 ]' \
 	"the Issue's conversations did not close when it left the board"
@@ -302,14 +302,14 @@ keys l
 wait_for '[ "$(shown)" = "issue 6" ]' "the PR does not show its Issue's conversation"
 keys m
 wait_for 'screen | grep -q "新しい会話を始める"' "m does not open on the PR"
-keys n
-wait_for '[ "$(shown)" = "pr 7" ]' "m n did not open a conversation for the PR"
-keys C-] Escape
+keys Enter
+wait_for '[ "$(shown)" = "pr 7" ]' "m Enter did not open a conversation for the PR"
+keys C-]
 keys m
-wait_for '[ "$(shown)" = "pr 7" ]' "the menu does not start on the PR's newest conversation"
-keys j
+wait_for 'screen | grep -q "新しい会話を始める"' "m does not open on the PR again"
+keys j j j Enter
 wait_for '[ "$(shown)" = "issue 6" ]' \
-	"the PR's conversations do not list its Issue's"
-keys Escape
+	"the PR's conversations do not list its Issue's after its own"
+keys C-]
 
 exit 0

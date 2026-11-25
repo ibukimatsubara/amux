@@ -2,7 +2,7 @@
 
 # The amux server hands its projects to amux-github, shows the GitHub cards in
 # the 実装, レビュー and 承認済み columns with the banner above them, and m on a
-# card opens a menu whose choice is sent to amux-github as an action. A fake
+# card opens a dialog whose action is sent to amux-github. A fake
 # amux-github stands in for the real one.
 
 PATH=/bin:/usr/bin
@@ -179,10 +179,11 @@ import re, sys
 line = sys.stdin.read()
 sys.exit(0 if re.search("\x1b\\[(?:[0-9;]*;)?(?:4[0-7]|10[0-7]|48;[25];[0-9;]+)m[^\x1b]*#11", line) else 1)
 ' || fail "the selected GitHub card is not highlighted"
+# From the new conversation row: shell, Approve, then マージ.
 keys m
-wait_for 'screen | grep -q "マージ"' "m does not open the action menu"
-screen | grep -q "(m).*(m)" && fail "the menu shows its keys twice"
-keys m
+wait_for 'screen | grep -q "マージ"' "m does not open the action dialog"
+screen | grep -q "(m)" && fail "the dialog shows keys for its rows"
+keys j j j Enter
 wait_for 'grep "\"action\"" "$DIR/requests" | grep "\"number\":11" |
 	grep -q "\"action\":\"merge\""' "the merge choice did not reach amux-github"
 grep "\"action\"" "$DIR/requests" | grep -q '"project":"1"' ||

@@ -3,8 +3,8 @@
 # Cards are laid out like wodker's: a TODO card is its state mark and title, an
 # Issue or PR card is its numbers and labels, its title, its task state and the
 # line of its column (conflict, CI and people). m on an Issue or PR card also
-# sets the task state by hand; amux-todo keeps it until it is set back or the
-# card leaves the board. A fake amux-github stands in for the real one.
+# sets the task state by hand; amux-todo keeps it until the card leaves the
+# board. A fake amux-github stands in for the real one.
 
 PATH=/bin:/usr/bin
 TERM=screen
@@ -198,26 +198,24 @@ cards 1 null null
 
 # m on the PR in review sets レビュー中 by hand; amux-todo keeps it.
 keys l l
+# From the new conversation row: shell, Approve, マージ, クローズ, then the
+# review states from レビュー待ち.
 keys m
 wait_for 'screen | grep -q "レビュー中"' "m does not offer the review column's states"
-keys 2
+keys j j j j j j Enter
 wait_for 'below "#10" 2 | grep -q "○レビュー中"' "the state set by hand is not shown"
 wait_for 'states | grep -q "^pr:10:reviewing$"' "amux-todo does not keep the state set by hand"
 
-# A state set by hand wins over GitHub's until it is given back with 0.
+# A state set by hand wins over GitHub's.
 cards 1 null null
 sleep 0.3
 below "#10" 2 | grep -q "○レビュー中" || fail "GitHub's state replaced the one set by hand"
-keys m
-wait_for 'screen | grep -q "GitHub に任せる"' "m does not offer to give the state back"
-keys 0
-wait_for 'below "#10" 2 | grep -q "?修正待ち"' "GitHub's state does not come back"
-wait_for '[ -z "$(states)" ]' "amux-todo still keeps the state given back"
 
 # A card that leaves the board takes its state set by hand with it.
 keys m
 wait_for 'screen | grep -q "判断待ち"' "m does not open again"
-keys 5
+screen | grep -q "GitHub に任せる" && fail "m still offers to give the state back"
+keys j j j j j j j j j Enter
 wait_for 'below "#10" 2 | grep -q "!判断待ち"' "判断待ち is not shown"
 wait_for 'states | grep -q "^pr:10:decision$"' "amux-todo does not keep 判断待ち"
 # Before amux-github has the repo's data it sends no cards; the state set by

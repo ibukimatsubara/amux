@@ -1,0 +1,382 @@
+#!/bin/sh
+
+# m on the board opens a dialog in the middle of the screen over the board:
+# a new conversation or shell, the card's conversations (also the ended ones,
+# kept by amux-todo and resumed with claude --resume), then the card's
+# operations. j and k pick a row, Enter runs it and Escape closes it.
+
+PATH=/bin:/usr/bin
+TERM=screen
+LC_ALL=C.UTF-8
+export PATH TERM LC_ALL
+
+[ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
+if [ -z "$TEST_AMUX_TODO" ]; then
+	for b in release debug; do
+		f=$(readlink -f ../todo-server/target/$b/amux-todo)
+		[ -x "$f" ] && TEST_AMUX_TODO=$f && break
+	done
+fi
+[ -x "$TEST_AMUX_TODO" ] || {
+	echo "no amux-todo: build it with cargo build in todo-server" >&2
+	exit 1
+}
+
+DIR=$(mktemp -d) || exit 1
+TMUX_TMPDIR=$DIR
+HOME=$DIR/home
+AMUX_GITHUB_SOCKET=$DIR/github.sock
+export TMUX_TMPDIR HOME AMUX_GITHUB_SOCKET
+mkdir -p "$HOME/.config/amux" "$HOME/proj" "$DIR/bin"
+PROJ=$(cd "$HOME/proj" && pwd -P)
+SOCKET=$DIR/amux-$(id -u)/todo.sock
+INNER="$TEST_TMUX -Ldlg-inner -f/dev/null"
+OUTER="$TEST_TMUX -Ldlg-outer -f/dev/null"
+TODO_PID=
+FAKE_PID=
+
+# A stand-in for Claude Code: each one records where it runs, its arguments and
+# what it is typed, by its own pid.
+cat >"$DIR/bin/claude" <<EOF
+#!/bin/sh
+pwd -P >"$HOME/cwd-\$\$"
+printf '%s\\n' "\$@" >"$HOME/args-\$\$"
+stty -echo -icanon min 1
+exec cat >>"$HOME/in-\$\$"
+EOF
+chmod +x "$DIR/bin/claude"
+cat >"$DIR/bin/fakesh" <<EOF
+#!/bin/sh
+pwd -P >"$HOME/shcwd-\$\$"
+stty -echo -icanon min 1
+exec cat >>"$HOME/in-\$\$"
+EOF
+chmod +x "$DIR/bin/fakesh"
+PATH=$DIR/bin:$PATH
+export PATH
+
+fail()
+{
+	echo "$*" >&2
+	echo "--- screen ---" >&2
+	$OUTER capture-pane -pt outer >&2
+	echo "--- windows ---" >&2
+	$INNER list-windows -t proj -F '#{window_index} #{window_active} #{@card_kind} #{@card_id} #{pane_pid}' >&2
+	exit 1
+}
+
+cleanup()
+{
+	$OUTER kill-server 2>/dev/null
+	$INNER kill-server 2>/dev/null
+	[ -n "$TODO_PID" ] && kill "$TODO_PID" 2>/dev/null
+	[ -n "$FAKE_PID" ] && kill "$FAKE_PID" 2>/dev/null
+	rm -rf "$DIR"
+}
+trap cleanup 0 1 15
+
+wait_for()
+{
+	i=0
+	while [ "$i" -lt 60 ]; do
+		eval "$1" && return 0
+		sleep 0.05
+		i=$((i + 1))
+	done
+	fail "timed out: $2"
+}
+
+keys()
+{
+	$OUTER send-keys -t outer "$@" || exit 1
+	sleep 0.2
+}
+
+screen()
+{
+	$OUTER capture-pane -pt outer
+}
+
+board()
+{
+	screen | grep -q "TODO .*実装 .*レビュー .*承認済み"
+}
+
+# What the right side shows: the active pane of the project session.
+right()
+{
+	$INNER capture-pane -p -t proj
+}
+
+current()
+{
+	$INNER display -p -t proj "$1"
+}
+
+windows()
+{
+	$INNER list-windows -t proj -F x | wc -l
+}
+
+# The card the window on the right belongs to, as "kind id".
+shown()
+{
+	current '#{@card_kind} #{@card_id}'
+}
+
+typed()
+{
+	pid=$(current '#{pane_pid}')
+	grep -q "$1" "$HOME/in-$pid" 2>/dev/null
+}
+
+cards()
+{
+	printf '{"event":"cards","project":"1","banner":null,"cards":[%s]}\n' \
+	    "$1" >"$DIR/event.json.new"
+	mv "$DIR/event.json.new" "$DIR/event.json"
+}
+
+issue()
+{
+	printf '{"number":%s,"kind":"issue","title":"%s","column":"implementation","issues":[],"pending":null,"failed":null}' \
+	    "$1" "$2"
+}
+
+pr()
+{
+	printf '{"number":%s,"kind":"pr","title":"%s","column":"%s","issues":[%s],"pending":null,"failed":null}' \
+	    "$1" "$2" "$3" "$4"
+}
+
+cat >"$DIR/fake-github.py" <<'EOF'
+import os, socket, sys, threading, time
+path, event, requests = sys.argv[1:4]
+srv = socket.socket(socket.AF_UNIX)
+srv.bind(path)
+srv.listen()
+def serve(conn):
+    f = conn.makefile("rwb", buffering=0)
+    try:
+        for line in f:
+            if b'"subscribe"' in line:
+                threading.Thread(target=push, args=(f,), daemon=True).start()
+            else:
+                with open(requests, "ab") as r:
+                    r.write(line)
+                f.write(b'{"ok":true}\n')
+    except OSError:
+        pass
+def push(f):
+    last = None
+    while True:
+        try:
+            st = os.stat(event).st_mtime_ns
+            if st != last:
+                last = st
+                f.write(open(event, "rb").read().replace(b"\n", b"") + b"\n")
+        except OSError:
+            return
+        time.sleep(0.05)
+while True:
+    c, _ = srv.accept()
+    threading.Thread(target=serve, args=(c,), daemon=True).start()
+EOF
+
+cards ""
+: >"$DIR/requests"
+python3 "$DIR/fake-github.py" "$AMUX_GITHUB_SOCKET" "$DIR/event.json" "$DIR/requests" &
+FAKE_PID=$!
+$TEST_AMUX_TODO serve &
+TODO_PID=$!
+wait_for '[ -S "$SOCKET" ] && [ -S "$AMUX_GITHUB_SOCKET" ]' "servers did not start"
+
+$INNER new-session -d -s main -x 160 -y 16 "exec sleep 100" || exit 1
+$INNER set -g status-interval 0 || exit 1
+$INNER set -g default-shell "$DIR/bin/fakesh" || exit 1
+$INNER project add "$HOME/proj" || fail "project add failed"
+wait_for '$INNER has-session -t proj 2>/dev/null' "no proj session"
+$OUTER new-session -d -s outer -x 160 -y 16 "$INNER attach -t proj" || exit 1
+$OUTER set -g status off || exit 1
+wait_for 'board' "the board is not shown"
+
+ID=$($TEST_AMUX_TODO add 1 "first todo" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+wait_for 'right | grep -q "first todo"' "the TODO's details are not shown"
+
+pid()
+{
+	current '#{pane_pid}'
+}
+
+# The argument after the given one in a claude's arguments.
+arg()
+{
+	sed -n "/^$2\$/{n;p;q;}" "$HOME/args-$1"
+}
+
+# Send one request to amux-todo, as amux and the hooks do.
+todo_call()
+{
+	python3 -c '
+import socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.connect(sys.argv[1])
+s.sendall(sys.argv[2].encode() + b"\n")
+print(s.makefile().readline(), end="")
+' "$SOCKET" "$1"
+}
+
+# The column the given text starts at on the screen.
+column()
+{
+	screen | python3 -c '
+import sys
+for line in sys.stdin:
+    i = line.find(sys.argv[1])
+    if i != -1:
+        print(len(line[:i]))
+        break
+' "$1"
+}
+
+dialog()
+{
+	screen | grep -q "新しい会話を始める"
+}
+
+# Enter starts the card's first conversation with a session id of its own.
+keys Enter
+wait_for '[ "$(shown)" = "todo $ID" ]' "Enter did not open the TODO's window"
+A=$(pid)
+wait_for '[ -f "$HOME/args-$A" ]' "the first claude did not start"
+SA=$(arg "$A" --session-id)
+echo "$SA" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$' ||
+	fail "claude was not started with a session id: $(cat "$HOME/args-$A")"
+grep -q conversation-title "$HOME/args-$A" ||
+	fail "the hooks do not give the first prompt to amux-todo"
+keys C-]
+wait_for 'board' "C-] does not go back to the board"
+
+# m opens the dialog in the middle, over the board, on the new conversation.
+keys m
+wait_for 'dialog' "m does not open the dialog"
+board || fail "the board is not shown behind the dialog"
+[ "$(column "新しい会話を始める")" -gt 20 ] ||
+	fail "the dialog is not in the middle of the screen"
+screen | grep -q "シェルを開く" || fail "the dialog has no shell row"
+screen | grep -q "Claude Code" || fail "the dialog does not list the conversation"
+screen | grep -q "GitHub に任せる" && fail "the dialog still has GitHub に任せる"
+screen | grep -q "Esc 閉じる" || fail "the status line does not show the dialog's keys"
+
+# Rows have no keys of their own: n does not start a conversation.
+keys n
+[ "$(windows)" -eq 2 ] || fail "n started a conversation from the dialog"
+dialog || fail "n closed the dialog"
+
+# Escape closes it and the card stays selected.
+keys Escape
+wait_for '! dialog' "Escape did not close the dialog"
+board || fail "Escape did not go back to the board"
+screen | grep -q "Esc 閉じる" && fail "the status line still shows the dialog's keys"
+right | grep -q "first todo" && [ "$(shown)" = "todo $ID" ] ||
+	fail "the card is not selected after Escape"
+
+# The first prompt names the conversation.
+printf '{"session_id":"%s","hook_event_name":"UserPromptSubmit","prompt":"一覧の列幅を直す\\n詳しく"}' \
+    "$SA" | $TEST_AMUX_TODO conversation-title >/dev/null ||
+	fail "conversation-title failed"
+$INNER set -w -t "$($INNER list-windows -t proj -F '#{window_id} #{pane_pid}' |
+    awk -v p="$A" '$2 == p { print $1 }')" @ai_state replied || exit 1
+keys m
+wait_for 'screen | grep "一覧の列幅を直す" | grep -q "返答済み"' \
+	"the conversation row does not show its title and state"
+screen | grep -q "詳しく" && fail "the title is more than the first line"
+
+# Enter on the conversation row goes into its open window.
+keys j j Enter
+wait_for '! dialog && [ "$(pid)" = "$A" ]' "Enter did not go into the conversation"
+keys -l "a-one"
+wait_for 'typed a-one' "keys do not reach the conversation"
+keys C-]
+wait_for 'board' "C-] does not go back to the board"
+
+# The conversation ends: its window closes, but the dialog still lists it, and
+# Enter resumes it in the project folder.
+kill "$A"
+wait_for '[ "$(windows)" -eq 1 ]' "the ended conversation did not close"
+keys m
+wait_for 'screen | grep -q "一覧の列幅を直す"' "the ended conversation is not listed"
+screen | grep "一覧の列幅を直す" | grep -q "返答済み" &&
+	fail "the ended conversation still shows a state"
+keys j j Enter
+wait_for '[ "$(windows)" -eq 2 ] && [ "$(shown)" = "todo $ID" ]' \
+	"Enter did not resume the ended conversation"
+R=$(pid)
+wait_for '[ -f "$HOME/args-$R" ]' "the resumed claude did not start"
+[ "$(arg "$R" --resume)" = "$SA" ] ||
+	fail "the conversation was not resumed by its id: $(cat "$HOME/args-$R")"
+[ "$(cat "$HOME/cwd-$R")" = "$PROJ" ] || fail "the resume is not in the project folder"
+keys C-]
+wait_for 'board' "C-] does not go back to the board"
+
+# A card that has never opened a conversation in this server still lists its
+# past ones, kept by amux-todo.
+$OUTER kill-server
+$INNER kill-server
+wait_for '! $INNER has-session 2>/dev/null' "the server did not stop"
+$INNER new-session -d -s main -x 160 -y 16 "exec sleep 100" || exit 1
+$INNER set -g status-interval 0 || exit 1
+$INNER set -g default-shell "$DIR/bin/fakesh" || exit 1
+$INNER project add "$HOME/proj" || fail "project add failed after restart"
+wait_for '$INNER has-session -t proj 2>/dev/null' "no proj session after restart"
+$OUTER new-session -d -s outer -x 160 -y 16 "$INNER attach -t proj" || exit 1
+$OUTER set -g status off || exit 1
+wait_for 'board' "the board is not shown after restart"
+[ "$(windows)" -eq 1 ] || fail "the card has a conversation window after restart"
+keys m
+wait_for 'screen | grep -q "一覧の列幅を直す"' \
+	"a card with no window does not list its past conversation"
+keys Escape
+
+# Many conversations: the newest five, and a row for all of them after them.
+for i in 1 2 3 4 5 6; do
+	todo_call "{\"op\":\"add_conversation\",\"project_id\":1,\"kind\":\"todo\",\"number\":$ID,\"session_id\":\"00000000-0000-4000-8000-00000000000$i\",\"created_at\":$(($(date +%s) - 7200 - i))}" |
+	    grep -q '"ok":true' || fail "add_conversation failed"
+	todo_call "{\"op\":\"set_conversation_title\",\"session_id\":\"00000000-0000-4000-8000-00000000000$i\",\"title\":\"old-$i\"}" >/dev/null
+done
+keys m
+wait_for 'screen | grep -q "すべての会話（7件）"' "the dialog does not offer all the conversations"
+screen | grep -q "old-5" && fail "the dialog lists more than the newest few"
+screen | grep -q "2時間前" || fail "the conversation rows do not show how long ago"
+keys j j j j j j j Enter
+wait_for 'screen | grep -q "old-6"' "the row for all does not list all the conversations"
+keys Escape
+wait_for '! screen | grep -q "old-"' "Escape did not close the list of all"
+
+# An Issue offers close and its column's states; a PR also approve and merge.
+cards "$(issue 3 "Add login")"
+wait_for 'screen | grep -q "Add login"' "the Issue card is not shown"
+keys l
+wait_for 'right | grep -q "Add login"' "the Issue card is not selected"
+keys m
+wait_for 'screen | grep -q "クローズ"' "the Issue does not offer close"
+screen | grep -q "#3 Add login" || fail "the dialog does not name the card"
+screen | grep -q "実装中" || fail "the Issue does not offer its column's states"
+screen | grep -Eq "マージ|Approve" && fail "the Issue offers PR actions"
+keys Escape
+
+cards "$(pr 7 "Linked pr" review "")"
+wait_for 'screen | grep -q "Linked pr"' "the PR card is not shown"
+keys l
+wait_for 'right | grep -q "Linked pr"' "the PR card is not selected"
+keys m
+wait_for 'screen | grep -q "Approve"' "the PR does not offer approve"
+screen | grep -q "マージ" || fail "the PR does not offer merge"
+screen | grep -q "GitHub に任せる" && fail "the PR still has GitHub に任せる"
+# From the new conversation row: new, shell, then Approve, マージ.
+keys j j j Enter
+wait_for '! dialog' "Enter on マージ did not close the dialog"
+wait_for 'grep -q "\"merge\"" "$DIR/requests" && grep -q "\"number\":7" "$DIR/requests"' \
+	"Enter on マージ did not merge the PR"
+
+exit 0
