@@ -1,0 +1,1031 @@
+/*
+ * Card windows and the agents started in them: Claude, Codex and Pi.
+ */
+
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+
+#include <dirent.h>
+#include <errno.h>
+#include <event.h>
+#include <limits.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#ifdef __APPLE__
+#include <libproc.h>
+#endif
+
+#include "tmux.h"
+#include "todo.h"
+
+static struct winlink *todo_view_window(struct session *, struct client *);
+static int	todo_card_exists(struct session *, struct todo_card *);
+static char	*todo_amux_path(void);
+static char	*todo_hook_command(const char *, const char *);
+static char	*todo_claude_settings(const char *, int64_t,
+		    const struct todo_card *);
+static char	*todo_uuid(void);
+static char *
+todo_codex_hook_command(const char *state);
+static int
+todo_codex_hook_found(struct json_node *event);
+static void
+todo_codex_hook_add(struct json_node *event, const char *state);
+static void	todo_codex_hooks(struct client *);
+static char	*todo_pi_extension(void);
+static char *
+todo_toml_escape(const char *s);
+static char *
+todo_card_context(struct session *s, struct todo_card *card);
+static void
+todo_codex_option(char **option, const char *escaped);
+static char	*todo_helper_path(const char *);
+
+int
+todo_window_card(struct window *w, struct todo_card *card)
+{
+	const char	*value, *errstr;
+	u_int		 i;
+
+	if (options_get_only(w->options, "@card_kind") == NULL ||
+	    options_get_only(w->options, "@card_id") == NULL)
+		return (0);
+	value = options_get_string(w->options, "@card_kind");
+	for (i = 0; i < nitems(todo_card_kind_names); i++) {
+		if (strcmp(value, todo_card_kind_names[i]) == 0)
+			break;
+	}
+	if (i == nitems(todo_card_kind_names))
+		return (0);
+	card->kind = i;
+	value = options_get_string(w->options, "@card_id");
+	card->id = strtonum(value, 0, LLONG_MAX, &errstr);
+	return (errstr == NULL);
+}
+
+/*
+ * The windows of a card, newest first. A PR counts the windows of its linked
+ * Issues as its own, because the Issue's card turned into the PR's card. A PR
+ * without its own windows still uses the lowest-numbered Issue's first.
+ */
+u_int
+todo_card_windows(struct session *s, struct todo_card *card,
+    const struct github_card *gc, struct winlink ***wlp)
+{
+	struct winlink		*wl, **list = NULL, *swap;
+	struct todo_card	 card1;
+	int64_t			 lowest = 0;
+	u_int			 n = 0, i, j, m;
+	int			 own = 0;
+
+	RB_FOREACH(wl, winlinks, &s->windows) {
+		if (!todo_window_card(wl->window, &card1))
+			continue;
+		if (card1.kind == card->kind && card1.id == card->id)
+			own = 1;
+		else {
+			/* A PR also counts its linked Issues' windows. */
+			if (card->kind != TODO_CARD_PR || gc == NULL ||
+			    card1.kind != TODO_CARD_ISSUE)
+				continue;
+			for (i = 0; i < gc->nissues; i++) {
+				if (gc->issues[i] == card1.id)
+					break;
+			}
+			if (i == gc->nissues)
+				continue;
+			if (lowest == 0 || card1.id < lowest)
+				lowest = card1.id;
+		}
+		list = xreallocarray(list, n + 1, sizeof *list);
+		list[n++] = wl;
+	}
+	/* Window ids are handed out in creation order and never reused. */
+	for (i = 1; i < n; i++) {
+		swap = list[i];
+		for (j = i; j > 0 && list[j - 1]->window->id < swap->window->id;
+		    j--)
+			list[j] = list[j - 1];
+		list[j] = swap;
+	}
+	if (card->kind == TODO_CARD_PR && !own && lowest != 0) {
+		/* The lowest-numbered Issue's windows come first. */
+		m = 0;
+		for (i = 0; i < n; i++) {
+			if (!todo_window_card(list[i]->window, &card1) ||
+			    card1.kind != TODO_CARD_ISSUE ||
+			    card1.id != lowest)
+				continue;
+			swap = list[i];
+			for (j = i; j > m; j--)
+				list[j] = list[j - 1];
+			list[m++] = swap;
+		}
+	}
+	*wlp = list;
+	return (n);
+}
+
+int
+todo_selected_card(struct client *c, struct todo_card *card, struct todo **tp,
+    struct github_card *gc)
+{
+	struct todo	*t;
+
+	*tp = NULL;
+	if (c->todo_column == 0) {
+		if ((t = todo_selected(c)) == NULL)
+			return (0);
+		*tp = t;
+		card->kind = TODO_CARD_TODO;
+		card->id = t->id;
+		return (1);
+	}
+	todo_clamp_selection(c);
+	if (!github_card_at(c->session, c->todo_column, c->todo_row, gc))
+		return (0);
+	card->kind = gc->is_pr ? TODO_CARD_PR : TODO_CARD_ISSUE;
+	card->id = gc->number;
+	return (1);
+}
+
+/* The newest window of a card, the one the right side and Enter use. */
+struct winlink *
+todo_card_window(struct session *s, struct todo_card *card,
+    const struct github_card *gc)
+{
+	struct winlink	**wlp, *wl = NULL;
+	u_int		 n;
+
+	n = todo_card_windows(s, card, gc, &wlp);
+	if (n != 0)
+		wl = wlp[0];
+	free(wlp);
+	return (wl);
+}
+
+/* The window showing the selected card's details, made on first use. */
+static struct winlink *
+todo_view_window(struct session *s, struct client *c)
+{
+	struct winlink		*wl;
+	struct spawn_context	 sc = { 0 };
+	char			*cause = NULL;
+
+	RB_FOREACH(wl, winlinks, &s->windows) {
+		if (options_get_only(wl->window->options, "@card_view") != NULL)
+			return (wl);
+	}
+	sc.s = s;
+	sc.tc = c;
+	sc.idx = -1;
+	sc.flags = SPAWN_EMPTY|SPAWN_DETACHED;
+	if ((wl = spawn_window(&sc, &cause)) == NULL) {
+		free(cause);
+		return (NULL);
+	}
+	options_set_string(wl->window->options, "@card_view", 0, "1");
+	return (wl);
+}
+
+/*
+ * Show the selected card on the right: its window, or its details. Only looks
+ * at what amux already holds; the keys stay on the board.
+ */
+void
+todo_show_card(struct client *c)
+{
+	struct session		*s = c->session;
+	struct winlink		*wl;
+	struct todo_card	 card;
+	struct todo		*t;
+	struct github_card	 gc;
+	int64_t			 project_id;
+	int			 found;
+
+	if (s == NULL || !todo_project_id(s, &project_id) ||
+	    todo_others_typing(s, c))
+		return;
+	found = todo_selected_card(c, &card, &t, &gc);
+	wl = found ? todo_card_window(s, &card, &gc) : NULL;
+	if (wl == NULL) {
+		if ((wl = todo_view_window(s, c)) == NULL)
+			return;
+		todo_draw_view(s, wl, found ? &card : NULL, t, &gc,
+		    c->todo_column);
+	}
+	if (session_set_current(s, wl) == 0) {
+		wl->window->latest = c;
+		recalculate_sizes();
+		server_redraw_session(s);
+	}
+}
+
+/* Show the selected card unless the client's keys are in a window. */
+void
+todo_show(struct client *c)
+{
+	if (!todo_typing(c))
+		todo_show_card(c);
+}
+
+static int
+todo_card_exists(struct session *s, struct todo_card *card)
+{
+	struct todo_project	*p;
+	struct todo		*t;
+	int64_t			 project_id;
+
+	if (card->kind != TODO_CARD_TODO)
+		return (github_card_exists(s, card->kind == TODO_CARD_PR,
+		    card->id));
+	/* Until amux-todo sends the list, keep every TODO's window. */
+	if (!todo_project_id(s, &project_id) ||
+	    (p = todo_find_project(project_id)) == NULL || !p->has_todos)
+		return (1);
+	TAILQ_FOREACH(t, &p->todos, entry) {
+		if (t->id == card->id)
+			return (1);
+	}
+	return (0);
+}
+
+/*
+ * Close the windows of cards that left the board. A window a client entered
+ * stays until that client's keys come back to the board.
+ */
+void
+todo_close_gone(struct session *s)
+{
+	struct winlink		 *wl;
+	struct client		 *c;
+	struct todo_card	  card;
+	struct window		**gone = NULL;
+	u_int			  n = 0, i;
+	int64_t			  project_id;
+
+	if (s == NULL || !todo_project_id(s, &project_id))
+		return;
+	RB_FOREACH(wl, winlinks, &s->windows) {
+		if (!todo_window_card(wl->window, &card) ||
+		    todo_card_exists(s, &card))
+			continue;
+		TAILQ_FOREACH(c, &clients, entry) {
+			if (c->session == s && (c->flags & CLIENT_TODO_WINDOW) &&
+			    c->todo_window == wl->window->id)
+				break;
+		}
+		if (c != NULL)
+			continue;
+		gone = xreallocarray(gone, n + 1, sizeof *gone);
+		gone[n++] = wl->window;
+	}
+	/* Keep a window so the session survives the last card window. */
+	if (n != 0)
+		todo_view_window(s, NULL);
+	for (i = 0; i < n; i++)
+		server_kill_window(gone[i], 0);
+	free(gone);
+}
+
+/* Whether the window is the board's preview: a card's window or details. */
+int
+todo_preview_window(struct window *w)
+{
+	struct todo_card	card;
+
+	return (options_get_only(w->options, "@card_view") != NULL ||
+	    todo_window_card(w, &card));
+}
+
+/* The absolute path of the running amux, or NULL. */
+char *
+todo_self_path(void)
+{
+	char	path[PATH_MAX];
+#ifdef __APPLE__
+	if (proc_pidpath(getpid(), path, sizeof path) > 0)
+		return (xstrdup(path));
+#elif defined(__linux__)
+	ssize_t	n;
+
+	n = readlink("/proc/self/exe", path, sizeof path - 1);
+	if (n > 0) {
+		path[n] = '\0';
+		return (xstrdup(path));
+	}
+#endif
+	return (NULL);
+}
+
+/* A program installed next to amux, or NULL. */
+char *
+todo_sibling_path(const char *name)
+{
+	char	*self, *slash, *path;
+
+	if ((self = todo_self_path()) == NULL)
+		return (NULL);
+	if ((slash = strrchr(self, '/')) != NULL)
+		*slash = '\0';
+	xasprintf(&path, "%s/%s", self, name);
+	free(self);
+	if (access(path, X_OK) == 0)
+		return (path);
+	free(path);
+	return (NULL);
+}
+
+static char *
+todo_amux_path(void)
+{
+	char	*path;
+
+	if ((path = todo_self_path()) != NULL)
+		return (path);
+	return (xstrdup(getprogname()));
+}
+
+static char *
+todo_hook_command(const char *amux, const char *state)
+{
+	char	*command;
+
+	xasprintf(&command, "'%s' set -w -t \"$AMUX_PANE\" @ai_state %s",
+	    amux, state);
+	return (command);
+}
+
+/*
+ * Claude Code's hooks: the AI state for the card, the first prompt names
+ * the conversation in amux-todo, and SessionStart replaces the window's
+ * conversation when /clear or /resume starts another one. The hook is told
+ * which card it belongs to.
+ */
+static char *
+todo_claude_settings(const char *amux, int64_t project_id,
+    const struct todo_card *card)
+{
+	char	*command, *working, *title, *waiting, *stop, *settings;
+	char	*session_set, *session_record;
+	char	*path;
+
+	command = todo_hook_command(amux, "working");
+	working = todo_json_escape(command);
+	free(command);
+	if ((path = todo_helper_path("amux-todo")) == NULL)
+		path = xstrdup("amux-todo");
+	xasprintf(&command, "'%s' conversation-title %lld %s %lld || true", path,
+	    (long long)project_id, todo_card_kind_names[card->kind],
+	    (long long)card->id);
+	free(path);
+	title = todo_json_escape(command);
+	free(command);
+	if ((path = todo_helper_path("amux-todo")) == NULL)
+		path = xstrdup("amux-todo");
+	xasprintf(&command, "'%s' conversation-session %lld %s %lld || true", path,
+	    (long long)project_id, todo_card_kind_names[card->kind],
+	    (long long)card->id);
+	free(path);
+	session_record = todo_json_escape(command);
+	free(command);
+	xasprintf(&command,
+	    "if [ -n \"${AMUX_PANE-}\" ] && [ -n \"${AMUX_BIN-}\" ]; then "
+	    "input=$(cat); "
+	    "src=$(printf '%%s\\n' \"$input\" | sed -n "
+	    "'s/.*\"source\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p'); "
+	    "case \"$src\" in startup|clear|resume) "
+	    "new=$(printf '%%s\\n' \"$input\" | sed -n "
+	    "'s/.*\"session_id\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p'); "
+	    "[ -z \"$new\" ] || \"$AMUX_BIN\" set -w -t \"$AMUX_PANE\" "
+	    "@conversation \"$new\" >/dev/null 2>&1;; esac; fi; :");
+	session_set = todo_json_escape(command);
+	free(command);
+	command = todo_hook_command(amux, "waiting");
+	waiting = todo_json_escape(command);
+	free(command);
+	xasprintf(&command, "if grep -q '\"background_tasks\":\\[{'; "
+	    "then s=working; else s=replied; fi; "
+	    "'%s' set -w -t \"$AMUX_PANE\" @ai_state \"$s\"", amux);
+	stop = todo_json_escape(command);
+	free(command);
+
+	xasprintf(&settings,
+	    "{\"hooks\":{"
+	    "\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\","
+	    "\"command\":\"%s\"},{\"type\":\"command\","
+	    "\"command\":\"%s\",\"async\":true}]}],"
+	    "\"SessionStart\":[{\"hooks\":[{\"type\":\"command\","
+	    "\"command\":\"%s\"},{\"type\":\"command\","
+	    "\"command\":\"%s\",\"async\":true}]}],"
+	    "\"Notification\":[{\"matcher\":\"permission_prompt\","
+	    "\"hooks\":[{\"type\":\"command\","
+	    "\"command\":\"%s\"}]}],"
+	    "\"Stop\":[{\"hooks\":[{\"type\":\"command\","
+	    "\"command\":\"%s\"}]}]}}", working, title, session_set,
+	    session_record, waiting, stop);
+	free(working);
+	free(title);
+	free(session_set);
+	free(session_record);
+	free(waiting);
+	free(stop);
+	return (settings);
+}
+
+/* A random (version 4) UUID, the session id Claude Code is started with. */
+static char *
+todo_uuid(void)
+{
+	u_char	 b[16];
+	char	*out;
+
+	arc4random_buf(b, sizeof b);
+	b[6] = (b[6] & 0x0f) | 0x40;
+	b[8] = (b[8] & 0x3f) | 0x80;
+	xasprintf(&out, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-"
+	    "%02x%02x%02x%02x%02x%02x", b[0], b[1], b[2], b[3], b[4], b[5],
+	    b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+	return (out);
+}
+
+/* A Codex hook that only does anything inside an amux card pane. */
+static char *
+todo_codex_hook_command(const char *state)
+{
+	char	*command;
+
+	xasprintf(&command,
+	    "[ -n \"${AMUX_PANE-}\" ] && [ -n \"${AMUX_BIN-}\" ] && "
+	    "\"$AMUX_BIN\" set -w -t \"$AMUX_PANE\" @ai_state %s "
+	    ">/dev/null 2>&1; cat >/dev/null 2>&1; :", state);
+	return (command);
+}
+
+/* Whether a Codex event already holds one of amux's hooks. */
+static int
+todo_codex_hook_found(struct json_node *event)
+{
+	struct json_node	*group, *hooks, *hook;
+	const char		*command;
+
+	for (group = json_array_first(event); group != NULL;
+	    group = json_array_next(group)) {
+		if (json_find_array(group, "hooks", &hooks, NULL) != 0)
+			continue;
+		for (hook = json_array_first(hooks); hook != NULL;
+		    hook = json_array_next(hook)) {
+			if (json_find_string(hook, "command", &command,
+			    NULL) == 0 && strstr(command, "AMUX_PANE") != NULL)
+				return (1);
+		}
+	}
+	return (0);
+}
+
+static void
+todo_codex_hook_add(struct json_node *event, const char *state)
+{
+	struct json_node	*group, *hooks, *hook;
+	char			*command;
+
+	command = todo_codex_hook_command(state);
+	group = json_add_object(event, NULL);
+	hooks = json_add_array(group, "hooks");
+	hook = json_add_object(hooks, NULL);
+	json_add_string(hook, "type", "command");
+	json_add_string(hook, "command", command);
+	free(command);
+}
+
+/*
+ * Add amux's hooks to ~/.codex/hooks.json, keeping the user's own. A file
+ * that cannot be read as JSON is left alone and reported.
+ */
+static void
+todo_codex_hooks(struct client *c)
+{
+	static const struct {
+		const char	*event;
+		const char	*state;
+	} events[] = {
+		{ "UserPromptSubmit", "working" },
+		{ "PermissionRequest", "waiting" },
+		{ "Stop", "replied" }
+	};
+	const char		*home = find_home();
+	struct json_node	*root, *hooks, *event;
+	char			*dir, *path, *input, *output;
+	u_int			 i;
+	int			 changed = 0;
+
+	if (home == NULL)
+		return;
+	xasprintf(&dir, "%s/.codex", home);
+	xasprintf(&path, "%s/hooks.json", dir);
+	input = todo_read_file(path);
+	if (input == NULL) {
+		if (access(path, F_OK) == 0)
+			goto unreadable;
+		todo_make_dir(dir);
+		root = json_parse("{\"hooks\":{}}", NULL);
+	} else {
+		root = json_parse(input, NULL);
+		free(input);
+		if (root == NULL)
+			goto unreadable;
+	}
+	if (json_find_object(root, "hooks", &hooks, NULL) != 0) {
+		if (json_find(root, "hooks") != NULL)
+			goto unreadable_root;
+		hooks = json_add_object(root, "hooks");
+	}
+	for (i = 0; i < nitems(events); i++) {
+		event = json_find(hooks, events[i].event);
+		if (event == NULL)
+			event = json_add_array(hooks, events[i].event);
+		else if (json_get_array(event, &event) != 0)
+			goto unreadable_root;
+		if (todo_codex_hook_found(event))
+			continue;
+		todo_codex_hook_add(event, events[i].state);
+		changed = 1;
+	}
+	if (changed) {
+		output = json_to_string(root);
+		if (todo_write_file(path, output) != 0)
+			log_debug("could not write %s", path);
+		free(output);
+	}
+	json_destroy_node(root);
+	goto out;
+
+unreadable_root:
+	json_destroy_node(root);
+unreadable:
+	if (c != NULL) {
+		status_message_set(c, -1, 1, 0, 0,
+		    "codex hooks not readable: %s", path);
+	}
+out:
+	free(path);
+	free(dir);
+}
+
+/* The Pi extension that reports the agent's state as OSC 7501. */
+static char *
+todo_pi_extension(void)
+{
+	static const char extension[] =
+	    "import type { ExtensionAPI } from "
+	    "\"@earendil-works/pi-coding-agent\";\n"
+	    "\n"
+	    "function report(state: string): void {\n"
+	    "\tprocess.stdout.write(`\\x1b]7501;state=${state}:app=pi"
+	    "\\x1b\\\\`);\n"
+	    "}\n"
+	    "\n"
+	    "export default function (pi: ExtensionAPI) {\n"
+	    "\tlet running = false;\n"
+	    "\tpi.on(\"agent_start\", async () => {\n"
+	    "\t\trunning = true;\n"
+	    "\t\treport(\"working\");\n"
+	    "\t});\n"
+	    "\tpi.on(\"ui_prompt_start\", async () => {\n"
+	    "\t\treport(\"blocked\");\n"
+	    "\t});\n"
+	    "\tpi.on(\"ui_prompt_end\", async () => {\n"
+	    "\t\treport(running ? \"working\" : \"done\");\n"
+	    "\t});\n"
+	    "\tpi.on(\"agent_settled\", async () => {\n"
+	    "\t\trunning = false;\n"
+	    "\t\treport(\"done\");\n"
+	    "\t});\n"
+	    "}\n";
+	const char *home = find_home();
+	char	*dir, *path, *old;
+
+	if (home == NULL)
+		return (NULL);
+	xasprintf(&dir, "%s/.local/state/amux", home);
+	todo_make_dir(dir);
+	xasprintf(&path, "%s/pi-extension.ts", dir);
+	free(dir);
+	old = todo_read_file(path);
+	if (old == NULL || strcmp(old, extension) != 0) {
+		if (todo_write_file(path, extension) != 0)
+			log_debug("could not write %s", path);
+	}
+	free(old);
+	return (path);
+}
+
+/* Give the client's keys to a card's window, and show it. */
+void
+todo_enter(struct client *c, struct winlink *wl)
+{
+	struct session	*s = c->session;
+
+	if (session_set_current(s, wl) == 0)
+		server_redraw_session(s);
+	s->curw->window->latest = c;
+	recalculate_sizes();
+	c->flags |= (CLIENT_TODO_WINDOW|CLIENT_REDRAWSTATUS);
+	c->todo_window = wl->window->id;
+}
+
+/* Escape a string as the inside of a TOML basic string. */
+static char *
+todo_toml_escape(const char *s)
+{
+	struct evbuffer	*buffer;
+	char		*out;
+	u_char		 c;
+
+	buffer = evbuffer_new();
+	if (buffer == NULL)
+		fatalx("out of memory");
+	for (; *s != '\0'; s++) {
+		c = (u_char)*s;
+		switch (c) {
+		case '"':
+			evbuffer_add(buffer, "\\\"", 2);
+			break;
+		case '\\':
+			evbuffer_add(buffer, "\\\\", 2);
+			break;
+		case '\b':
+			evbuffer_add(buffer, "\\b", 2);
+			break;
+		case '\f':
+			evbuffer_add(buffer, "\\f", 2);
+			break;
+		case '\n':
+			evbuffer_add(buffer, "\\n", 2);
+			break;
+		case '\r':
+			evbuffer_add(buffer, "\\r", 2);
+			break;
+		case '\t':
+			evbuffer_add(buffer, "\\t", 2);
+			break;
+		default:
+			if (c < 0x20 || c == 0x7f)
+				evbuffer_add_printf(buffer, "\\u%04x", c);
+			else
+				evbuffer_add(buffer, s, 1);
+			break;
+		}
+	}
+	out = xmemdup(EVBUFFER_DATA(buffer), EVBUFFER_LENGTH(buffer));
+	evbuffer_free(buffer);
+	return (out);
+}
+
+/*
+ * Tell an agent which Issue, PR or TODO its conversation is for, and in which
+ * folder to work. NULL when the project or the card is not known yet.
+ */
+static char *
+todo_card_context(struct session *s, struct todo_card *card)
+{
+	struct todo_project	*p;
+	struct github_card	 gc;
+	const char		*repo, *title;
+	char			*dir, *out;
+	int64_t			 project_id;
+	u_int			 column;
+	int			 found = 0;
+
+	if (!todo_project_id(s, &project_id))
+		return (NULL);
+	if ((p = todo_find_project(project_id)) == NULL || p->dir == NULL)
+		return (NULL);
+	dir = todo_short_dir(p->dir);
+	out = NULL;
+	if (card->kind == TODO_CARD_TODO) {
+		title = todo_todo_title(project_id, card->id);
+		if (title != NULL) {
+			xasprintf(&out, "対象: TODO「%s」\n"
+			    "プロジェクトのフォルダ: %s", title, dir);
+		}
+	} else if ((repo = github_repo(project_id)) != NULL) {
+		if (card->kind == TODO_CARD_PR) {
+			found = github_card_find(project_id, 1, card->id,
+			    &gc);
+		} else {
+			found = todo_api_github_find(s, 0, card->id, &gc,
+			    &column);
+		}
+		if (found && gc.title != NULL) {
+			if (card->kind == TODO_CARD_PR) {
+				xasprintf(&out, "対象: %s の PR #%lld\n"
+				    "タイトル: %s\n"
+				    "URL: https://github.com/%s/pull/%lld\n"
+				    "プロジェクトのフォルダ: %s\n"
+				    "PRのブランチで作業を行う", repo,
+				    (long long)card->id, gc.title, repo,
+				    (long long)card->id, dir);
+			} else {
+				xasprintf(&out, "対象: %s の Issue #%lld\n"
+				    "タイトル: %s\n"
+				    "URL: https://github.com/%s/issues/%lld\n"
+				    "プロジェクトのフォルダ: %s\n"
+				    "worktreeを切って実装を行う", repo,
+				    (long long)card->id, gc.title, repo,
+				    (long long)card->id, dir);
+			}
+		}
+	}
+	free(dir);
+	return (out);
+}
+
+/*
+ * The -c developer_instructions value for Codex: the card's text after the
+ * one already in ~/.codex/config.toml, which -c would otherwise replace. Only
+ * a one-line basic string there is kept.
+ */
+static void
+todo_codex_option(char **option, const char *escaped)
+{
+	const char	*home = find_home();
+	char		*path, *input = NULL, *line, *next, *cp, *end;
+	char		*kept = NULL;
+
+	if (home != NULL) {
+		xasprintf(&path, "%s/.codex/config.toml", home);
+		input = todo_read_file(path);
+		free(path);
+	}
+	for (next = input; next != NULL && kept == NULL;) {
+		line = strsep(&next, "\n");
+		if (*line == '[')
+			break;
+		if (strncmp(line, "developer_instructions", 22) != 0)
+			continue;
+		cp = strchr(line, '"');
+		end = strrchr(line, '"');
+		if (cp != NULL && end != NULL && end > cp)
+			kept = xstrndup(cp + 1, end - cp - 1);
+	}
+	free(input);
+	if (kept != NULL && *kept != '\0') {
+		xasprintf(option, "developer_instructions=\"%s\\n\\n%s\"",
+		    kept, escaped);
+	} else
+		xasprintf(option, "developer_instructions=\"%s\"", escaped);
+	free(kept);
+}
+
+/*
+ * A new window for a card: an agent, or a shell when told to. Claude Code
+ * starts a new conversation with a session id of its own, or resumes the one
+ * given.
+ */
+struct winlink *
+todo_spawn_card_common(struct session *s, struct client *c,
+    struct cmdq_item *item, struct todo_card *card, int shell,
+    enum todo_agent agent, const char *prompt, const char *resume,
+    int detached)
+{
+	struct spawn_context		 sc = { 0 };
+	struct todo_project		*p;
+	struct environ			*env;
+	struct winlink			*wl;
+	int64_t				 project_id = 0;
+	char				*amux, *settings, *extension;
+	char				*cause = NULL, **argv = NULL;
+	char				*context = NULL, *escaped, *option;
+	char				*conversation = NULL;
+	u_int				 argc = 0;
+
+	todo_project_id(s, &project_id);
+	env = environ_create();
+	amux = todo_amux_path();
+	environ_set(env, "AMUX_BIN", 0, "%s", amux);
+	if (!shell) {
+		context = todo_card_context(s, card);
+		switch (agent) {
+		case TODO_AGENT_CLAUDE:
+			settings = todo_claude_settings(amux, project_id, card);
+			if (resume != NULL)
+				conversation = xstrdup(resume);
+			else
+				conversation = todo_uuid();
+			argv = xcalloc(10, sizeof *argv);
+			argv[argc++] = xstrdup("claude");
+			argv[argc++] = xstrdup(resume != NULL ? "--resume" :
+			    "--session-id");
+			argv[argc++] = xstrdup(conversation);
+			argv[argc++] = xstrdup("--settings");
+			argv[argc++] = settings;
+			if (context != NULL) {
+				argv[argc++] = xstrdup("--append-system-prompt");
+				argv[argc++] = xstrdup(context);
+			}
+			if (prompt != NULL) {
+				/* A prompt like "- do it" is not an option. */
+				if (*prompt == '-')
+					argv[argc++] = xstrdup("--");
+				argv[argc++] = xstrdup(prompt);
+			}
+			break;
+		/* Only schedules and the API give a prompt, to Claude Code. */
+		case TODO_AGENT_CODEX:
+			todo_codex_hooks(c);
+			argv = xcalloc(4, sizeof *argv);
+			argv[argc++] = xstrdup("codex");
+			if (context != NULL) {
+				escaped = todo_toml_escape(context);
+				todo_codex_option(&option, escaped);
+				free(escaped);
+				argv[argc++] = xstrdup("-c");
+				argv[argc++] = option;
+			}
+			break;
+		case TODO_AGENT_PI:
+			argv = xcalloc(6, sizeof *argv);
+			argv[0] = xstrdup("pi");
+			if ((extension = todo_pi_extension()) != NULL) {
+				argv[1] = xstrdup("-e");
+				argv[2] = extension;
+				argc = 3;
+			} else
+				argc = 1;
+			if (context != NULL) {
+				argv[argc++] = xstrdup("--append-system-prompt");
+				argv[argc++] = xstrdup(context);
+			}
+			break;
+		case TODO_AGENT_DSH_TUI:
+			argv = xcalloc(2, sizeof *argv);
+			argv[0] = xstrdup("dsh-tui");
+			argc = 1;
+			if (context != NULL) {
+				environ_set(env, "DSH_TUI_PERSONA", 0,
+				    "You are a coding agent.\n\n%s", context);
+			}
+			break;
+		case TODO_AGENT_COUNT:
+			break;
+		}
+	}
+	free(amux);
+	sc.item = item;
+	sc.s = s;
+	sc.tc = c;
+	sc.argc = argc;
+	sc.argv = argv;
+	sc.environ = env;
+	sc.idx = -1;
+	sc.cwd = s->cwd;
+	if (detached)
+		sc.flags = SPAWN_DETACHED;
+	wl = spawn_window(&sc, &cause);
+	cmd_free_argv(sc.argc, sc.argv);
+	environ_free(env);
+	free(context);
+	if (wl == NULL) {
+		if (item != NULL)
+			cmdq_error(item, "create window failed: %s", cause);
+		else
+			log_debug("create schedule window failed: %s", cause);
+		free(cause);
+		free(conversation);
+		return (NULL);
+	}
+	options_set_string(wl->window->options, "@card_kind", 0, "%s",
+	    todo_card_kind_names[card->kind]);
+	options_set_string(wl->window->options, "@card_id", 0, "%lld",
+	    (long long)card->id);
+	options_set_string(wl->window->options, "@card_pane", 0, "%u",
+	    wl->window->active->id);
+	if (shell)
+		options_set_string(wl->window->options, "@card_shell", 0, "1");
+	else {
+		if (agent == TODO_AGENT_CLAUDE) {
+			options_set_string(wl->window->options, "@conversation",
+			    0, "%s", conversation);
+			free(conversation);
+		}
+		options_set_string(wl->window->options, "@card_agent", 0, "%s",
+		    todo_agent_names[agent]);
+		/* An agent: a header with the AI mark, agent and title. */
+		options_set_number(wl->window->options, "pane-border-status",
+		    PANE_STATUS_TOP);
+		options_set_string(wl->window->options, "pane-border-format",
+		    0, "#{amux_agent_header}");
+		/* The pane needs its top row, as if set-option had been run. */
+		options_push_changes("pane-border-status");
+	}
+	/* The new conversation may be the card's newest AI state. */
+	if (todo_project_id(s, &project_id)) {
+		if ((p = todo_find_project(project_id)) != NULL)
+			todo_sort_todos(s, p);
+		github_cards_resort(project_id);
+	}
+	server_redraw_session_group(s);
+	return (wl);
+}
+
+struct winlink *
+todo_spawn_card(struct client *c, struct cmdq_item *item,
+    struct todo_card *card, int shell)
+{
+	return (todo_spawn_card_common(c->session, c, item, card, shell,
+	    todo_settings.agent, NULL, NULL, 0));
+}
+
+struct winlink *
+todo_spawn_card_agent(struct client *c, struct cmdq_item *item,
+    struct todo_card *card, enum todo_agent agent)
+{
+	return (todo_spawn_card_common(c->session, c, item, card, 0, agent,
+	    NULL, NULL, 0));
+}
+
+/* Start a schedule's conversation on a card without switching to it. */
+int
+todo_schedule_run(int64_t project_id, int kind, int64_t id,
+    const char *prompt, int hook, u_int *window_id)
+{
+	struct session	*s;
+	struct todo_card	 card;
+	struct winlink	*wl;
+
+	if ((s = todo_project_session(project_id)) == NULL || prompt == NULL)
+		return (0);
+	card.kind = (enum todo_card_kind)kind;
+	card.id = id;
+	wl = todo_spawn_card_common(s, NULL, NULL, &card, 0, TODO_AGENT_CLAUDE,
+	    prompt, NULL, 1);
+	if (wl == NULL)
+		return (0);
+	options_set_string(wl->window->options, "@schedule_run", 0, "%d",
+	    hook);
+	if (window_id != NULL)
+		*window_id = wl->window->id;
+	return (1);
+}
+
+static char *
+todo_helper_path(const char *name)
+{
+	const char	*path, *look;
+	char		*copy, *dir, *next;
+	char		*program;
+
+	if ((program = todo_sibling_path(name)) != NULL)
+		return (program);
+
+	path = getenv("PATH");
+	if (path == NULL)
+		return (NULL);
+	copy = xstrdup(path);
+	for (dir = copy; (next = strsep(&dir, ":")) != NULL; ) {
+		look = next;
+		if (*look == '\0')
+			look = ".";
+		xasprintf(&program, "%s/%s", look, name);
+		if (access(program, X_OK) == 0) {
+			free(copy);
+			return (program);
+		}
+		free(program);
+	}
+	free(copy);
+	return (NULL);
+}
+
+/*
+ * Not a job, so that job_kill_all leaves it running for the other amux
+ * servers in this HOME; it ends by itself when the last one disconnects.
+ */
+pid_t
+todo_spawn_helper(const char *name)
+{
+	char	*program;
+	pid_t	 pid;
+
+	if ((program = todo_helper_path(name)) == NULL)
+		return (-1);
+	switch (pid = fork()) {
+	case -1:
+		log_debug("could not start %s", name);
+		break;
+	case 0:
+		closefrom(STDERR_FILENO + 1);
+		execl(program, program, "serve", (char *)NULL);
+		_exit(127);
+	}
+	free(program);
+	return (pid);
+}

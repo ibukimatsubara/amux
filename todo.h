@@ -1,0 +1,391 @@
+/*
+ * Shared declarations of the todo*.c files.
+ */
+
+#ifndef TODO_H
+#define TODO_H
+
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+
+#include <dirent.h>
+#include <errno.h>
+#include <event.h>
+#include <limits.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#ifdef __APPLE__
+#include <libproc.h>
+#endif
+
+#include "tmux.h"
+
+/*
+ * These are shared by the todo*.c files; todo.h assumes tmux.h has
+ * already been included.
+ */
+
+/* TODO item status. */
+enum todo_status {
+	TODO_STATUS_TODO,
+	TODO_STATUS_DOING,
+	TODO_STATUS_DONE
+};
+
+/* The card a window belongs to: a TODO id, or an Issue or PR number. */
+enum todo_card_kind {
+	TODO_CARD_TODO,
+	TODO_CARD_ISSUE,
+	TODO_CARD_PR
+};
+
+extern const char *todo_card_kind_names[3];
+
+struct todo_card {
+	enum todo_card_kind	 kind;
+	int64_t			 id;
+};
+
+/* TODO side status actions. */
+enum todo_action {
+	TODO_ACTION_DOWN,
+	TODO_ACTION_UP,
+	TODO_ACTION_LEFT,
+	TODO_ACTION_RIGHT,
+	TODO_ACTION_NEXT,
+	TODO_ACTION_ADD,
+	TODO_ACTION_PROJECT,
+	TODO_ACTION_CYCLE,
+	TODO_ACTION_OPEN,
+	TODO_ACTION_BACK,
+	TODO_ACTION_MENU,
+	TODO_ACTION_PROJECT_PREVIOUS,
+	TODO_ACTION_PROJECT_NEXT,
+	TODO_ACTION_QUIT,
+	TODO_ACTION_SETTINGS,
+	TODO_ACTION_COUNT
+};
+
+extern const char *todo_action_names[TODO_ACTION_COUNT];
+
+#define TODO_KEYS_MAX 3
+
+extern const char *todo_action_defaults[TODO_ACTION_COUNT][TODO_KEYS_MAX];
+
+#define TODO_COLUMNS		4
+
+#define TODO_WIDTH_DEFAULT	67
+
+/* TODO item. */
+struct todo {
+	int64_t			 id;
+	char			*title;
+	enum todo_status	 status;
+
+	TAILQ_ENTRY(todo)	 entry;
+};
+
+TAILQ_HEAD(todo_items, todo);
+
+/* A card state set by hand, kept in amux-todo. */
+struct todo_card_state {
+	int			 is_pr;
+	int64_t			 number;
+	char			*state;
+
+	TAILQ_ENTRY(todo_card_state) entry;
+};
+
+TAILQ_HEAD(todo_card_states, todo_card_state);
+
+/* A Claude Code conversation of a card, kept in amux-todo. */
+struct todo_conversation {
+	enum todo_card_kind	 kind;
+	int64_t			 number;
+	char			*session_id;
+	char			*title;		/* NULL until the first prompt */
+	time_t			 created_at;
+
+	TAILQ_ENTRY(todo_conversation) entry;
+};
+
+TAILQ_HEAD(todo_conversations, todo_conversation);
+
+/* TODOs for a project. */
+struct todo_project {
+	int64_t			 project_id;
+	char			*name;
+	char			*dir;
+	struct todo_items	 todos;
+	struct todo_card_states	 card_states;
+	struct todo_conversations conversations;
+	int			 has_todos;
+	int64_t			 position;
+	int			 archived;
+
+	RB_ENTRY(todo_project)	 entry;
+};
+
+RB_HEAD(todo_projects, todo_project);
+
+RB_PROTOTYPE(todo_projects, todo_project, entry, todo_project_cmp);
+
+/* The agents a card can open; "agent" in settings.json picks Enter's. */
+enum todo_agent {
+	TODO_AGENT_CLAUDE,
+	TODO_AGENT_CODEX,
+	TODO_AGENT_PI,
+	TODO_AGENT_DSH_TUI,
+	TODO_AGENT_COUNT
+};
+
+extern const char *todo_agent_names[TODO_AGENT_COUNT];
+
+extern const char *todo_agent_display_names[TODO_AGENT_COUNT];
+
+/* TODO settings from settings.json. */
+struct todo_settings {
+	key_code	keys[TODO_ACTION_COUNT][TODO_KEYS_MAX];
+	u_int		width_percent;
+	enum todo_agent	agent;
+	char		*theme;	/* NULL is the terminal theme */
+};
+
+extern struct todo_projects	 todo_projects;
+
+extern struct todo_settings	 todo_settings;
+
+extern struct bufferevent	*todo_event;
+
+extern struct event		 todo_spin_timer;
+
+/*
+ * Colour roles a theme can set. A built-in theme sets them all; a theme file
+ * names only the roles it wants to change, and the rest keep the built-in
+ * theme of the same name, or the default github-dark.
+ */
+enum todo_colour_role {
+	TODO_ROLE_TEXT,
+	TODO_ROLE_TEXT_DIM,
+	TODO_ROLE_SEPARATOR,
+	TODO_ROLE_SELECTION_BG,
+	TODO_ROLE_ACCENT,
+	TODO_ROLE_ACTIVE,
+	TODO_ROLE_ATTENTION,
+	TODO_ROLE_ERROR,
+	TODO_ROLE_OK,
+	TODO_ROLE_IDLE,
+	TODO_ROLE_COUNT
+};
+
+/* Set while drawing on the selection background. */
+extern int todo_on_selection;
+
+/* The state marks and words, in the order of the card state menu. */
+struct todo_state_info {
+	const char		*name;
+	const char		*text;
+	enum todo_colour_role	 role;
+};
+
+extern const struct todo_state_info todo_states[];
+
+struct todo_action_info {
+	const char	*name;
+	const char	*pending;
+	const char	*failed;
+};
+
+extern const struct todo_action_info todo_actions[];
+
+/* The states the card state menu offers in each column, by number key. */
+extern const char *todo_column_states[TODO_COLUMNS][6];
+
+/* The settings screen's categories, in the order of its left column. */
+enum todo_settings_category {
+	TODO_SETTINGS_DISPLAY,
+	TODO_SETTINGS_PROJECTS,
+	TODO_SETTINGS_SCHEDULES,
+	TODO_SETTINGS_KEYS,
+	TODO_SETTINGS_COUNT
+};
+
+extern struct event		 todo_save_timer;
+
+extern char			**todo_pending_projects;
+
+extern u_int			  todo_pending_project_count;
+
+/* A client to move once the project it chose in the picker has a session. */
+struct todo_switch {
+	struct client		*c;
+	char			*dir;
+
+	TAILQ_ENTRY(todo_switch) entry;
+};
+
+TAILQ_HEAD(todo_switches, todo_switch);
+
+extern struct todo_switches todo_switches;
+
+/* Functions the todo*.c files share. */
+struct todo_project *todo_project_get(int64_t);
+
+struct todo_project *todo_find_project(int64_t);
+
+u_int
+todo_ordered_projects(struct todo_project ***listp);
+
+u_int	todo_max_count(struct session *);
+
+void	todo_clamp_selection(struct client *);
+
+void	todo_follow_selection(struct client *);
+
+void	todo_clamp_offset(struct client *, struct session *, u_int,
+		    u_int);
+
+void	todo_redraw(int64_t, int);
+
+void	todo_spin_callback(int, short, void *);
+
+const struct todo_state_info *
+todo_state_find(const char *name);
+
+const struct todo_action_info *
+todo_action_find(const char *name);
+
+const struct todo_state_info *todo_card_state(struct session *, int,
+		    int64_t, const char *);
+
+struct winlink *todo_card_ai_window(struct session *,
+		    struct todo_card *, const struct github_card *);
+
+const char *todo_card_ai_state(struct session *, struct todo_card *,
+		    const struct github_card *);
+
+void	todo_add_escaped(struct evbuffer *, const char *);
+
+u_int	todo_add_formatted(struct evbuffer *, struct evbuffer *, u_int);
+
+void	todo_add_fg(struct evbuffer *, enum todo_colour_role);
+
+void	todo_add_separator(struct evbuffer *, int);
+
+u_int	todo_card_block_height(struct session *, u_int);
+
+struct todo *todo_item_at(struct todo_items *, u_int);
+
+void	todo_sort_todos(struct session *, struct todo_project *);
+
+struct todo_project *todo_find_project_dir(const char *);
+
+struct session *todo_ensure_session(int64_t, const char *,
+		    const char *);
+
+void	todo_project_update(struct json_node *);
+
+struct session *
+todo_first_project_session(void);
+
+void	todo_open_first_project(struct client *);
+
+void
+todo_start_callback(__unused const char *name, struct event_payload *ep,
+    __unused void *data);
+
+void	todo_candidates_update(struct json_node *);
+
+void	todo_switch_free(struct todo_switch *);
+
+char *
+todo_short_dir(const char *dir);
+
+void	todo_open_picker(struct client *);
+
+void	todo_first_picker(void);
+
+void	todo_connect(void);
+
+const char *todo_colour(enum todo_colour_role);
+
+void	todo_make_dir(const char *);
+
+char	*todo_json_escape(const char *);
+
+void printflike(1, 2) todo_send(const char *, ...);
+
+void	todo_flush_projects(void);
+
+struct todo *todo_selected(struct client *);
+
+int	todo_window_card(struct window *, struct todo_card *);
+
+u_int	todo_card_windows(struct session *, struct todo_card *,
+		    const struct github_card *, struct winlink ***);
+
+int	todo_selected_card(struct client *, struct todo_card *,
+		    struct todo **, struct github_card *);
+
+struct winlink *todo_card_window(struct session *, struct todo_card *,
+		    const struct github_card *);
+
+void	todo_draw_view(struct session *, struct winlink *,
+		    struct todo_card *, struct todo *, struct github_card *,
+		    u_int);
+
+void	todo_show_card(struct client *);
+
+void	todo_show(struct client *);
+
+void	todo_close_gone(struct session *);
+
+int
+todo_preview_window(struct window *w);
+
+int	todo_others_typing(struct session *, struct client *);
+
+void	todo_enter(struct client *, struct winlink *);
+
+struct winlink *todo_spawn_card_common(struct session *,
+		    struct client *, struct cmdq_item *, struct todo_card *, int,
+		    enum todo_agent, const char *, const char *, int);
+
+struct winlink *todo_spawn_card(struct client *, struct cmdq_item *,
+		    struct todo_card *, int);
+
+struct winlink *todo_spawn_card_agent(struct client *,
+		    struct cmdq_item *, struct todo_card *, enum todo_agent);
+
+void	todo_new(struct client *, struct cmdq_item *, int);
+
+int
+todo_is_action_key(enum todo_action action, key_code key);
+
+void	todo_menu(struct client *);
+
+void	todo_add_settings(struct evbuffer *, struct client *, u_int);
+
+void	todo_settings_open(struct client *);
+
+void	todo_save_callback(int, short, void *);
+
+void	todo_close_session_soon(int64_t);
+
+int	todo_settings_key(struct client *, key_code);
+
+void	todo_set_card_state(struct client *, const char *);
+
+void	todo_action(struct client *, const char *);
+
+int	todo_api_github_find(struct session *, int, int64_t,
+		    struct github_card *, u_int *);
+
+#endif /* TODO_H */

@@ -1,0 +1,580 @@
+/*
+ * The action dialog the "m" key opens on a card.
+ */
+
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+
+#include <dirent.h>
+#include <errno.h>
+#include <event.h>
+#include <limits.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#ifdef __APPLE__
+#include <libproc.h>
+#endif
+
+#include "tmux.h"
+#include "todo.h"
+
+/* The conversations the action dialog lists before a row for all of them. */
+#define TODO_DIALOG_CONVERSATIONS 5
+
+/* What a row of the action dialog does. */
+enum todo_dialog_type {
+	TODO_DIALOG_NONE,
+	TODO_DIALOG_NEW,
+	TODO_DIALOG_SHELL,
+	TODO_DIALOG_CONVERSATION,
+	TODO_DIALOG_ALL,
+	TODO_DIALOG_ACTION,
+	TODO_DIALOG_STATE
+};
+
+struct todo_dialog_row {
+	enum todo_dialog_type	 type;
+	char			*session_id;	/* a conversation amux-todo keeps */
+	u_int			 window;	/* or an open window without one */
+	const char		*name;		/* the action or state */
+};
+
+/* The card the action dialog was opened on and what its rows do. */
+struct todo_dialog_data {
+	struct client		*c;
+	struct todo_card	 card;
+	int64_t			 project_id;	/* the project it was opened on */
+	struct todo_dialog_row	*rows;
+	u_int			 n;
+	u_int			 chosen;
+};
+
+/* A conversation the dialog lists: kept by amux-todo, open, or both. */
+struct todo_dialog_entry {
+	struct todo_conversation *conv;
+	struct winlink		*wl;
+	time_t			 at;
+	u_int			 order;
+};
+
+static char *
+todo_ago(time_t at);
+static char *
+todo_cut(const char *text, u_int width);
+static int
+todo_dialog_entry_cmp(const void *a0, const void *b0);
+static void
+todo_dialog_add_entry(struct todo_dialog_entry **list, u_int *n,
+    struct todo_conversation *conv, struct winlink *wl, time_t at);
+static u_int
+todo_dialog_entries(struct session *s, struct todo_card *card,
+    const struct github_card *gc, struct todo_dialog_entry **listp);
+static char *
+todo_dialog_entry_text(struct todo_dialog_entry *e, u_int width);
+static void
+todo_dialog_add_row(char ***items, struct todo_dialog_row **rows, u_int *n,
+    char *text, enum todo_dialog_type type);
+static enum cmd_retval
+todo_dialog_project(__unused struct cmdq_item *item, void *data);
+static void
+todo_dialog_free(struct todo_dialog_data *dd);
+static void
+todo_dialog_conversation(struct client *c, struct cmdq_item *item,
+    struct todo_card *card, struct todo_dialog_row *row);
+static enum cmd_retval
+todo_dialog_run(struct cmdq_item *item, void *data);
+static void
+todo_dialog_callback(__unused struct menu *menu, u_int idx,
+    __unused key_code key, void *data);
+static void	todo_dialog_open(struct client *, int);
+
+/* How long ago, in the words of the action dialog. */
+static char *
+todo_ago(time_t at)
+{
+	time_t	 d = time(NULL) - at;
+	char	*out;
+
+	if (d < 60)
+		return (xstrdup("たった今"));
+	if (d < 3600)
+		xasprintf(&out, "%lld分前", (long long)(d / 60));
+	else if (d < 86400)
+		xasprintf(&out, "%lld時間前", (long long)(d / 3600));
+	else if (d < 2 * 86400)
+		out = xstrdup("昨日");
+	else
+		xasprintf(&out, "%lld日前", (long long)(d / 86400));
+	return (out);
+}
+
+/* The text cut to width cells. */
+static char *
+todo_cut(const char *text, u_int width)
+{
+	struct utf8_data	*ud;
+	u_int			 i, used = 0;
+	char			*out;
+
+	ud = utf8_fromcstr(text);
+	for (i = 0; ud[i].size != 0; i++) {
+		if (used + ud[i].width > width)
+			break;
+		used += ud[i].width;
+	}
+	ud[i].size = 0;
+	out = utf8_tocstr(ud);
+	free(ud);
+	return (out);
+}
+
+/* Newest first; at the same second, open windows by age, then as listed. */
+static int
+todo_dialog_entry_cmp(const void *a0, const void *b0)
+{
+	const struct todo_dialog_entry	*a = a0, *b = b0;
+
+	if (a->at != b->at)
+		return (a->at > b->at ? -1 : 1);
+	if ((a->wl == NULL) != (b->wl == NULL))
+		return (a->wl != NULL ? -1 : 1);
+	if (a->wl != NULL && a->wl->window->id != b->wl->window->id)
+		return (a->wl->window->id > b->wl->window->id ? -1 : 1);
+	return (a->order < b->order ? -1 : (a->order > b->order));
+}
+
+static void
+todo_dialog_add_entry(struct todo_dialog_entry **list, u_int *n,
+    struct todo_conversation *conv, struct winlink *wl, time_t at)
+{
+	struct todo_dialog_entry	*e;
+
+	*list = xreallocarray(*list, *n + 1, sizeof **list);
+	e = &(*list)[*n];
+	e->conv = conv;
+	e->wl = wl;
+	e->at = at;
+	e->order = (*n)++;
+}
+
+/*
+ * A card's conversations, newest first: those amux-todo keeps, a PR's after
+ * them its linked Issues', with their windows if open, then open windows
+ * without one, such as shells.
+ */
+static u_int
+todo_dialog_entries(struct session *s, struct todo_card *card,
+    const struct github_card *gc, struct todo_dialog_entry **listp)
+{
+	struct todo_dialog_entry	*list = NULL;
+	struct todo_project		*p = NULL;
+	struct todo_conversation	*tc;
+	struct winlink			**wlp;
+	struct options			*oo;
+	const char			*id;
+	int64_t				 project_id;
+	u_int				 n = 0, count, i, j;
+
+	if (todo_project_id(s, &project_id))
+		p = todo_find_project(project_id);
+	if (p != NULL) {
+		TAILQ_FOREACH(tc, &p->conversations, entry) {
+			if (tc->kind == card->kind && tc->number == card->id)
+				todo_dialog_add_entry(&list, &n, tc, NULL,
+				    tc->created_at);
+		}
+		for (i = 0; card->kind == TODO_CARD_PR && gc != NULL &&
+		    i < gc->nissues; i++) {
+			TAILQ_FOREACH(tc, &p->conversations, entry) {
+				if (tc->kind == TODO_CARD_ISSUE &&
+				    tc->number == gc->issues[i])
+					todo_dialog_add_entry(&list, &n, tc,
+					    NULL, tc->created_at);
+			}
+		}
+	}
+	count = todo_card_windows(s, card, gc, &wlp);
+	for (i = 0; i < count; i++) {
+		oo = wlp[i]->window->options;
+		id = NULL;
+		if (options_get_only(oo, "@conversation") != NULL)
+			id = options_get_string(oo, "@conversation");
+		for (j = 0; id != NULL && j < n; j++) {
+			if (list[j].wl == NULL &&
+			    strcmp(list[j].conv->session_id, id) == 0)
+				break;
+		}
+		if (id != NULL && j < n)
+			list[j].wl = wlp[i];
+		else {
+			todo_dialog_add_entry(&list, &n, NULL, wlp[i],
+			    wlp[i]->window->creation_time.tv_sec);
+		}
+	}
+	free(wlp);
+	if (n != 0)
+		qsort(list, n, sizeof *list, todo_dialog_entry_cmp);
+	*listp = list;
+	return (n);
+}
+
+/* A conversation's row: how long ago, its title and an open one's state. */
+static char *
+todo_dialog_entry_text(struct todo_dialog_entry *e, u_int width)
+{
+	struct options	*oo = (e->wl != NULL) ? e->wl->window->options : NULL;
+	const char	*title = "Claude Code", *state = "", *value, *agent;
+	char		*ago, *cut, *out;
+	u_int		 used, i;
+
+	if (e->conv != NULL && e->conv->title != NULL &&
+	    *e->conv->title != '\0')
+		title = e->conv->title;
+	else if (oo != NULL) {
+		if (options_get_only(oo, "@card_shell") != NULL)
+			title = "シェル";
+		else if (options_get_only(oo, "@card_agent") != NULL) {
+			agent = options_get_string(oo, "@card_agent");
+			for (i = 0; i < TODO_AGENT_COUNT; i++) {
+				if (strcmp(agent, todo_agent_names[i]) == 0) {
+					title = todo_agent_display_names[i];
+					break;
+				}
+			}
+		}
+	}
+	if (oo != NULL && options_get_only(oo, "@ai_state") != NULL) {
+		value = options_get_string(oo, "@ai_state");
+		if (strcmp(value, "working") == 0)
+			state = "作業中";
+		else if (strcmp(value, "waiting") == 0)
+			state = "?確認待ち";
+		else if (strcmp(value, "replied") == 0)
+			state = "✓返答済み";
+	}
+	ago = todo_ago(e->at);
+	/* Cut the title, not the state after it, to fit the dialog. */
+	used = utf8_cstrwidth(ago) + 2;
+	if (*state != '\0')
+		used += 2 + utf8_cstrwidth(state);
+	cut = todo_cut(title, width > used ? width - used : 0);
+	xasprintf(&out, "%s  %s%s%s", ago, cut, *state != '\0' ? "  " : "",
+	    state);
+	free(cut);
+	free(ago);
+	return (out);
+}
+
+static void
+todo_dialog_add_row(char ***items, struct todo_dialog_row **rows, u_int *n,
+    char *text, enum todo_dialog_type type)
+{
+	struct todo_dialog_row	*row;
+
+	*items = xreallocarray(*items, *n + 1, sizeof **items);
+	*rows = xreallocarray(*rows, *n + 1, sizeof **rows);
+	(*items)[*n] = text;
+	row = &(*rows)[(*n)++];
+	memset(row, 0, sizeof *row);
+	row->type = type;
+}
+
+int
+todo_is_action_key(enum todo_action action, key_code key)
+{
+	u_int	i;
+
+	for (i = 0; i < TODO_KEYS_MAX; i++) {
+		if (todo_settings.keys[action][i] == key)
+			return (1);
+	}
+	return (0);
+}
+
+/* Whether the client's keys are on the settings screen. */
+int
+todo_ops(struct client *c)
+{
+	return (c->todo_mode == TODO_MODE_SETTINGS && !todo_typing(c));
+}
+
+/* Handle a key on the settings screen; other keys go on as on the board. */
+int
+todo_ops_key(struct client *c, __unused struct cmdq_item *item, key_code key)
+{
+	if (!todo_ops(c))
+		return (0);
+	return (todo_settings_key(c, key));
+}
+
+/* Open the project picker after the dialog has closed. */
+static enum cmd_retval
+todo_dialog_project(__unused struct cmdq_item *item, void *data)
+{
+	struct client	*c = data;
+
+	if ((~c->flags & CLIENT_DEAD) && c->session != NULL)
+		todo_open_picker(c);
+	server_client_unref(c);
+	return (CMD_RETURN_NORMAL);
+}
+
+/*
+ * The board's project key while the action dialog is open: close the dialog
+ * and open the project picker, as the board does. The picker is opened on a
+ * later queue turn, after the menu is gone, so it is not closed with it.
+ */
+int
+todo_dialog_key(struct client *c, key_code key)
+{
+	if (!todo_is_action_key(TODO_ACTION_PROJECT, key))
+		return (0);
+	c->references++;
+	cmdq_append(c, cmdq_get_callback(todo_dialog_project, c));
+	return (1);
+}
+
+static void
+todo_dialog_free(struct todo_dialog_data *dd)
+{
+	u_int	i;
+
+	for (i = 0; i < dd->n; i++)
+		free(dd->rows[i].session_id);
+	free(dd->rows);
+	free(dd);
+}
+
+/* Enter the conversation of a row: its open window, or resume it. */
+static void
+todo_dialog_conversation(struct client *c, struct cmdq_item *item,
+    struct todo_card *card, struct todo_dialog_row *row)
+{
+	struct session	*s = c->session;
+	struct winlink	*wl;
+	struct options	*oo;
+
+	if (row->session_id == NULL) {
+		wl = winlink_find_by_window_id(&s->windows, row->window);
+		if (wl != NULL)
+			todo_enter(c, wl);
+		return;
+	}
+	RB_FOREACH(wl, winlinks, &s->windows) {
+		oo = wl->window->options;
+		if (options_get_only(oo, "@conversation") != NULL &&
+		    strcmp(options_get_string(oo, "@conversation"),
+		    row->session_id) == 0) {
+			todo_enter(c, wl);
+			return;
+		}
+	}
+	wl = todo_spawn_card_common(s, c, item, card, 0, TODO_AGENT_CLAUDE,
+	    NULL, row->session_id, 0);
+	if (wl != NULL)
+		todo_enter(c, wl);
+}
+
+/*
+ * Run the chosen row on a later queue turn, as the menu key handling still
+ * uses the window a conversation may replace. Only on the card the dialog
+ * was opened on: if it has left the board, nothing happens.
+ */
+static enum cmd_retval
+todo_dialog_run(struct cmdq_item *item, void *data)
+{
+	struct todo_dialog_data	*dd = data;
+	struct todo_dialog_row	*row = &dd->rows[dd->chosen];
+	struct client		*c = dd->c;
+	struct todo_card	 card;
+	struct todo		*t;
+	struct github_card	 gc = { 0 };
+	int64_t			 project_id;
+
+	if ((~c->flags & CLIENT_DEAD) && c->session != NULL &&
+	    todo_project_id(c->session, &project_id) &&
+	    project_id == dd->project_id &&
+	    todo_selected_card(c, &card, &t, &gc) &&
+	    card.kind == dd->card.kind && card.id == dd->card.id) {
+		switch (row->type) {
+		case TODO_DIALOG_NONE:
+			break;
+		case TODO_DIALOG_NEW:
+			todo_new(c, item, 0);
+			break;
+		case TODO_DIALOG_SHELL:
+			todo_new(c, item, 1);
+			break;
+		case TODO_DIALOG_CONVERSATION:
+			todo_dialog_conversation(c, item, &card, row);
+			break;
+		case TODO_DIALOG_ALL:
+			todo_dialog_open(c, 1);
+			break;
+		case TODO_DIALOG_ACTION:
+			todo_action(c, row->name);
+			break;
+		case TODO_DIALOG_STATE:
+			todo_set_card_state(c, row->name);
+			break;
+		}
+		c->flags |= CLIENT_REDRAWSTATUS;
+		if (row->type != TODO_DIALOG_ALL)
+			todo_show(c);
+	}
+	server_client_unref(c);
+	todo_dialog_free(dd);
+	return (CMD_RETURN_NORMAL);
+}
+
+/* Called once however the dialog closes: a choice, Escape, or its window. */
+static void
+todo_dialog_callback(__unused struct menu *menu, u_int idx,
+    __unused key_code key, void *data)
+{
+	struct todo_dialog_data	*dd = data;
+	struct client		*c = dd->c;
+
+	c->flags &= ~CLIENT_TODO_DIALOG;
+	c->flags |= CLIENT_REDRAWSTATUS;
+	if (idx != UINT_MAX && (~c->flags & CLIENT_DEAD)) {
+		dd->chosen = idx;
+		cmdq_append(c, cmdq_get_callback(todo_dialog_run, dd));
+		return;
+	}
+	server_client_unref(c);
+	todo_dialog_free(dd);
+}
+
+/*
+ * Open the action dialog on the selected card: its column and state, a new
+ * conversation or shell, the other agents, its conversations (the newest few,
+ * or all), then for an Issue or PR its GitHub actions and its column's states.
+ */
+static void
+todo_dialog_open(struct client *c, int all)
+{
+	static const char		*headings[TODO_COLUMNS] = {
+		"TODO", "実装", "レビュー", "承認済み"
+	};
+	struct todo_dialog_data		*dd;
+	struct todo_dialog_row		*rows = NULL;
+	struct todo_dialog_entry	*list;
+	struct todo_card		 card;
+	struct todo			*t;
+	struct github_card		 gc = { 0 };
+	const struct todo_state_info	*info;
+	const char			*state = NULL, **states;
+	char				**items = NULL, *title, *text;
+	int64_t				 project_id;
+	u_int				 n = 0, count, shown, i, width, wx;
+
+	if (!todo_project_id(c->session, &project_id))
+		return;
+	if (!todo_selected_card(c, &card, &t, &gc))
+		return;
+	if (card.kind == TODO_CARD_TODO) {
+		title = xstrdup(t->title);
+		if (t->status == TODO_STATUS_DOING)
+			state = "作業中";
+		else if (t->status == TODO_STATUS_DONE)
+			state = "完了";
+		else
+			state = "未着手";
+	} else {
+		xasprintf(&title, "#%lld %s", (long long)gc.number, gc.title);
+		info = todo_card_state(c->session, gc.is_pr, gc.number,
+		    gc.state);
+		if (info != NULL)
+			state = info->text;
+	}
+	if (state != NULL)
+		xasprintf(&text, "-%s · %s", headings[c->todo_column], state);
+	else
+		xasprintf(&text, "-%s", headings[c->todo_column]);
+	todo_dialog_add_row(&items, &rows, &n, text, TODO_DIALOG_NONE);
+	todo_dialog_add_row(&items, &rows, &n, xstrdup("新しい会話を始める"),
+	    TODO_DIALOG_NEW);
+	todo_dialog_add_row(&items, &rows, &n, xstrdup("シェルを開く"),
+	    TODO_DIALOG_SHELL);
+
+	/* The dialog is as wide as the window less its border. */
+	wx = c->session->curw->window->sx;
+	width = (wx > 6) ? wx - 6 : 1;
+	count = todo_dialog_entries(c->session, &card, &gc, &list);
+	if (count != 0) {
+		todo_dialog_add_row(&items, &rows, &n, xstrdup("-会話"),
+		    TODO_DIALOG_NONE);
+	}
+	shown = count;
+	if (!all && shown > TODO_DIALOG_CONVERSATIONS)
+		shown = TODO_DIALOG_CONVERSATIONS;
+	for (i = 0; i < shown; i++) {
+		todo_dialog_add_row(&items, &rows, &n,
+		    todo_dialog_entry_text(&list[i], width),
+		    TODO_DIALOG_CONVERSATION);
+		if (list[i].conv != NULL) {
+			rows[n - 1].session_id =
+			    xstrdup(list[i].conv->session_id);
+		} else
+			rows[n - 1].window = list[i].wl->window->id;
+	}
+	if (shown < count) {
+		xasprintf(&text, "すべての会話（%u件）…", count);
+		todo_dialog_add_row(&items, &rows, &n, text, TODO_DIALOG_ALL);
+	}
+	free(list);
+
+	if (card.kind != TODO_CARD_TODO) {
+		todo_dialog_add_row(&items, &rows, &n, xstrdup("-操作"),
+		    TODO_DIALOG_NONE);
+		if (card.kind == TODO_CARD_PR) {
+			todo_dialog_add_row(&items, &rows, &n,
+			    xstrdup("Approve"), TODO_DIALOG_ACTION);
+			rows[n - 1].name = "approve";
+			todo_dialog_add_row(&items, &rows, &n,
+			    xstrdup("マージ"), TODO_DIALOG_ACTION);
+			rows[n - 1].name = "merge";
+		}
+		todo_dialog_add_row(&items, &rows, &n, xstrdup("クローズ"),
+		    TODO_DIALOG_ACTION);
+		rows[n - 1].name = "close";
+		states = todo_column_states[c->todo_column];
+		for (i = 0; states[i] != NULL; i++) {
+			if ((info = todo_state_find(states[i])) == NULL)
+				continue;
+			todo_dialog_add_row(&items, &rows, &n,
+			    xstrdup(info->text), TODO_DIALOG_STATE);
+			rows[n - 1].name = info->name;
+		}
+	}
+
+	dd = xcalloc(1, sizeof *dd);
+	dd->c = c;
+	c->references++;
+	dd->card = card;
+	dd->project_id = project_id;
+	dd->rows = rows;
+	dd->n = n;
+	amux_dialog_open(c, title, items, n, MENU_NOMOUSE|MENU_TODO_DIALOG, 1,
+	    todo_dialog_callback, dd);
+	/* After opening: a dialog it replaced clears the flag as it closes. */
+	c->flags |= (CLIENT_TODO_DIALOG|CLIENT_REDRAWSTATUS);
+	for (i = 0; i < n; i++)
+		free(items[i]);
+	free(items);
+	free(title);
+}
+
+void
+todo_menu(struct client *c)
+{
+	todo_dialog_open(c, 0);
+}
