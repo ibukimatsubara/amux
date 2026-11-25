@@ -267,6 +267,7 @@ server_start(struct tmuxproc *client, uint64_t flags, struct event_base *base,
 	job_kill_all();
 	prompt_save_history();
 	github_stop();
+	todo_stop();
 
 	exit(0);
 }

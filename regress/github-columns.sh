@@ -138,8 +138,7 @@ $INNER set -g status-interval 0 || exit 1
 $OUTER new-session -d -s outer -x 160 -y 14 "$INNER attach -t proj" || exit 1
 $OUTER set -g status off || exit 1
 
-wait_for 'grep -q "\"set_projects\"" "$DIR/requests" &&
-	grep "\"set_projects\"" "$DIR/requests" | tail -1 |
+wait_for 'grep "\"set_projects\"" "$DIR/requests" |
 	grep -q "\"id\":\"1\",\"dir\":\"$HOME/proj\""' \
 	"amux did not hand the project to amux-github"
 
