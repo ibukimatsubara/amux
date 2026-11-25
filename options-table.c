@@ -245,7 +245,7 @@ static const char *options_table_copy_mode_line_numbers_list[] = {
 static const char *options_table_status_format_default[] = {
 	"#{amux_header}",
 	"#{project_tabs}",
-	"",
+	"#{amux_mode_status}",
 	NULL
 };
 

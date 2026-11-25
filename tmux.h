@@ -4515,7 +4515,10 @@ char		*todo_project_tabs(struct client *, struct session *);
 u_int		 todo_width(struct client *);
 char		*todo_get(struct client *, struct session *);
 char		*todo_header(void);
-char		*todo_agent_header(struct window_pane *, struct session *);
+char		*todo_agent_header(struct client *, struct window_pane *,
+		     struct session *);
+char		*todo_mode_status(struct client *);
+int		 todo_accent(void);
 
 /* schedule.c */
 void		 schedule_start(void);
