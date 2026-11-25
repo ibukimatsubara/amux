@@ -165,6 +165,20 @@ wait_for '[ "$(client_session)" = "alpha-2" ]' "no alpha-2 session for alpha"
 [ -n "$($INNER show -v -t alpha-2 @project_id)" ] || fail "alpha-2 has no @project_id"
 [ -z "$($INNER show -v -t alpha @project_id)" ] || fail "the plain alpha session got @project_id"
 
+$INNER new-session -d -s scratch "exec sleep 100" || exit 1
+$INNER switch-client -t scratch || exit 1
+wait_for '[ "$(client_session)" = "scratch" ]' "client did not move to scratch"
+$INNER set -g destroy-unattached on || exit 1
+keys P
+wait_for shown "P did not open the picker"
+keys -l "gam"
+keys Enter
+wait_for '[ "$(client_session)" = "gamma" ]' \
+	"client did not move to gamma with destroy-unattached on"
+$INNER has-session -t gamma || fail "the server died after leaving scratch"
+$INNER has-session -t scratch 2>/dev/null && fail "scratch was not destroyed"
+$INNER set -g destroy-unattached off || exit 1
+
 $INNER project add '~/Code/beta' || fail "project add ~/Code/beta failed"
 wait_for '[ "$($INNER list-sessions -F "#{session_path}" | grep -c "^$HOME/Code/beta\$")" -eq 1 ]' \
 	"~/Code/beta did not open a session in $HOME/Code/beta"

@@ -1029,16 +1029,42 @@ todo_short_dir(const char *dir)
 	return (xstrdup(dir));
 }
 
+/*
+ * Switch on a later queue turn: switching can destroy the old session and its
+ * window (destroy-unattached), which the menu key handling still uses.
+ */
+static enum cmd_retval
+todo_picker_choose(__unused struct cmdq_item *item, void *data)
+{
+	struct todo_picker_data	*pd = data;
+
+	if (~pd->c->flags & CLIENT_DEAD)
+		todo_choose_project(pd->c, pd->dirs[0]);
+	server_client_unref(pd->c);
+	free(pd->dirs[0]);
+	free(pd->dirs);
+	free(pd);
+	return (CMD_RETURN_NORMAL);
+}
+
 static void
 todo_picker_callback(__unused struct menu *menu, u_int idx,
     __unused key_code key, void *data)
 {
 	struct todo_picker_data	*pd = data;
+	struct todo_picker_data	*chosen;
 	u_int			 i;
 
-	if (idx != UINT_MAX && (~pd->c->flags & CLIENT_DEAD))
-		todo_choose_project(pd->c, pd->dirs[idx]);
-	server_client_unref(pd->c);
+	if (idx != UINT_MAX && (~pd->c->flags & CLIENT_DEAD)) {
+		chosen = xmalloc(sizeof *chosen);
+		chosen->c = pd->c;
+		chosen->dirs = xmalloc(sizeof *chosen->dirs);
+		chosen->dirs[0] = xstrdup(pd->dirs[idx]);
+		chosen->n = 1;
+		cmdq_append(pd->c, cmdq_get_callback(todo_picker_choose,
+		    chosen));
+	} else
+		server_client_unref(pd->c);
 	for (i = 0; i < pd->n; i++)
 		free(pd->dirs[i]);
 	free(pd->dirs);
