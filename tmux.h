@@ -4360,6 +4360,8 @@ void		 menu_free(struct menu *);
 void		 menu_get_size(struct menu *, enum box_lines, u_int *, u_int *);
 void		 menu_get_filter_size(struct menu *, enum box_lines, u_int,
 		    u_int *, u_int *);
+void		 menu_get_scroll_size(struct menu *, enum box_lines, u_int,
+		    u_int *, u_int *);
 int		 menu_display(struct menu *, int, int, struct cmdq_item *,
 		    u_int, u_int, struct client *, enum box_lines, const char *,
 		    const char *, const char *, struct cmd_find_state *,

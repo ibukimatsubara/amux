@@ -201,9 +201,8 @@ enum Request {
         kind: ConversationKind,
         number: i64,
         session_id: String,
-        created_at: u64,
+        title: Option<String>,
     },
-    SetConversationTitle { session_id: String, title: String },
     ListConversations { project_id: i64 },
     Subscribe,
 }
@@ -220,10 +219,8 @@ enum Change {
         state: Option<CardStateValue>,
     },
     // Published with the whole record; saved as an insert that keeps an
-    // existing row.
+    // existing row and only fills a title the first prompt has not set.
     Conversation(Conversation),
-    // Saved only: the title is set once, by the first prompt.
-    ConversationTitle { session_id: String, title: String },
 }
 
 #[derive(Serialize)]
@@ -411,7 +408,17 @@ fn main() {
             let status = args.next().unwrap_or_else(|| usage());
             run_client(json!({"op": "set_status", "id": id, "status": status}), true)
         }
-        "conversation-title" => conversation_title(),
+        "conversation-title" => {
+            let project_id = args.next().unwrap_or_else(|| usage());
+            let project_id: i64 = project_id.parse().unwrap_or_else(|_| usage());
+            let kind = args.next().unwrap_or_else(|| usage());
+            let number = args.next().unwrap_or_else(|| usage());
+            let number: i64 = number.parse().unwrap_or_else(|_| usage());
+            if project_id < 1 || number < 1 {
+                usage();
+            }
+            conversation_title(project_id, &kind, number)
+        }
         _ => usage(),
     };
     process::exit(code);
@@ -422,14 +429,14 @@ fn usage() -> ! {
     eprintln!("       amux-todo add <project_id> <title>");
     eprintln!("       amux-todo list <project_id>");
     eprintln!("       amux-todo set <id> <status>");
-    eprintln!("       amux-todo conversation-title < hook-input.json");
+    eprintln!("       amux-todo conversation-title <project_id> <kind> <number> < hook-input.json");
     process::exit(2);
 }
 
 // The UserPromptSubmit hook of Claude Code: the first line of the prompt names
-// the conversation. Claude Code adds the hook's output to the prompt, so
-// nothing is printed.
-fn conversation_title() -> i32 {
+// the conversation, which is kept from this first prompt on. Claude Code adds
+// the hook's output to the prompt, so nothing is printed.
+fn conversation_title(project_id: i64, kind: &str, number: i64) -> i32 {
     let hook: PromptHook = match serde_json::from_reader(io::stdin().lock()) {
         Ok(hook) => hook,
         Err(err) => {
@@ -442,7 +449,9 @@ fn conversation_title() -> i32 {
         return 0;
     }
     run_client(
-        json!({"op": "set_conversation_title", "session_id": hook.session_id, "title": title}),
+        json!({"op": "add_conversation", "project_id": project_id,
+            "kind": kind, "number": number, "session_id": hook.session_id,
+            "title": title}),
         false,
     )
 }
@@ -803,7 +812,8 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
                     "INSERT INTO conversations
                         (session_id, project_id, kind, number, title, created_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                     ON CONFLICT(session_id) DO NOTHING",
+                     ON CONFLICT(session_id) DO UPDATE SET
+                        title = COALESCE(conversations.title, excluded.title)",
                     params![
                         &conversation.session_id,
                         conversation.project_id,
@@ -812,13 +822,6 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
                         &conversation.title,
                         conversation.created_at
                     ],
-                )?;
-            }
-            Change::ConversationTitle { session_id, title } => {
-                tx.execute(
-                    "UPDATE conversations SET title = ?2
-                     WHERE session_id = ?1 AND title IS NULL",
-                    params![session_id, title],
                 )?;
             }
             Change::Project(project) => {
@@ -1053,24 +1056,36 @@ fn handle_connection(
                 kind,
                 number,
                 session_id,
-                created_at,
+                title,
             } => {
                 let result = {
                     let mut guard = state.lock().unwrap();
                     if project_id < 1 {
                         Err(format!("project_id {project_id} is out of range"))
                     } else {
-                        if !guard.conversations.contains_key(&session_id) {
-                            let conversation = Conversation {
-                                project_id,
-                                kind,
-                                number,
-                                session_id: session_id.clone(),
-                                title: None,
-                                created_at,
-                            };
-                            guard.conversations.insert(session_id, conversation.clone());
-                            let change = Change::Conversation(conversation);
+                        let change = match guard.conversations.get_mut(&session_id) {
+                            Some(conversation)
+                                if conversation.title.is_none() && title.is_some() =>
+                            {
+                                conversation.title = title;
+                                Some(Change::Conversation(conversation.clone()))
+                            }
+                            Some(_) => None,
+                            None => {
+                                let conversation = Conversation {
+                                    project_id,
+                                    kind,
+                                    number,
+                                    session_id: session_id.clone(),
+                                    title,
+                                    created_at: now(),
+                                };
+                                guard.conversations
+                                    .insert(session_id, conversation.clone());
+                                Some(Change::Conversation(conversation))
+                            }
+                        };
+                        if let Some(change) = change {
                             publish(&mut guard, &change);
                             let _ = save_tx.send(change);
                         }
@@ -1087,23 +1102,6 @@ fn handle_connection(
                         },
                     )?,
                 }
-            }
-            Request::SetConversationTitle { session_id, title } => {
-                {
-                    let mut guard = state.lock().unwrap();
-                    let updated = match guard.conversations.get_mut(&session_id) {
-                        Some(conversation) if conversation.title.is_none() => {
-                            conversation.title = Some(title.clone());
-                            Some(conversation.clone())
-                        }
-                        _ => None,
-                    };
-                    if let Some(conversation) = updated {
-                        publish(&mut guard, &Change::Conversation(conversation));
-                        let _ = save_tx.send(Change::ConversationTitle { session_id, title });
-                    }
-                }
-                reply(&mut writer, &json!({"ok": true}))?;
             }
             Request::ListConversations { project_id } => {
                 let conversations: Vec<Conversation> = {
@@ -1291,7 +1289,6 @@ fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) {
                         break;
                     }
                 }
-                Change::ConversationTitle { .. } => {}
             }
         }
     });

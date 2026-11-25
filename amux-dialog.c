@@ -86,7 +86,7 @@ amux_dialog_open(struct client *c, const char *title, char **items, u_int n,
 	if (flags & MENU_FILTER)
 		menu_get_filter_size(menu, lines, wy, &sx, &sy);
 	else
-		menu_get_size(menu, lines, &sx, &sy);
+		menu_get_scroll_size(menu, lines, wy, &sx, &sy);
 	px = (sx < wx) ? (wx - sx) / 2 : 0;
 	py = (sy < wy) ? (wy - sy) / 2 : 0;
 	menu_display(menu, flags, choice, NULL, px, py, c, lines, NULL, NULL,
