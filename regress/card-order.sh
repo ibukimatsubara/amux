@@ -225,6 +225,8 @@ $INNER set -w -t "$WA" @card_id "$A" || exit 1
 ai "$WA" replied
 wait_for '[ "$(order)" = "alpha gamma beta delta" ]' \
 	"a card with an AI state is not on top: $(order)"
+# Before any key, the cursor is on the top card and follows it.
+right | grep -q gamma || fail "the cursor did not follow the top card before any key"
 WB=$(claude_for)
 $INNER set -w -t "$WB" @card_kind todo || exit 1
 $INNER set -w -t "$WB" @card_id "$B" || exit 1
@@ -232,8 +234,11 @@ ai "$WB" working
 wait_for '[ "$(order)" = "beta alpha gamma delta" ]' \
 	"the latest AI change is not first: $(order)"
 
-# The cursor follows its card when an AI state moves it.
+# The cursor follows its card when an AI state moves it; h in the leftmost
+# column does not move it.
+keys k k k
 keys j j
+keys h
 wait_for 'right | grep -q gamma' "j j did not select gamma"
 WC=$(claude_for)
 $INNER set -w -t "$WC" @card_kind todo || exit 1
@@ -255,6 +260,11 @@ pr()
 	printf '{"number":%s,"kind":"pr","title":"%s","column":"%s","issues":[%s],"pending":null,"failed":null}' \
 	    "$1" "$2" "$3" "$4"
 }
+
+# A closed Claude Code takes its AI state with it: beta goes back to 未着手.
+$INNER kill-window -t "$WB" || exit 1
+wait_for '[ "$(order)" = "alpha beta gamma delta" ]' \
+	"closing beta's Claude Code did not move it out of the top: $(order)"
 
 # GitHub cards: a state set by hand (作業中) comes above 未着手, which is by
 # number.
