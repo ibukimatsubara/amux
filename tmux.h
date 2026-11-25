@@ -3956,6 +3956,8 @@ void		 window_pane_set_prompt(struct window_pane *, struct client *,
 void		 window_pane_clear_prompt(struct window_pane *);
 void		 window_pane_set_program_status(struct window_pane *, char *,
 		     char *, char *);
+void		 window_ai_state_changed(struct options *, struct session *,
+		     struct window *, const char *, const char *, int);
 void		 window_pane_clear_program_status(struct window_pane *, int);
 int		 window_pane_has_prompt(struct window_pane *);
 void		 window_pane_update_prompt(struct window_pane *, const char *,
@@ -4557,5 +4559,9 @@ int			 json_find_object(struct json_node *, const char *,
 			     struct json_node **, char **);
 int			 json_find_array(struct json_node *, const char *,
 			     struct json_node **, char **);
+struct json_node	*json_add_object(struct json_node *, const char *);
+struct json_node	*json_add_array(struct json_node *, const char *);
+struct json_node	*json_add_string(struct json_node *, const char *,
+			     const char *);
 
 #endif /* TMUX_H */
