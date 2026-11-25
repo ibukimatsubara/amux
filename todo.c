@@ -2546,20 +2546,28 @@ todo_choose_project(struct client *c, const char *dir)
 static char *
 todo_short_dir(const char *dir)
 {
-	const char	*home = find_home(), *base = home, *path = dir;
-	char		 resolved_home[PATH_MAX], resolved_dir[PATH_MAX];
+	static char	 resolved_home[PATH_MAX];
+	static int	 resolved;
+	const char	*home = find_home(), *bases[2];
 	size_t		 len;
 	char		*out;
+	u_int		 i;
 
-	if (home != NULL && realpath(home, resolved_home) != NULL)
-		base = resolved_home;
-	if (realpath(dir, resolved_dir) != NULL)
-		path = resolved_dir;
-	if (base != NULL) {
-		len = strlen(base);
-		if (strncmp(path, base, len) == 0 &&
-		    (path[len] == '/' || path[len] == '\0')) {
-			xasprintf(&out, "~%s", path + len);
+	/* Folders are kept resolved; HOME may be a link, resolved once. */
+	if (!resolved && home != NULL) {
+		if (realpath(home, resolved_home) == NULL)
+			*resolved_home = '\0';
+		resolved = 1;
+	}
+	bases[0] = home;
+	bases[1] = resolved_home;
+	for (i = 0; i < nitems(bases); i++) {
+		if (bases[i] == NULL || *bases[i] == '\0')
+			continue;
+		len = strlen(bases[i]);
+		if (strncmp(dir, bases[i], len) == 0 &&
+		    (dir[len] == '/' || dir[len] == '\0')) {
+			xasprintf(&out, "~%s", dir + len);
 			return (out);
 		}
 	}
@@ -4644,6 +4652,43 @@ todo_card_context(struct session *s, struct todo_card *card)
 }
 
 /*
+ * The -c developer_instructions value for Codex: the card's text after the
+ * one already in ~/.codex/config.toml, which -c would otherwise replace. Only
+ * a one-line basic string there is kept.
+ */
+static void
+todo_codex_option(char **option, const char *escaped)
+{
+	const char	*home = find_home();
+	char		*path, *input = NULL, *line, *next, *cp, *end;
+	char		*kept = NULL;
+
+	if (home != NULL) {
+		xasprintf(&path, "%s/.codex/config.toml", home);
+		input = todo_read_file(path);
+		free(path);
+	}
+	for (next = input; next != NULL && kept == NULL;) {
+		line = strsep(&next, "\n");
+		if (*line == '[')
+			break;
+		if (strncmp(line, "developer_instructions", 22) != 0)
+			continue;
+		cp = strchr(line, '"');
+		end = strrchr(line, '"');
+		if (cp != NULL && end != NULL && end > cp)
+			kept = xstrndup(cp + 1, end - cp - 1);
+	}
+	free(input);
+	if (kept != NULL && *kept != '\0') {
+		xasprintf(option, "developer_instructions=\"%s\\n\\n%s\"",
+		    kept, escaped);
+	} else
+		xasprintf(option, "developer_instructions=\"%s\"", escaped);
+	free(kept);
+}
+
+/*
  * A new window for a card: an agent, or a shell when told to. Claude Code
  * starts a new conversation with a session id of its own, or resumes the one
  * given.
@@ -4703,8 +4748,7 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			argv[argc++] = xstrdup("codex");
 			if (context != NULL) {
 				escaped = todo_toml_escape(context);
-				xasprintf(&option,
-				    "developer_instructions=\"%s\"", escaped);
+				todo_codex_option(&option, escaped);
 				free(escaped);
 				argv[argc++] = xstrdup("-c");
 				argv[argc++] = option;

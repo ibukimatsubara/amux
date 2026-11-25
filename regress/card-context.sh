@@ -238,7 +238,11 @@ check claude claude "対象: o/r の Issue #53
 URL: https://github.com/o/r/issues/53
 $ISSUE_TAIL"
 
-# Codex on Issue #54.
+# Codex on Issue #54, after the developer_instructions already in the user's
+# Codex config, which -c would otherwise replace.
+mkdir -p "$HOME/.codex"
+printf 'model = "x"\ndeveloper_instructions = "keep the user rule"\n\n[tui]\nfoo = 1\n' \
+    >"$HOME/.codex/config.toml"
 keys C-]
 agent codex
 keys j Enter
@@ -246,6 +250,8 @@ check codex codex "対象: o/r の Issue #54
 タイトル: the cli
 URL: https://github.com/o/r/issues/54
 $ISSUE_TAIL"
+told codex codex | grep -qF '"keep the user rule\n\n対象: o/r の Issue #54' ||
+	fail "codex lost the developer_instructions of its config"
 
 # Pi on Issue #55.
 keys C-]
