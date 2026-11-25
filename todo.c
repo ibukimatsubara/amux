@@ -505,8 +505,8 @@ static void	todo_codex_hooks(struct client *);
 static char	*todo_pi_extension(void);
 static const char *todo_colour(enum todo_colour_role);
 static void	todo_add_fg(struct evbuffer *, enum todo_colour_role);
-static void	todo_add_rule(struct evbuffer *, u_int);
-static void	todo_add_separator(struct evbuffer *);
+static void	todo_add_rule(struct evbuffer *, u_int, u_int, u_int);
+static void	todo_add_separator(struct evbuffer *, int);
 static void	todo_theme_defaults(void);
 static void	todo_theme_parse(struct json_node *);
 static void	todo_theme_load(struct client *, struct json_node *);
@@ -1070,21 +1070,26 @@ todo_add_fg(struct evbuffer *line, enum todo_colour_role role)
 	evbuffer_add_printf(line, "#[fg=%s]", todo_colour(role));
 }
 
+/* A horizontal line, in the accent colour from column from up to to. */
 static void
-todo_add_rule(struct evbuffer *line, u_int width)
+todo_add_rule(struct evbuffer *line, u_int width, u_int from, u_int to)
 {
 	u_int	i;
 
-	todo_add_fg(line, TODO_ROLE_SEPARATOR);
-	for (i = 0; i < width; i++)
+	for (i = 0; i < width; i++) {
+		if (i == from && from < to)
+			todo_add_fg(line, TODO_ROLE_ACCENT);
+		else if (i == 0 || i == to)
+			todo_add_fg(line, TODO_ROLE_SEPARATOR);
 		evbuffer_add(line, "─", strlen("─"));
+	}
 	todo_add_fg(line, TODO_ROLE_TEXT);
 }
 
 static void
-todo_add_separator(struct evbuffer *line)
+todo_add_separator(struct evbuffer *line, int accent)
 {
-	todo_add_fg(line, TODO_ROLE_SEPARATOR);
+	todo_add_fg(line, accent ? TODO_ROLE_ACCENT : TODO_ROLE_SEPARATOR);
 	evbuffer_add(line, "│", strlen("│"));
 	todo_add_fg(line, TODO_ROLE_TEXT);
 }
@@ -1640,8 +1645,8 @@ todo_get(struct client *c, struct session *s)
 	struct todo		*t;
 	struct github_card	 gc = { 0 };
 	u_int			 count, rows = 0, visible = 0, offset = 0;
-	u_int			 line = 0, j, k, height, used;
-	int			 selected, rule;
+	u_int			 line = 0, j, k, height, used, from = 0;
+	int			 selected, rule, frame;
 
 	if (s == NULL) {
 		if (c != NULL)
@@ -1660,18 +1665,23 @@ todo_get(struct client *c, struct session *s)
 	if (width != 0 && c != NULL && todo_ops_card(c, &card, &t, &gc))
 		todo_add_ops(buffer, c, width);
 	else if (width != 0) {
-		todo_column_widths(width - (TODO_COLUMNS - 1), columns);
+		todo_column_widths(width - TODO_COLUMNS, columns);
 		if (c != NULL) {
 			column = c->todo_column;
 			row = c->todo_row;
 			rows = status_side_rows(c);
 		}
 		rule = (rows >= 4);
+		/* On the board, the selected column is outlined in the accent. */
+		frame = (c != NULL && !todo_typing(c));
+		for (i = 0; i < column; i++)
+			from += columns[i] + 1;
 
 		/* The line under the project row, and the board's text colour. */
 		todo_add_fg(buffer, TODO_ROLE_TEXT);
 		if (rule) {
-			todo_add_rule(buffer, width);
+			todo_add_rule(buffer, width, from,
+			    frame ? from + columns[column] + 2 : from);
 			line++;
 		}
 
@@ -1684,14 +1694,15 @@ todo_get(struct client *c, struct session *s)
 
 		evbuffer_add(buffer, "#[nl]", strlen("#[nl]"));
 		for (i = 0; i < TODO_COLUMNS; i++) {
-			if (i != 0)
-				todo_add_separator(buffer);
+			todo_add_separator(buffer,
+			    frame && (i == column || i == column + 1));
 			selected = (c != NULL && i == column);
 			if (selected)
 				evbuffer_add_printf(buffer, "#[bg=%s]",
 				    todo_colour(TODO_ROLE_SELECTION_BG));
 			todo_on_selection = selected;
-			todo_add_fg(buffer, TODO_ROLE_TEXT_DIM);
+			todo_add_fg(buffer, frame && selected ?
+			    TODO_ROLE_ACCENT : TODO_ROLE_TEXT_DIM);
 			todo_add_heading(buffer, headings[i], columns[i]);
 			todo_on_selection = 0;
 			todo_add_fg(buffer, TODO_ROLE_TEXT);
@@ -1731,8 +1742,8 @@ todo_get(struct client *c, struct session *s)
 				evbuffer_add(buffer, "#[nl]",
 				    strlen("#[nl]"));
 				for (j = 0; j < TODO_COLUMNS; j++) {
-					if (j != 0)
-						todo_add_separator(buffer);
+					todo_add_separator(buffer, frame &&
+					    (j == column || j == column + 1));
 					selected = (c != NULL && j == column &&
 					    i == row &&
 					    k < todo_card_line_count(s, j, i));
@@ -1760,10 +1771,15 @@ todo_get(struct client *c, struct session *s)
 			while (line < rows - 1) {
 				evbuffer_add(buffer, "#[nl]",
 				    strlen("#[nl]"));
+				for (j = 0; j < TODO_COLUMNS; j++) {
+					todo_add_separator(buffer, frame &&
+					    (j == column || j == column + 1));
+					todo_pad(buffer, 0, columns[j]);
+				}
 				line++;
 			}
 			evbuffer_add(buffer, "#[nl]", strlen("#[nl]"));
-			todo_add_rule(buffer, width);
+			todo_add_rule(buffer, width, 0, 0);
 			line++;
 		}
 	}
@@ -1847,9 +1863,54 @@ todo_header(void)
 	return (out);
 }
 
+/* The bottom status line: the mode the keys are in, and its keys. */
+char *
+todo_mode_status(struct client *c)
+{
+	const char	*mode = "board", *keys;
+	int64_t		 project_id;
+	char		*out;
+
+	if (c == NULL || !todo_project_id(c->session, &project_id))
+		return (xstrdup(""));
+	if (todo_typing(c)) {
+		mode = "shell";
+		keys = "Ctrl+] 看板へ戻る";
+	} else if (todo_ops(c))
+		keys = "j/k 選ぶ  Enter 実行  l 会話に入る  Esc 看板へ";
+	else
+		keys = "Enter 会話  m 操作  a 追加  [ ] プロジェクト  q 閉じる";
+	xasprintf(&out, "#[fg=%s,bg=%s] %s #[default] #[fg=%s]%s#[default]",
+	    todo_colour(TODO_ROLE_TEXT), todo_colour(TODO_ROLE_ACCENT), mode,
+	    todo_colour(TODO_ROLE_TEXT_DIM), keys);
+	return (out);
+}
+
+/* The accent colour, for the lines around the pane the keys are in. */
+int
+todo_accent(void)
+{
+	return (colour_fromstring(todo_colour(TODO_ROLE_ACCENT)));
+}
+
+/*
+ * Whether the line between the board and the window is in the accent: in the
+ * window, or as the right line of the last column on the board.
+ */
+int
+todo_side_line_accent(struct client *c)
+{
+	int64_t	project_id;
+
+	if (todo_typing(c))
+		return (1);
+	return (todo_project_id(c->session, &project_id) && !todo_ops(c) &&
+	    c->todo_column == TODO_COLUMNS - 1);
+}
+
 /* The header over a card's agent pane: the AI mark, agent and title. */
 char *
-todo_agent_header(struct window_pane *wp, struct session *s)
+todo_agent_header(struct client *c, struct window_pane *wp, struct session *s)
 {
 	struct evbuffer		*buffer;
 	struct todo_project	*p;
@@ -1912,7 +1973,8 @@ todo_agent_header(struct window_pane *wp, struct session *s)
 		fatalx("out of memory");
 	todo_add_fg(buffer, role);
 	evbuffer_add_printf(buffer, "%s", mark);
-	todo_add_fg(buffer, TODO_ROLE_TEXT);
+	todo_add_fg(buffer, c != NULL && todo_typing(c) ?
+	    TODO_ROLE_ACCENT : TODO_ROLE_TEXT);
 	evbuffer_add_printf(buffer, " %s  ", agent);
 	todo_add_escaped(buffer, title);
 	out = xmemdup(EVBUFFER_DATA(buffer), EVBUFFER_LENGTH(buffer));
@@ -4060,7 +4122,7 @@ todo_enter(struct client *c, struct winlink *wl)
 		server_redraw_session(s);
 	s->curw->window->latest = c;
 	recalculate_sizes();
-	c->flags |= CLIENT_TODO_WINDOW;
+	c->flags |= (CLIENT_TODO_WINDOW|CLIENT_REDRAWSTATUS);
 	c->todo_window = wl->window->id;
 }
 

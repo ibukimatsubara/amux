@@ -221,6 +221,8 @@ window_make_pane_status(struct window_pane *wp, struct client *c, u_int width,
 	screen_write_start(&ctx, s);
 
 	window_pane_get_border_style(wp, c, &gc, &wp->status_dim);
+	if (todo_typing(c))
+		gc.fg = todo_accent();
 	pane_lines = window_pane_get_pane_lines(wp);
 	border_type = options_get_number(w->options, "pane-border-type");
 	if (border_type == PANE_BORDER_TYPE_SEPARATE_ACTIVE && wp != w->active)
