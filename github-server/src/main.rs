@@ -3,9 +3,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
@@ -157,8 +158,12 @@ struct ProjectRow {
 
 struct State {
     projects: BTreeMap<String, ProjectState>,
+    // amux サーバーごとの一覧。projects はこの和で、後から送った接続の dir を使う。
+    held: Vec<(u64, Vec<ProjectSpec>)>,
+    next_client: u64,
     repos: BTreeMap<String, RepoData>,
     subscribers: Vec<Sender<Arc<String>>>,
+    subscribed: usize,
     actions: BTreeMap<String, BTreeMap<u64, ActionStatus>>,
 }
 
@@ -172,7 +177,7 @@ enum Request {
     Subscribe,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct ProjectSpec {
     id: String,
     dir: PathBuf,
@@ -277,11 +282,34 @@ fn ensure_parent(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn lock_db(path: &Path) -> io::Result<File> {
+    let mut lock_path = path.as_os_str().to_owned();
+    lock_path.push(".lock");
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .open(PathBuf::from(lock_path))?;
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(lock)
+}
+
 fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let socket_path = socket_path();
     let db_path = db_path();
     ensure_parent(&socket_path)?;
     ensure_parent(&db_path)?;
+    let _lock = match lock_db(&db_path) {
+        Ok(lock) => lock,
+        Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+            return Err("already running".into());
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let _ = fs::remove_file(&socket_path);
+    let listener = UnixListener::bind(&socket_path)?;
 
     let conn = Connection::open(&db_path)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
@@ -303,8 +331,11 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
 
     let state = Arc::new(Mutex::new(State {
         projects,
+        held: Vec::new(),
+        next_client: 0,
         repos,
         subscribers: Vec::new(),
+        subscribed: 0,
         actions: BTreeMap::new(),
     }));
 
@@ -338,8 +369,6 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let _ = fs::remove_file(&socket_path);
-    let listener = UnixListener::bind(&socket_path)?;
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
@@ -422,6 +451,37 @@ fn load_state(
     Ok((projects, repos))
 }
 
+// 前と同じ dir の project は状態を引き継ぎ、新しく出た project を返す。
+fn rebuild_projects(state: &mut State) -> Vec<ResolveJob> {
+    let mut wanted = BTreeMap::new();
+    for (_, specs) in &state.held {
+        for spec in specs {
+            wanted.insert(spec.id.clone(), spec.dir.clone());
+        }
+    }
+    let mut old = std::mem::take(&mut state.projects);
+    let mut fresh = Vec::new();
+    for (id, dir) in wanted {
+        let project = match old.remove(&id).filter(|project| project.dir == dir) {
+            Some(project) => project,
+            None => {
+                fresh.push(ResolveJob {
+                    id: id.clone(),
+                    dir: dir.clone(),
+                });
+                ProjectState {
+                    dir,
+                    repo: None,
+                    pending_sync: false,
+                    check_pending: false,
+                }
+            }
+        };
+        state.projects.insert(id, project);
+    }
+    fresh
+}
+
 fn project_rows(projects: &BTreeMap<String, ProjectState>) -> Vec<ProjectRow> {
     projects
         .iter()
@@ -481,7 +541,7 @@ fn handle_connection(
 ) -> io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let writer = Arc::new(Mutex::new(stream));
-    let mut subscribed = false;
+    let mut client = Client::new(Arc::clone(&state), save_tx.clone(), resolve_tx.clone());
     let mut line = String::new();
 
     loop {
@@ -503,37 +563,27 @@ fn handle_connection(
 
         match request {
             Request::SetProjects { projects } => {
-                let mut new_projects = BTreeMap::new();
-                let mut to_resolve = Vec::new();
+                let mut to_resolve: Vec<ResolveJob> = projects
+                    .iter()
+                    .map(|spec| ResolveJob {
+                        id: spec.id.clone(),
+                        dir: spec.dir.clone(),
+                    })
+                    .collect();
                 {
                     let mut guard = state.lock().unwrap();
-                    for spec in projects {
-                        let old = guard
-                            .projects
-                            .get(&spec.id)
-                            .filter(|project| project.dir == spec.dir);
-                        let repo = old.and_then(|project| project.repo.clone());
-                        let pending_sync = old.map(|project| project.pending_sync).unwrap_or(false);
-                        // origin が変わっているかもしれないので、前の repo を出しつつ裏で読み直す。
-                        to_resolve.push(ResolveJob {
-                            id: spec.id.clone(),
-                            dir: spec.dir.clone(),
-                        });
-                        new_projects.insert(
-                            spec.id,
-                            ProjectState {
-                                dir: spec.dir,
-                                repo,
-                                pending_sync,
-                                check_pending: false,
-                            },
-                        );
+                    guard.held.retain(|(id, _)| *id != client.id);
+                    guard.held.push((client.id, projects));
+                    for job in rebuild_projects(&mut guard) {
+                        if !to_resolve.iter().any(|known| known.id == job.id) {
+                            to_resolve.push(job);
+                        }
                     }
-                    guard.projects = new_projects;
                     let rows = project_rows(&guard.projects);
                     drop(guard);
                     let _ = save_tx.send(SaveOp::Projects(rows));
                 }
+                // origin が変わっているかもしれないので、前の repo を出しつつ裏で読み直す。
                 for job in to_resolve {
                     let _ = resolve_tx.send(job);
                 }
@@ -608,11 +658,64 @@ fn handle_connection(
                 }
             }
             Request::Subscribe => {
-                if !subscribed {
+                if !client.subscribed {
                     subscribe(Arc::clone(&writer), &state);
-                    subscribed = true;
+                    client.subscribed = true;
                 }
             }
+        }
+    }
+}
+
+struct Client {
+    id: u64,
+    subscribed: bool,
+    state: Arc<Mutex<State>>,
+    save_tx: Sender<SaveOp>,
+    resolve_tx: Sender<ResolveJob>,
+}
+
+impl Client {
+    fn new(
+        state: Arc<Mutex<State>>,
+        save_tx: Sender<SaveOp>,
+        resolve_tx: Sender<ResolveJob>,
+    ) -> Client {
+        let id = {
+            let mut guard = state.lock().unwrap();
+            guard.next_client += 1;
+            guard.next_client
+        };
+        Client {
+            id,
+            subscribed: false,
+            state,
+            save_tx,
+            resolve_tx,
+        }
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        let mut guard = self.state.lock().unwrap();
+        if self.subscribed {
+            guard.subscribed -= 1;
+            if guard.subscribed == 0 {
+                process::exit(0);
+            }
+        }
+        let held = guard.held.len();
+        guard.held.retain(|(id, _)| *id != self.id);
+        if guard.held.len() == held {
+            return;
+        }
+        let to_resolve = rebuild_projects(&mut guard);
+        let rows = project_rows(&guard.projects);
+        drop(guard);
+        let _ = self.save_tx.send(SaveOp::Projects(rows));
+        for job in to_resolve {
+            let _ = self.resolve_tx.send(job);
         }
     }
 }
@@ -1032,6 +1135,7 @@ fn subscribe(writer: Arc<Mutex<UnixStream>>, state: &Arc<Mutex<State>>) {
         let _ = tx.send(Arc::new(line));
     }
     guard.subscribers.push(tx);
+    guard.subscribed += 1;
 }
 
 const EVENT_HEAD: &str = r#""event":"cards""#;

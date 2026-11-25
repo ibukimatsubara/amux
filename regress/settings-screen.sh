@@ -208,12 +208,21 @@ keys k
 wait_for 'screen | grep -q "設定を開く"' "k on the first category does not wrap to ショートカットキー"
 keys j
 
-# Enter on the theme row moves to the next theme file and uses it at once.
+# The theme row starts at the default github-dark; Enter moves to the next
+# built-in theme and uses it at once.
+screen | grep "テーマ" | grep -q "github-dark" || fail "the theme row does not show github-dark"
 keys l Enter
-wait_for 'screen | grep "テーマ" | grep -q "dark"' "Enter does not change the theme to dark"
-wait_for '[ "$(jq_ "$CONF/settings.json" "j.get(\"theme\")")" = dark ]' \
+wait_for 'screen | grep "テーマ" | grep -q "tokyo-night"' "Enter does not change the theme to tokyo-night"
+wait_for '[ "$(jq_ "$CONF/settings.json" "j.get(\"theme\")")" = tokyo-night ]' \
 	"the theme is not saved to settings.json"
-wait_for 'esc | grep -q "48;2;255;0;0"' "the dark theme is not used without reload-settings"
+wait_for 'esc | grep -q "48;2;40;52;87"' "tokyo-night is not used without reload-settings"
+# After the built-in themes come terminal, then the theme files.
+for t in catppuccin-mocha nord gruvbox-dark dracula charcoal solarized-dark \
+    rose-pine kanagawa terminal dark; do
+	keys Enter
+	wait_for "screen | grep テーマ | grep -q '$t'" "Enter does not move on to $t"
+done
+wait_for 'esc | grep -q "48;2;255;0;0"' "the dark theme file is not used without reload-settings"
 
 # Enter on the width row moves to the next width and resizes the board at once.
 keys j Enter
