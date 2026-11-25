@@ -28,6 +28,8 @@ struct Fake {
     revoked: Vec<String>,
     rest_calls: usize,
     graphql_calls: usize,
+    // 開いた PR の CI・競合だけを取る問い合わせの回数。
+    ci_calls: usize,
     tokens_seen: Vec<String>,
     mutations: Vec<String>,
     // REST の要求のパス（repo ごと）。
@@ -142,6 +144,32 @@ fn serve_http(stream: TcpStream, state: Arc<Mutex<Fake>>) {
                         Some(m) => (200, String::new(), json!({"data": null, "errors": [{"message": m}]}).to_string()),
                         None => (200, String::new(), r#"{"data":{}}"#.to_string()),
                     }
+                } else if q.contains("statusCheckRollup") {
+                    // 本物と同じ形で、開いた PR の競合と最新コミットの CI を100件ずつ返す。
+                    f.ci_calls += 1;
+                    let open: Vec<Value> = f
+                        .prs
+                        .iter()
+                        .filter(|p| p["state"] == "OPEN")
+                        .map(|p| {
+                            let rollup = match p.get("ci") {
+                                Some(Value::String(s)) => json!({"state": s}),
+                                _ => Value::Null,
+                            };
+                            json!({
+                                "number": p["number"],
+                                "mergeable": p.get("mergeable").cloned().unwrap_or(json!("MERGEABLE")),
+                                "commits": {"nodes": [{"commit": {"statusCheckRollup": rollup}}]},
+                            })
+                        })
+                        .collect();
+                    let start = v["variables"]["after"].as_str().map(|s| s.parse::<usize>().unwrap()).unwrap_or(0);
+                    let end = (start + 100).min(open.len());
+                    let data = json!({"data": {"repository": {"pullRequests": {
+                        "nodes": open[start..end],
+                        "pageInfo": {"hasNextPage": end < open.len(), "endCursor": end.to_string()},
+                    }}}});
+                    (200, String::new(), data.to_string())
                 } else {
                     f.graphql_calls += 1;
                     // 本物と同じく1ページ100件まで。endCursor は次の位置。
@@ -892,4 +920,155 @@ fn a_subscribed_connection_still_takes_requests() {
         }
         assert!(Instant::now() < deadline, "no cards after set_projects on the subscribed connection");
     }
+}
+
+// ---------- カードの情報（#30） ----------
+
+fn with_people(mut v: Value, labels: &[&str], assignees: &[&str]) -> Value {
+    v["labels"] = json!({"nodes": labels.iter().map(|n| json!({"name": n})).collect::<Vec<_>>()});
+    v["assignees"] = json!({"nodes": assignees.iter().map(|n| json!({"login": n})).collect::<Vec<_>>()});
+    v
+}
+
+fn with_ci(mut v: Value, ci: Option<&str>, mergeable: &str) -> Value {
+    v["ci"] = ci.map(|s| json!(s)).unwrap_or(Value::Null);
+    v["mergeable"] = json!(mergeable);
+    v
+}
+
+#[test]
+fn cards_carry_labels_assignees_and_reviewers() {
+    let mut s = setup(&[("me", "tok")], &["tok"]);
+    s.gh.with(|f| {
+        f.issues = vec![with_people(issue(1, "OPEN", T1), &["bug", "ui"], &["me"])];
+        let mut p = with_people(pr(10, "OPEN", false, Value::Null, "", &[], T1), &["enhancement"], &["me"]);
+        p["reviewRequests"] = json!({"nodes": [{"requestedReviewer": {"login": "alice"}}]});
+        p["latestReviews"] = json!({"nodes": [{"author": {"login": "bob"}}]});
+        f.prs = vec![p];
+    });
+    s.conn.sync();
+    let r = s.conn.wait_until("2 cards", |r| r["cards"].as_array().unwrap().len() == 2);
+    let i = card(&r, 1).unwrap();
+    assert_eq!(i["labels"], json!(["bug", "ui"]), "{r}");
+    assert_eq!(i["assignees"], json!(["me"]), "{r}");
+    let p = card(&r, 10).unwrap();
+    assert_eq!(p["labels"], json!(["enhancement"]), "{r}");
+    assert_eq!(p["reviewers"], json!(["alice", "bob"]), "{r}");
+}
+
+#[test]
+fn ci_and_conflict_change_without_any_issue_or_pr_update() {
+    let mut s = setup(&[("me", "tok")], &["tok"]);
+    s.gh.with(|f| f.prs = vec![with_ci(pr(10, "OPEN", false, Value::Null, "", &[], T1), Some("PENDING"), "UNKNOWN")]);
+    s.conn.sync();
+    let r = s.conn.wait_until("pending CI", |r| card(r, 10).map_or(false, |c| c["ci"] == "pending"));
+    assert_eq!(card(&r, 10).unwrap()["conflict"], "unknown", "{r}");
+
+    // CI が終わっても PR の更新日時と ETag は変わらない。
+    s.gh.with(|f| f.prs = vec![with_ci(pr(10, "OPEN", false, Value::Null, "", &[], T1), Some("FAILURE"), "CONFLICTING")]);
+    s.conn.sync();
+    let r = s.conn.wait_until("failed CI", |r| card(r, 10).map_or(false, |c| c["ci"] == "failure"));
+    assert_eq!(card(&r, 10).unwrap()["conflict"], "conflict", "{r}");
+
+    s.gh.with(|f| f.prs = vec![with_ci(pr(10, "OPEN", false, Value::Null, "", &[], T1), Some("SUCCESS"), "MERGEABLE")]);
+    s.conn.sync();
+    let r = s.conn.wait_until("passed CI", |r| card(r, 10).map_or(false, |c| c["ci"] == "success"));
+    assert_eq!(card(&r, 10).unwrap()["conflict"], "none", "{r}");
+}
+
+#[test]
+fn ci_is_read_one_query_per_hundred_open_prs() {
+    let mut s = setup(&[("me", "tok")], &["tok"]);
+    s.gh.with(|f| {
+        f.prs = (1..=150).map(|n| with_ci(pr(n, "OPEN", false, Value::Null, "", &[], T1), Some("SUCCESS"), "MERGEABLE")).collect();
+    });
+    s.conn.sync();
+    s.conn.wait_until("150 cards with CI", |r| {
+        let cards = r["cards"].as_array().unwrap();
+        cards.len() == 150 && cards.iter().all(|c| c["ci"] == "success")
+    });
+    let before = s.gh.with(|f| f.ci_calls);
+    s.conn.sync();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while s.gh.with(|f| f.ci_calls) < before + 2 {
+        assert!(Instant::now() < deadline, "CI was not read on the second sync");
+        thread::sleep(Duration::from_millis(20));
+    }
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(s.gh.with(|f| f.ci_calls), before + 2, "150 open PRs take exactly 2 queries per sync, never one per PR");
+}
+
+#[test]
+fn repos_without_open_prs_do_not_query_ci() {
+    let mut s = setup(&[("me", "tok")], &["tok"]);
+    s.gh.with(|f| f.issues = vec![issue(1, "OPEN", T1)]);
+    s.conn.sync();
+    s.conn.wait_until("issue card", |r| card(r, 1).is_some());
+    s.conn.sync();
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(s.gh.with(|f| f.ci_calls), 0);
+}
+
+#[test]
+fn task_states_follow_github() {
+    let mut s = setup(&[("me", "tok")], &["tok"]);
+    s.gh.with(|f| {
+        f.issues = vec![issue(1, "OPEN", T1)];
+        f.prs = vec![
+            with_ci(pr(10, "OPEN", true, Value::Null, "", &[], T1), Some("SUCCESS"), "MERGEABLE"),
+            with_ci(pr(11, "OPEN", false, Value::Null, "", &[], T1), Some("SUCCESS"), "MERGEABLE"),
+            with_ci(pr(12, "OPEN", false, json!("CHANGES_REQUESTED"), "", &[], T1), Some("SUCCESS"), "MERGEABLE"),
+            with_ci(pr(13, "OPEN", false, Value::Null, "", &[], T1), Some("FAILURE"), "MERGEABLE"),
+            with_ci(pr(14, "OPEN", false, json!("APPROVED"), "", &[], T1), Some("SUCCESS"), "MERGEABLE"),
+            with_ci(pr(15, "OPEN", false, json!("APPROVED"), "", &[], T1), Some("SUCCESS"), "CONFLICTING"),
+            with_ci(pr(16, "OPEN", false, json!("APPROVED"), "", &[], T1), Some("ERROR"), "MERGEABLE"),
+        ];
+    });
+    s.conn.sync();
+    let r = s.conn.wait_until("CI on every PR", |r| {
+        let cards = r["cards"].as_array().unwrap();
+        cards.len() == 8 && cards.iter().filter(|c| c["kind"] == "pr").all(|c| !c["ci"].is_null())
+    });
+    let state = |n| card(&r, n).unwrap()["state"].clone();
+    assert_eq!(state(1), "todo", "{r}");
+    assert_eq!(state(10), "todo", "draft PRs stay in implementation: {r}");
+    assert_eq!(state(11), "review_waiting", "{r}");
+    assert_eq!(state(12), "fix_waiting", "changes requested: {r}");
+    assert_eq!(state(13), "fix_waiting", "CI failed while waiting for review: {r}");
+    assert_eq!(state(14), "merge_waiting", "{r}");
+    assert_eq!(state(15), "action_needed", "conflict after approval: {r}");
+    assert_eq!(state(16), "action_needed", "CI error after approval: {r}");
+}
+
+#[test]
+fn cards_saved_before_labels_existed_are_filled_in_after_an_update() {
+    let s = setup(&[("me", "tok")], &["tok"]);
+    let Setup { dir, gh, gh_bin, server, mut conn } = s;
+    gh.with(|f| f.issues = vec![with_people(issue(1, "OPEN", T1), &["bug"], &["me"])]);
+    conn.sync();
+    conn.wait_until("labelled card", |r| card(r, 1).map_or(false, |c| c["labels"] == json!(["bug"])));
+    drop(conn);
+    drop(server);
+
+    // 前の版の amux-github が保存した形にする（ラベル・担当・版の番号が無い）。
+    let db = rusqlite::Connection::open(dir.join("github.db")).unwrap();
+    let (repo, data): (String, String) = db.query_row("SELECT repo, data FROM repos", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    let mut v: Value = serde_json::from_str(&data).unwrap();
+    v.as_object_mut().unwrap().remove("version");
+    for issue in v["issues"].as_object_mut().unwrap().values_mut() {
+        let o = issue.as_object_mut().unwrap();
+        o.remove("labels");
+        o.remove("assignees");
+    }
+    db.execute("UPDATE repos SET data = ?1 WHERE repo = ?2", rusqlite::params![v.to_string(), repo]).unwrap();
+    drop(db);
+
+    // GitHub 側は何も変わっていない（ETag も同じ）。
+    let server = Server::start(&dir, &gh.url, &gh_bin);
+    let mut conn = server.connect();
+    let r = conn.call(json!({"op": "set_projects", "projects": [{"id": "p", "dir": dir.join("project")}]}));
+    assert_eq!(r["ok"], true, "{r}");
+    conn.sync();
+    let r = conn.wait_until("labels filled in", |r| card(r, 1).map_or(false, |c| c["labels"] == json!(["bug"])));
+    assert_eq!(card(&r, 1).unwrap()["assignees"], json!(["me"]), "{r}");
 }
