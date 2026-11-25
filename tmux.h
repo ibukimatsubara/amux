@@ -4484,6 +4484,7 @@ int		 github_card_at(struct session *, u_int, u_int,
 int		 github_card_exists(struct session *, int, int64_t);
 int		 github_card_exists_project(int64_t, int, int64_t);
 int		 github_card_find(int64_t, int, int64_t, struct github_card *);
+const char	*github_repo(int64_t);
 const char	*github_login(int64_t);
 int		 github_cards_loaded(int64_t);
 void		 github_cards_resort(int64_t);

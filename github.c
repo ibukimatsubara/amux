@@ -49,6 +49,7 @@ TAILQ_HEAD(github_card_items, github_card_item);
 
 struct github_project {
 	int64_t			 project_id;
+	char			*repo;
 	char			*login;
 	char			*banner;
 	int			 loaded;
@@ -78,7 +79,7 @@ static void	github_schedule_retry(void);
 static void	github_disconnect(void);
 static void	github_handle_line(const char *);
 static void	github_update(int64_t, const char *, const char *,
-		    struct json_node *, int);
+		    const char *, struct json_node *, int);
 static void	github_parse_strings(struct json_node *, const char *,
 		    char ***, u_int *);
 static struct github_card_item *github_find_card_item(
@@ -205,6 +206,16 @@ github_card_find(int64_t project_id, int is_pr, int64_t number,
 		return (0);
 	github_card_fill(out, c);
 	return (1);
+}
+
+const char *
+github_repo(int64_t project_id)
+{
+	struct github_project	*p = github_find_project(project_id);
+
+	if (p == NULL)
+		return (NULL);
+	return (p->repo);
 }
 
 const char *
@@ -395,8 +406,8 @@ github_cards_resort(int64_t project_id)
 }
 
 static void
-github_update(int64_t project_id, const char *login, const char *banner,
-    struct json_node *members, int loaded)
+github_update(int64_t project_id, const char *repo, const char *login,
+    const char *banner, struct json_node *members, int loaded)
 {
 	struct github_project	*p;
 	struct github_card_items cards;
@@ -412,12 +423,17 @@ github_update(int64_t project_id, const char *login, const char *banner,
 	if (p == NULL) {
 		p = xmalloc(sizeof *p);
 		p->project_id = project_id;
+		p->repo = NULL;
 		p->login = NULL;
 		p->banner = NULL;
 		p->loaded = 0;
 		TAILQ_INIT(&p->cards);
 		RB_INSERT(github_projects, &github_projects, p);
 	}
+	free(p->repo);
+	p->repo = NULL;
+	if (repo != NULL)
+		p->repo = json_decode_string(repo);
 	free(p->login);
 	p->login = NULL;
 	if (login != NULL)
@@ -535,7 +551,7 @@ static void
 github_handle_line(const char *line)
 {
 	struct json_node	*root, *cards;
-	const char		*event, *project, *banner, *login;
+	const char		*event, *project, *banner, *login, *repo;
 	int64_t			 project_id;
 	const char		*errstr;
 	int			 loaded = 1;
@@ -550,10 +566,13 @@ github_handle_line(const char *line)
 		if (errstr == NULL) {
 			banner = NULL;
 			login = NULL;
+			repo = NULL;
 			json_find_string(root, "banner", &banner, NULL);
 			json_find_string(root, "login", &login, NULL);
+			json_find_string(root, "repo", &repo, NULL);
 			json_find_boolean(root, "loaded", &loaded, NULL);
-			github_update(project_id, login, banner, cards, loaded);
+			github_update(project_id, repo, login, banner, cards,
+			    loaded);
 		}
 	}
 	json_destroy_node(root);

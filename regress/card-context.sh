@@ -1,0 +1,297 @@
+#!/bin/sh
+
+# An agent opened from a card is told, in its system prompt, which Issue, PR or
+# TODO the conversation is for: Claude Code and Pi with --append-system-prompt,
+# Codex with -c developer_instructions=..., dsh-tui with DSH_TUI_PERSONA.
+
+PATH=/bin:/usr/bin
+TERM=screen
+LC_ALL=C.UTF-8
+export PATH TERM LC_ALL
+
+[ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
+if [ -z "$TEST_AMUX_TODO" ]; then
+	for b in release debug; do
+		f=$(readlink -f ../todo-server/target/$b/amux-todo)
+		[ -x "$f" ] && TEST_AMUX_TODO=$f && break
+	done
+fi
+[ -x "$TEST_AMUX_TODO" ] || {
+	echo "no amux-todo: build it with cargo build in todo-server" >&2
+	exit 1
+}
+
+DIR=$(mktemp -d) || exit 1
+TMUX_TMPDIR=$DIR
+HOME=$DIR/home
+AMUX_GITHUB_SOCKET=$DIR/github.sock
+export TMUX_TMPDIR HOME AMUX_GITHUB_SOCKET
+mkdir -p "$HOME/.config/amux" "$HOME/proj" "$DIR/bin"
+PROJ=$(cd "$HOME/proj" && pwd -P)
+SOCKET=$DIR/amux-$(id -u)/todo.sock
+INNER="$TEST_TMUX -Lcontext-inner -f/dev/null"
+OUTER="$TEST_TMUX -Lcontext-outer -f/dev/null"
+TODO_PID=
+FAKE_PID=
+
+# Stand-ins for the agents: each records its arguments and DSH_TUI_PERSONA.
+for a in claude codex pi dsh-tui; do
+	cat >"$DIR/bin/$a" <<EOF
+#!/bin/sh
+python3 -c '
+import json, os, sys
+json.dump({"args": sys.argv[1:], "persona": os.environ.get("DSH_TUI_PERSONA")},
+    open(sys.argv[0] if False else "$HOME/$a.json", "w"), ensure_ascii=False)
+' "\$@"
+stty -echo
+exec cat >/dev/null
+EOF
+	chmod +x "$DIR/bin/$a"
+done
+PATH=$DIR/bin:$PATH
+export PATH
+
+fail()
+{
+	echo "$*" >&2
+	echo "--- screen ---" >&2
+	$OUTER capture-pane -pt outer >&2
+	echo "--- windows ---" >&2
+	$INNER list-windows -t proj -F '#{window_index} #{@card_kind} #{@card_id} #{pane_dead} #{pane_current_command} #{pane_start_command}' >&2
+	exit 1
+}
+
+cleanup()
+{
+	$OUTER kill-server 2>/dev/null
+	$INNER kill-server 2>/dev/null
+	[ -n "$TODO_PID" ] && kill "$TODO_PID" 2>/dev/null
+	[ -n "$FAKE_PID" ] && kill "$FAKE_PID" 2>/dev/null
+	rm -rf "$DIR"
+}
+trap cleanup 0 1 15
+
+wait_for()
+{
+	i=0
+	while [ "$i" -lt 60 ]; do
+		eval "$1" && return 0
+		sleep 0.05
+		i=$((i + 1))
+	done
+	fail "timed out: $2"
+}
+
+keys()
+{
+	$OUTER send-keys -t outer "$@" || exit 1
+	sleep 0.2
+}
+
+screen()
+{
+	$OUTER capture-pane -pt outer
+}
+
+# What the right side shows: the active pane of the project session.
+right()
+{
+	$INNER capture-pane -p -t proj
+}
+
+current()
+{
+	$INNER display -p -t proj "$1"
+}
+
+windows()
+{
+	$INNER list-windows -t proj -F x | wc -l
+}
+
+# The card the window on the right belongs to, as "kind id".
+shown()
+{
+	current '#{@card_kind} #{@card_id}'
+}
+
+typed()
+{
+	pid=$(current '#{pane_pid}')
+	grep -q "$1" "$HOME/in-$pid" 2>/dev/null
+}
+
+cards()
+{
+	printf '{"event":"cards","project":"1","repo":"o/r","banner":null,"cards":[%s]}\n' \
+	    "$1" >"$DIR/event.json.new"
+	mv "$DIR/event.json.new" "$DIR/event.json"
+}
+
+issue()
+{
+	printf '{"number":%s,"kind":"issue","title":"%s","column":"implementation","issues":[],"pending":null,"failed":null}' \
+	    "$1" "$2"
+}
+
+pr()
+{
+	printf '{"number":%s,"kind":"pr","title":"%s","column":"%s","issues":[%s],"pending":null,"failed":null}' \
+	    "$1" "$2" "$3" "$4"
+}
+
+cat >"$DIR/fake-github.py" <<'EOF'
+import os, socket, sys, threading, time
+path, event = sys.argv[1:3]
+srv = socket.socket(socket.AF_UNIX)
+srv.bind(path)
+srv.listen()
+def serve(conn):
+    f = conn.makefile("rwb", buffering=0)
+    for line in f:
+        if b'"subscribe"' in line:
+            threading.Thread(target=push, args=(f,), daemon=True).start()
+        else:
+            f.write(b'{"ok":true}\n')
+def push(f):
+    last = None
+    while True:
+        try:
+            st = os.stat(event).st_mtime_ns
+            if st != last:
+                last = st
+                f.write(open(event, "rb").read().replace(b"\n", b"") + b"\n")
+        except OSError:
+            return
+        time.sleep(0.05)
+while True:
+    c, _ = srv.accept()
+    threading.Thread(target=serve, args=(c,), daemon=True).start()
+EOF
+
+
+# The text an agent got in its system prompt.
+told()
+{
+	python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+args = d["args"]
+if sys.argv[2] == "persona":
+    print(d["persona"] or "")
+elif sys.argv[2] == "codex":
+    print("\n".join(a.split("=", 1)[1] for a in args
+        if a.startswith("developer_instructions=")))
+else:
+    print(args[args.index("--append-system-prompt") + 1]
+        if "--append-system-prompt" in args else "")
+' "$HOME/$1.json" "$2" 2>/dev/null
+}
+
+# Wait until $1 has been started and told everything in $3 (lines of text).
+check()
+{
+	name=$1
+	wait_for '[ -f "$HOME/$name.json" ]' "$name did not start"
+	got=$(told "$name" "$2")
+	printf '%s\n' "$3" | while IFS= read -r want; do
+		printf '%s\n' "$got" | grep -qF -- "$want" || {
+			echo "$name was not told: $want" >&2
+			echo "--- got ---" >&2
+			printf '%s\n' "$got" >&2
+			exit 1
+		}
+	done || fail "$name is not told the card"
+}
+
+agent()
+{
+	printf '{"agent": "%s"}\n' "$1" >"$HOME/.config/amux/settings.json"
+	$INNER reload-settings || fail "reload-settings failed"
+}
+
+python3 "$DIR/fake-github.py" "$AMUX_GITHUB_SOCKET" "$DIR/event.json" &
+FAKE_PID=$!
+cards "$(issue 53 "the dialog"),$(issue 54 "the cli"),$(issue 55 "the bug"),$(issue 56 "the agy"),$(pr 11 "fix it" review "")"
+$TEST_AMUX_TODO serve &
+TODO_PID=$!
+wait_for '[ -S "$SOCKET" ] && [ -S "$AMUX_GITHUB_SOCKET" ]' "servers did not start"
+$TEST_AMUX_TODO add 1 "my todo" >/dev/null || fail "add failed"
+
+$INNER new-session -d -s main -x 160 -y 30 "exec sleep 100" || exit 1
+$INNER set -g status-interval 0 || exit 1
+$INNER project add "$HOME/proj" || fail "project add failed"
+wait_for '$INNER has-session -t proj 2>/dev/null' "no proj session"
+$OUTER new-session -d -s outer -x 160 -y 30 "$INNER attach -t proj" || exit 1
+$OUTER set -g status off || exit 1
+wait_for 'screen | grep -q "the dialog"' "the Issue cards are not shown"
+wait_for 'screen | grep -q "my todo"' "the TODO is not shown"
+
+ISSUE_TAIL="プロジェクトのフォルダ: ~/proj
+worktreeを切って実装を行う"
+
+# Claude Code on Issue #53.
+agent claude
+keys l Enter
+check claude claude "対象: o/r の Issue #53
+タイトル: the dialog
+URL: https://github.com/o/r/issues/53
+$ISSUE_TAIL"
+
+# Codex on Issue #54, after the developer_instructions already in the user's
+# Codex config, which -c would otherwise replace.
+mkdir -p "$HOME/.codex"
+printf 'model = "x"\ndeveloper_instructions = "keep the user rule"\n\n[tui]\nfoo = 1\n' \
+    >"$HOME/.codex/config.toml"
+keys C-]
+agent codex
+keys j Enter
+check codex codex "対象: o/r の Issue #54
+タイトル: the cli
+URL: https://github.com/o/r/issues/54
+$ISSUE_TAIL"
+told codex codex | grep -qF '"keep the user rule\n\n対象: o/r の Issue #54' ||
+	fail "codex lost the developer_instructions of its config"
+
+# Pi on Issue #55.
+keys C-]
+agent pi
+keys j Enter
+check pi pi "対象: o/r の Issue #55
+タイトル: the bug
+URL: https://github.com/o/r/issues/55
+$ISSUE_TAIL"
+
+# dsh-tui on Issue #56, after its default first sentence.
+keys C-]
+agent dsh-tui
+keys j Enter
+check dsh-tui persona "You are a coding agent.
+対象: o/r の Issue #56
+URL: https://github.com/o/r/issues/56
+$ISSUE_TAIL"
+told dsh-tui persona | head -1 | grep -qx "You are a coding agent." ||
+	fail "dsh-tui's persona does not start with its default sentence"
+
+# Claude Code on PR #11 works on the PR's branch.
+keys C-]
+rm "$HOME/claude.json"
+agent claude
+keys l Enter
+check claude claude "対象: o/r の PR #11
+タイトル: fix it
+URL: https://github.com/o/r/pull/11
+プロジェクトのフォルダ: ~/proj
+PRのブランチで作業を行う"
+told claude claude | grep -q worktree && fail "the PR card is told to make a worktree"
+
+# A TODO gives its title and the folder only.
+keys C-]
+rm "$HOME/claude.json"
+keys h h Enter
+check claude claude "対象: TODO「my todo」
+プロジェクトのフォルダ: ~/proj"
+told claude claude | grep -q -e worktree -e ブランチ &&
+	fail "the TODO card is told more than its title and folder"
+
+exit 0

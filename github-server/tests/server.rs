@@ -1075,6 +1075,31 @@ fn cards_saved_before_labels_existed_are_filled_in_after_an_update() {
 }
 
 #[test]
+fn cards_say_which_repo_they_are_for() {
+    let mut s = setup(&[("me", "tok")], &["tok"]);
+    s.gh.with(|f| f.issues = vec![issue(1, "OPEN", T1)]);
+    s.conn.sync();
+    let r = s.conn.wait_until("the repo and a card", |r| {
+        r["repo"] == "o/r" && card(r, 1).is_some()
+    });
+    assert_eq!(r["repo"], "o/r", "{r}");
+
+    let mut sub = s.server.connect();
+    sub.send(json!({"op": "subscribe"}));
+    loop {
+        let ev = sub.recv();
+        if ev["project"] == "p" && card(&ev, 1).is_some() {
+            assert_eq!(ev["event"], "cards", "{ev}");
+            assert_eq!(ev["repo"], "o/r", "{ev}");
+            break;
+        }
+    }
+
+    let r = s.conn.call(json!({"op": "list", "project": "unknown"}));
+    assert!(r["repo"].is_null(), "{r}");
+}
+
+#[test]
 fn cards_say_whether_the_repo_has_been_read() {
     let mut s = setup(&[("me", "tok")], &[]);
     s.conn.sync();
