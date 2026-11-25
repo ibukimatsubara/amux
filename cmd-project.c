@@ -41,7 +41,7 @@ cmd_project_exec(struct cmd *self, struct cmdq_item *item)
 		return (CMD_RETURN_ERROR);
 	}
 	if ((path = todo_project_path(c, dir)) == NULL) {
-		cmdq_error(item, "empty directory");
+		cmdq_error(item, "no such directory: %s", dir);
 		return (CMD_RETURN_ERROR);
 	}
 	todo_add_project(path);

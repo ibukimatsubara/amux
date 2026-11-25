@@ -89,6 +89,7 @@ endif
 # List of sources.
 dist_tmux_SOURCES = \
 	alerts.c \
+	amux-dialog.c \
 	arguments.c \
 	attributes.c \
 	cfg.c \

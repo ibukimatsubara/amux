@@ -1,0 +1,191 @@
+#!/bin/sh
+
+# With no registered project, amux opens the project picker on start, as a
+# dialog in the middle of the window. The picker lists the repos from agent history and ~/Code, filters them as you
+# type (j and a type into the filter instead of driving the TODO side), and
+# Enter registers the folder, opens its session and moves the client there.
+# P opens the picker again; choosing a registered project only moves. A
+# session that already has the project's name makes the new one name-2.
+# "project add" expands ~ and refuses a folder that does not exist (#23).
+
+PATH=/bin:/usr/bin
+TERM=screen
+LC_ALL=C.UTF-8
+export PATH TERM LC_ALL
+
+[ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
+if [ -n "$TEST_AMUX_TODO" ]; then
+	PATH=$(dirname "$TEST_AMUX_TODO"):$PATH
+else
+	for b in release debug; do
+		d=$(readlink -f ../todo-server/target/$b)
+		[ -x "$d/amux-todo" ] && PATH=$d:$PATH && break
+	done
+fi
+export PATH
+command -v amux-todo >/dev/null || {
+	echo "no amux-todo: build it with cargo build in todo-server" >&2
+	exit 1
+}
+
+DIR=$(mktemp -d) || exit 1
+DIR=$(cd "$DIR" && pwd -P)
+TMUX_TMPDIR=$DIR
+HOME=$DIR/home
+export TMUX_TMPDIR HOME
+# The long name makes a row wider than the window beside the TODO side, so
+# the dialog has to shorten its rows to keep its right border on screen.
+for r in alpha beta gamma a-repository-with-a-name-long-enough-to-be-cut; do
+	mkdir -p "$HOME/Code/$r/.git"
+done
+mkdir -p "$HOME/.claude/projects/-x"
+printf '{"type":"user","cwd":"%s"}\n' "$HOME/Code/beta" \
+	>"$HOME/.claude/projects/-x/1.jsonl"
+INNER="$TEST_TMUX -Lpicker-inner -f/dev/null"
+OUTER="$TEST_TMUX -Lpicker-outer -f/dev/null"
+
+fail()
+{
+	echo "$*" >&2
+	echo "--- screen ---" >&2
+	$OUTER capture-pane -pt outer >&2
+	$INNER list-sessions -F '#{session_name} #{@project_id}' >&2
+	exit 1
+}
+
+cleanup()
+{
+	$OUTER kill-server 2>/dev/null
+	$INNER kill-server 2>/dev/null
+	rm -rf "$DIR"
+}
+trap cleanup 0 1 15
+
+screen()
+{
+	$OUTER capture-pane -pt outer
+}
+
+wait_for()
+{
+	i=0
+	while [ "$i" -lt 60 ]; do
+		eval "$1" && return 0
+		sleep 0.05
+		i=$((i + 1))
+	done
+	fail "timed out: $2"
+}
+
+wait_screen()
+{
+	pat=$1
+	wait_for 'screen | grep -q -- "$pat"' "screen does not show: $1"
+}
+
+keys()
+{
+	$OUTER send-keys -t outer "$@" || exit 1
+	sleep 0.2
+}
+
+TITLE="プロジェクトを開く"
+
+shown()
+{
+	screen | grep -q "$TITLE"
+}
+
+# The dialog's bottom border is as far from the window's right edge as its
+# left side is from the window's left edge (the TODO side is on the left).
+centred()
+{
+	screen | /usr/bin/python3 -c '
+import sys
+w = int(sys.argv[1])
+rows = sys.stdin.read().split("\n")
+for r in rows:
+    if "\u2514" in r and "\u2518" in r:
+        left = r.index("\u2514") - (240 - w)
+        right = 239 - r.rindex("\u2518")
+        sys.exit(0 if left > 0 and abs(left - right) <= 2 else 1)
+sys.exit(1)' "$($INNER display -p '#{window_width}')"
+}
+
+client_session()
+{
+	$INNER list-clients -F '#{client_session}'
+}
+
+project_sessions()
+{
+	$INNER list-sessions -F '#{@project_id}' | grep -c .
+}
+
+$OUTER new-session -d -s outer -x 240 -y 30 "$INNER new-session -s main" ||
+	exit 1
+$OUTER set -g status off || exit 1
+
+wait_for shown "no picker on the first start"
+wait_screen "beta"
+wait_screen "alpha"
+screen | grep -n "beta" | head -1 | cut -d: -f1 >"$DIR/b"
+screen | grep -n "alpha" | head -1 | cut -d: -f1 >"$DIR/a"
+[ "$(cat "$DIR/b")" -lt "$(cat "$DIR/a")" ] ||
+	fail "the repo from history is not above the ~/Code one"
+centred || fail "the picker is not in the middle of the window"
+
+keys -l "ja"
+shown || fail "typing left the picker"
+screen | grep -q "ja" || fail "j and a did not go into the filter"
+keys BSpace BSpace
+keys -l "gam"
+wait_for '! screen | grep -q "beta"' "filter did not hide beta"
+keys Enter
+wait_for '[ "$(client_session)" = "gamma" ]' "client did not move to gamma"
+[ -n "$($INNER show -v -t gamma @project_id)" ] || fail "gamma has no @project_id"
+[ "$($INNER display -p -t gamma '#{pane_current_path}')" = "$HOME/Code/gamma" ] ||
+	fail "gamma session does not start in its folder"
+shown && fail "picker still open in gamma"
+
+$INNER switch-client -t main || exit 1
+keys P
+wait_for shown "P did not open the picker"
+keys -l "gam"
+keys Enter
+wait_for '[ "$(client_session)" = "gamma" ]' "client did not move back to gamma"
+[ "$(project_sessions)" -eq 1 ] || fail "choosing gamma again made another project"
+
+$INNER new-session -d -s alpha "exec sleep 100" || exit 1
+keys P
+wait_for shown "P did not open the picker"
+keys -l "alpha"
+keys Enter
+wait_for '[ "$(client_session)" = "alpha-2" ]' "no alpha-2 session for alpha"
+[ -n "$($INNER show -v -t alpha-2 @project_id)" ] || fail "alpha-2 has no @project_id"
+[ -z "$($INNER show -v -t alpha @project_id)" ] || fail "the plain alpha session got @project_id"
+
+$INNER new-session -d -s scratch "exec sleep 100" || exit 1
+$INNER switch-client -t scratch || exit 1
+wait_for '[ "$(client_session)" = "scratch" ]' "client did not move to scratch"
+$INNER set -g destroy-unattached on || exit 1
+keys P
+wait_for shown "P did not open the picker"
+keys -l "gam"
+keys Enter
+wait_for '[ "$(client_session)" = "gamma" ]' \
+	"client did not move to gamma with destroy-unattached on"
+$INNER has-session -t gamma || fail "the server died after leaving scratch"
+$INNER has-session -t scratch 2>/dev/null && fail "scratch was not destroyed"
+$INNER set -g destroy-unattached off || exit 1
+
+$INNER project add '~/Code/beta' || fail "project add ~/Code/beta failed"
+wait_for '[ "$($INNER list-sessions -F "#{session_path}" | grep -c "^$HOME/Code/beta\$")" -eq 1 ]' \
+	"~/Code/beta did not open a session in $HOME/Code/beta"
+$INNER project add "$HOME/nope" 2>"$DIR/err" && fail "project add of a missing folder succeeded"
+grep -q "nope" "$DIR/err" || fail "no message for the missing folder"
+sleep 0.3
+$INNER list-sessions -F '#{session_path}' | grep -q nope &&
+	fail "a missing folder got a session"
+
+exit 0
