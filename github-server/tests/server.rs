@@ -441,12 +441,13 @@ fn open_items_are_sorted_into_columns() {
     assert_eq!(card(&r, 1).unwrap()["kind"], "issue");
     assert_eq!(card(&r, 10).unwrap()["column"], "implementation");
     assert_eq!(card(&r, 11).unwrap()["column"], "review");
-    assert_eq!(card(&r, 11).unwrap()["needs_fix"], false);
+    assert_eq!(card(&r, 11).unwrap()["state"], "review_waiting");
     assert_eq!(card(&r, 12).unwrap()["column"], "review");
-    assert_eq!(card(&r, 12).unwrap()["needs_fix"], true);
+    assert_eq!(card(&r, 12).unwrap()["state"], "fix_waiting");
     assert_eq!(card(&r, 13).unwrap()["column"], "approved");
     assert_eq!(card(&r, 13).unwrap()["kind"], "pr");
     assert!(r["banner"].is_null(), "{r}");
+    assert!(r["cards"].as_array().unwrap().iter().all(|c| c.get("needs_fix").is_none()), "needs_fix is replaced by state: {r}");
 }
 
 #[test]

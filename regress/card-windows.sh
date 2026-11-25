@@ -128,13 +128,13 @@ cards()
 
 issue()
 {
-	printf '{"number":%s,"kind":"issue","title":"%s","column":"implementation","needs_fix":false,"issues":[],"pending":null,"failed":null}' \
+	printf '{"number":%s,"kind":"issue","title":"%s","column":"implementation","issues":[],"pending":null,"failed":null}' \
 	    "$1" "$2"
 }
 
 pr()
 {
-	printf '{"number":%s,"kind":"pr","title":"%s","column":"%s","needs_fix":false,"issues":[%s],"pending":null,"failed":null}' \
+	printf '{"number":%s,"kind":"pr","title":"%s","column":"%s","issues":[%s],"pending":null,"failed":null}' \
 	    "$1" "$2" "$3" "$4"
 }
 
