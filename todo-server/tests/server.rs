@@ -1056,3 +1056,127 @@ fn subscriber_gets_conversations_then_changes() {
     let ev = recv_conversations(&mut sub);
     assert_eq!(ev["conversations"].as_array().unwrap().len(), 2, "{ev}");
 }
+
+fn project_names(list: &Value) -> Vec<String> {
+    list["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["archived"] != true)
+        .map(|p| p["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn project_order_is_listed_and_survives_restart() {
+    let env = Env::new("projorder");
+    {
+        let mut server = env.start();
+        let mut c = server.connect();
+        let a = c.call(json!({"op": "add_project", "dir": "/tmp/projorder-a"}));
+        let b = c.call(json!({"op": "add_project", "dir": "/tmp/projorder-b"}));
+        let order = json!([b["project"]["id"], a["project"]["id"]]);
+        let r = c.call(json!({"op": "set_project_order", "project_ids": order}));
+        assert_eq!(r["ok"], true, "{r}");
+        let l = c.call(json!({"op": "list_projects"}));
+        assert_eq!(project_names(&l), vec!["projorder-b", "projorder-a"], "{l}");
+        thread::sleep(Duration::from_millis(300));
+        server.kill();
+    }
+    let server = env.start();
+    let l = server.connect().call(json!({"op": "list_projects"}));
+    assert_eq!(project_names(&l), vec!["projorder-b", "projorder-a"], "{l}");
+}
+
+#[test]
+fn archived_project_comes_back_last_with_its_id() {
+    let env = Env::new("projarchive");
+    let server = env.start();
+    let mut c = server.connect();
+    let a = c.call(json!({"op": "add_project", "dir": "/tmp/projarchive-a"}));
+    c.call(json!({"op": "add_project", "dir": "/tmp/projarchive-b"}));
+    let id = a["project"]["id"].clone();
+
+    let r = c.call(json!({"op": "archive_project", "project_id": id}));
+    assert_eq!(r["ok"], true, "{r}");
+    let l = c.call(json!({"op": "list_projects"}));
+    assert_eq!(project_names(&l), vec!["projarchive-b"], "{l}");
+    assert_eq!(l["projects"].as_array().unwrap().len(), 2, "{l}");
+
+    let again = c.call(json!({"op": "add_project", "dir": "/tmp/projarchive-a"}));
+    assert_eq!(again["project"]["id"], id, "{again}");
+    assert_eq!(again["project"]["archived"], false, "{again}");
+    let l = c.call(json!({"op": "list_projects"}));
+    assert_eq!(project_names(&l), vec!["projarchive-b", "projarchive-a"], "{l}");
+}
+
+#[test]
+fn projects_table_without_order_columns_gets_them() {
+    let env = Env::new("projold");
+    std::fs::create_dir_all(env.db().parent().unwrap()).unwrap();
+    {
+        let conn = rusqlite::Connection::open(env.db()).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE projects (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                dir TEXT NOT NULL UNIQUE
+            );
+            INSERT INTO projects (id, name, dir) VALUES (1, 'old', '/tmp/projold-old');",
+        )
+        .unwrap();
+    }
+    let server = env.start();
+    let mut c = server.connect();
+    let l = c.call(json!({"op": "list_projects"}));
+    assert_eq!(l["projects"][0]["name"], "old", "{l}");
+    assert_eq!(l["projects"][0]["position"], 0, "{l}");
+    assert_eq!(l["projects"][0]["archived"], false, "{l}");
+    let r = c.call(json!({"op": "archive_project", "project_id": 1}));
+    assert_eq!(r["ok"], true, "{r}");
+}
+
+fn still_running(child: &mut Child) -> bool {
+    thread::sleep(Duration::from_millis(300));
+    child.try_wait().unwrap().is_none()
+}
+
+fn wait_exit(child: &mut Child, what: &str) -> std::process::ExitStatus {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        assert!(Instant::now() < deadline, "{what}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+// Every amux server in one HOME shares one amux-todo, which ends with the last
+// of them instead of with the one that started it (#55).
+#[test]
+fn serve_ends_when_the_last_subscriber_leaves_and_keeps_its_writes() {
+    let env = Env::new("lifetime");
+    let mut server = env.start();
+
+    let out = env.run(&["add", "1", "from the cli"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(still_running(&mut server.child), "a CLI connection ended it");
+
+    let mut a = server.connect();
+    a.send(&json!({"op": "subscribe"}));
+    let mut b = server.connect();
+    b.send(&json!({"op": "subscribe"}));
+    a.send(&json!({"op": "add", "project_id": 1, "title": "last words"}));
+    while titles(&b.recv_todos()["todos"]).len() < 2 {}
+
+    drop(a);
+    assert!(still_running(&mut server.child), "it ended while a subscriber remained");
+    drop(b);
+    let status = wait_exit(&mut server.child, "it kept running after the last subscriber left");
+    assert!(status.success(), "{status:?}");
+
+    let again = env.start();
+    let l = again.connect().call(json!({"op": "list", "project_id": 1}));
+    assert_eq!(titles(&l["todos"]), vec!["from the cli", "last words"]);
+}

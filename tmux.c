@@ -464,10 +464,13 @@ main(int argc, char **argv)
 		environ_set(global_environ, "PWD", 0, "%s", cwd);
 	expand_paths(TMUX_CONF, &cfg_files, &cfg_nfiles, 1);
 
-	while ((opt = getopt(argc, argv, "2c:CDdf:hlL:NqS:T:uUvV")) != -1) {
+	while ((opt = getopt(argc, argv, "2Ac:CDdf:hlL:NqS:T:uUvV")) != -1) {
 		switch (opt) {
 		case '2':
 			tty_parse_features("256", ":,", &feat, NULL);
+			break;
+		case 'A':
+			flags |= CLIENT_ARGUMENTS;
 			break;
 		case 'c':
 			shell_command = optarg;
@@ -529,6 +532,9 @@ main(int argc, char **argv)
 	}
 	argc -= optind;
 	argv += optind;
+
+	if (argc != 0 && strcmp(argv[0], "help") == 0)
+		exit(api_help(argc > 1 && strcmp(argv[1], "--json") == 0));
 
 	if (shell_command != NULL && argc != 0)
 		usage(1);
@@ -619,6 +625,9 @@ main(int argc, char **argv)
 	}
 	socket_path = path;
 	free(label);
+
+	if (argc != 0 && strcmp(argv[0], "mcp") == 0)
+		exit(api_mcp(socket_path));
 
 	/* Pass control to the client. */
 	exit(client_main(osdep_event_init(), argc, argv, flags, feat));

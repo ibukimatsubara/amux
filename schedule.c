@@ -48,8 +48,10 @@ enum schedule_card_kind {
 };
 
 struct schedule {
+	u_int			 index;	/* in the file's array */
 	char			*name;
 	int			 enabled;
+	int			 save_enabled;
 	char			**projects;
 	u_int			 nprojects;
 	enum schedule_trigger_type trigger;
@@ -133,6 +135,7 @@ static u_int		 schedule_count;
 static int		 schedule_max_fix_runs = 3;
 static int		 schedule_started;
 static struct events_sink *schedule_unlinked_sink;
+static struct event	 schedule_save_timer;
 
 static void	schedule_free_schedules(void);
 static void	schedule_load(void);
@@ -518,7 +521,7 @@ schedule_parse_when(struct json_node *when, struct schedule *sc)
 }
 
 static void
-schedule_parse_schedule(struct json_node *node)
+schedule_parse_schedule(struct json_node *node, u_int index)
 {
 	struct schedule	 sc;
 	struct json_node	*trigger, *when;
@@ -526,6 +529,7 @@ schedule_parse_schedule(struct json_node *node)
 	u_int		 i;
 
 	memset(&sc, 0, sizeof sc);
+	sc.index = index;
 	if (json_find_string(node, "name", &value, NULL) != 0)
 		return;
 	sc.name = json_decode_string(value);
@@ -557,24 +561,34 @@ fail:
 	free(sc.name);
 }
 
-static void
-schedule_load(void)
+/* The parsed schedules.json, written with the defaults if missing. */
+static struct json_node *
+schedule_parse_file(void)
 {
-	struct json_node	*root, *array, *node;
+	struct json_node	*root;
 	char			*input;
-	int64_t			 max_fix_runs;
 
 	input = schedule_read();
 	if (input == NULL) {
 		schedule_write_defaults();
 		input = schedule_read();
 	}
-	schedule_max_fix_runs = 3;
 	if (input == NULL)
-		return;
+		return (NULL);
 	root = json_parse_extended(input, NULL);
 	free(input);
-	if (root == NULL)
+	return (root);
+}
+
+static void
+schedule_load(void)
+{
+	struct json_node	*root, *array, *node;
+	int64_t			 max_fix_runs;
+	u_int			 index = 0;
+
+	schedule_max_fix_runs = 3;
+	if ((root = schedule_parse_file()) == NULL)
 		return;
 	if (json_find_number(root, "max_fix_runs", &max_fix_runs, NULL) == 0 &&
 	    max_fix_runs >= 0 && max_fix_runs <= INT_MAX)
@@ -582,7 +596,7 @@ schedule_load(void)
 	if (json_find_array(root, "schedules", &array, NULL) == 0) {
 		for (node = json_array_first(array); node != NULL;
 		    node = json_array_next(node))
-			schedule_parse_schedule(node);
+			schedule_parse_schedule(node, index++);
 	}
 	json_destroy_node(root);
 }
@@ -1310,13 +1324,543 @@ schedule_reload_settings(void)
 	}
 }
 
+static const char *schedule_weekday_names[] = {
+	"sun", "mon", "tue", "wed", "thu", "fri", "sat"
+};
+
+static const char *schedule_github_names[] = {
+	"pr_review_waiting",
+	"pr_fix_waiting",
+	"pr_ci_failed",
+	"issue_opened",
+	"issue_commented"
+};
+
+/* The i-th schedule for the settings screen, with its trigger as short text. */
+int
+schedule_get(u_int i, const char **name, char **trigger, int *enabled)
+{
+	struct schedule	*sc;
+
+	if (i >= schedule_count)
+		return (-1);
+	sc = &schedules[i];
+	*name = sc->name;
+	*enabled = sc->enabled;
+	switch (sc->trigger) {
+	case SCHEDULE_EVERY:
+		if (sc->interval % 3600 == 0)
+			xasprintf(trigger, "%d時間ごと", sc->interval / 3600);
+		else if (sc->interval % 60 == 0)
+			xasprintf(trigger, "%d分ごと", sc->interval / 60);
+		else
+			xasprintf(trigger, "%d秒ごと", sc->interval);
+		break;
+	case SCHEDULE_DAILY:
+		xasprintf(trigger, "毎日 %02d:%02d", sc->hour, sc->minute);
+		break;
+	case SCHEDULE_WEEKLY:
+		xasprintf(trigger, "毎週 %s %02d:%02d",
+		    schedule_weekday_names[sc->weekday], sc->hour, sc->minute);
+		break;
+	case SCHEDULE_MONTHLY:
+		xasprintf(trigger, "毎月 %d日 %02d:%02d", sc->monthday,
+		    sc->hour, sc->minute);
+		break;
+	case SCHEDULE_GITHUB:
+		xasprintf(trigger, "GitHub %s",
+		    schedule_github_names[sc->github_event]);
+		break;
+	case SCHEDULE_HOOK:
+		xasprintf(trigger, "フック %s",
+		    sc->hook_waiting ? "waiting" : "replied");
+		break;
+	}
+	return (0);
+}
+
+/* Write the enabled flags changed on the screen, keeping the rest. */
+static void
+schedule_save_callback(__unused int fd, __unused short events,
+    __unused void *data)
+{
+	struct json_node	*root, *array, *node;
+	const char		*value;
+	char			*path, *input, *output, *cause = NULL;
+	char			*name, *message;
+	u_int			 index, i;
+	int			 mismatch = 0, changed = 0;
+
+	if ((path = schedule_path()) == NULL)
+		return;
+	input = todo_read_file(path);
+	if (input == NULL) {
+		if (access(path, F_OK) == 0)
+			todo_settings_message("schedules.json is not readable");
+		free(path);
+		return;
+	}
+	root = json_parse_extended(input, &cause);
+	free(input);
+	if (root == NULL) {
+		xasprintf(&message, "schedules.json is not valid JSON: %s",
+		    cause == NULL ? "" : cause);
+		todo_settings_message(message);
+		free(message);
+		free(cause);
+		free(path);
+		return;
+	}
+	free(cause);
+	if (json_find_array(root, "schedules", &array, NULL) != 0) {
+		json_destroy_node(root);
+		free(path);
+		return;
+	}
+
+	/*
+	 * Save onto the schedule of the same name at the same place. If the
+	 * file moved a schedule or left it out, write nothing and read the
+	 * file again, so the wrong schedule is never turned on or off.
+	 */
+	for (i = 0; i < schedule_count && !mismatch; i++) {
+		if (!schedules[i].save_enabled)
+			continue;
+		node = json_array_first(array);
+		for (index = 0; node != NULL && index < schedules[i].index;
+		    index++)
+			node = json_array_next(node);
+		if (node == NULL ||
+		    json_find_string(node, "name", &value, NULL) != 0)
+			mismatch = 1;
+		else {
+			name = json_decode_string(value);
+			if (strcmp(name, schedules[i].name) != 0)
+				mismatch = 1;
+			free(name);
+		}
+		if (!mismatch) {
+			json_set_boolean(node, "enabled", schedules[i].enabled);
+			changed = 1;
+		}
+	}
+	if (mismatch) {
+		json_destroy_node(root);
+		free(path);
+		todo_settings_message("schedules.json changed; not saved");
+		schedule_reload_settings();
+		return;
+	}
+	if (changed) {
+		output = json_to_string_pretty(root);
+		if (todo_write_file(path, output) != 0) {
+			todo_settings_message(
+			    "schedules.json could not be written");
+		}
+		free(output);
+	}
+	for (i = 0; i < schedule_count; i++)
+		schedules[i].save_enabled = 0;
+	json_destroy_node(root);
+	free(path);
+}
+
+/* Turn the i-th schedule on or off at once; the file follows. */
+void
+schedule_toggle(u_int i)
+{
+	struct schedule	*sc;
+	struct timeval	 tv = { 0 };
+
+	if (i >= schedule_count)
+		return;
+	sc = &schedules[i];
+	sc->enabled = !sc->enabled;
+	if (sc->timer_added) {
+		evtimer_del(&sc->timer);
+		sc->timer_added = 0;
+	}
+	schedule_set_timer(sc);
+	sc->save_enabled = 1;
+	if (!evtimer_pending(&schedule_save_timer, NULL))
+		evtimer_add(&schedule_save_timer, &tv);
+}
+
 void
 schedule_start(void)
 {
 	if (schedule_started)
 		return;
 	schedule_started = 1;
+	evtimer_set(&schedule_save_timer, schedule_save_callback, NULL);
 	schedule_unlinked_sink = events_add_sink("window-unlinked",
 	    schedule_window_unlinked, NULL);
 	schedule_reload_settings();
+}
+
+static const char *schedule_api_triggers[] = {
+	"every",
+	"daily",
+	"weekly",
+	"monthly",
+	"github",
+	"hook"
+};
+
+/* The schedule called name in the parsed file, or NULL. */
+static struct json_node *
+schedule_api_find(struct json_node *root, const char *name)
+{
+	struct json_node	*array, *node;
+	const char		*value;
+	char			*decoded;
+	int			 found;
+
+	if (json_find_array(root, "schedules", &array, NULL) != 0)
+		return (NULL);
+	for (node = json_array_first(array); node != NULL;
+	    node = json_array_next(node)) {
+		if (json_find_string(node, "name", &value, NULL) != 0)
+			continue;
+		decoded = json_decode_string(value);
+		found = (strcmp(decoded, name) == 0);
+		free(decoded);
+		if (found)
+			return (node);
+	}
+	return (NULL);
+}
+
+/* The file and the schedule NAME; NULL after an error. */
+static struct json_node *
+schedule_api_load(struct cmdq_item *item, struct api_call *call,
+    struct json_node **node)
+{
+	struct json_node	*root;
+	const char		*name = api_get(call, "NAME");
+
+	if ((root = schedule_parse_file()) == NULL) {
+		api_error(item, call, "unexpected",
+		    "schedules.json could not be read");
+		return (NULL);
+	}
+	if (name != NULL && (*node = schedule_api_find(root, name)) == NULL) {
+		api_error(item, call, "schedule_not_found", "no schedule: %s",
+		    name);
+		json_destroy_node(root);
+		return (NULL);
+	}
+	return (root);
+}
+
+static void
+schedule_api_set_string(struct json_node *node, const char *key,
+    const char *value)
+{
+	struct json_node	*old;
+
+	if ((old = json_find(node, key)) != NULL)
+		json_remove(old);
+	json_add_string(node, key, value);
+}
+
+static void
+schedule_api_set_enabled(struct json_node *node, int enabled)
+{
+	struct json_node	*old;
+
+	if ((old = json_find(node, "enabled")) != NULL)
+		json_remove(old);
+	json_add_boolean(node, "enabled", enabled);
+}
+
+/* One schedule per line, so a person can still edit the file by hand. */
+static char *
+schedule_api_format(struct json_node *root)
+{
+	struct json_node	*list, *member;
+	struct evbuffer		*evb;
+	int64_t			 max_fix_runs;
+	char			*line, *out;
+	const char		*sep = "";
+
+	if ((evb = evbuffer_new()) == NULL)
+		fatalx("out of memory");
+	evbuffer_add_printf(evb, "{\n");
+	if (json_find_number(root, "max_fix_runs", &max_fix_runs, NULL) == 0)
+		evbuffer_add_printf(evb, "  \"max_fix_runs\": %lld,\n",
+		    (long long)max_fix_runs);
+	evbuffer_add_printf(evb, "  \"schedules\": [");
+	if (json_find_array(root, "schedules", &list, NULL) == 0) {
+		member = json_array_first(list);
+		for (; member != NULL; member = json_array_next(member)) {
+			line = json_to_string(member);
+			evbuffer_add_printf(evb, "%s\n    %s", sep, line);
+			free(line);
+			sep = ",";
+		}
+	}
+	evbuffer_add_printf(evb, "\n  ]\n}\n");
+	out = xstrndup(EVBUFFER_DATA(evb), EVBUFFER_LENGTH(evb));
+	evbuffer_free(evb);
+	return (out);
+}
+
+/* Write the file through a temporary one and load the schedules again. */
+static int
+schedule_api_save(struct cmdq_item *item, struct api_call *call,
+    struct json_node *root)
+{
+	char	*path, *tmp, *output;
+	FILE	*f;
+	int	 error = 0;
+
+	if ((path = schedule_path()) == NULL) {
+		api_error(item, call, "unexpected", "no home directory");
+		return (-1);
+	}
+	schedule_make_dir();
+	xasprintf(&tmp, "%s.tmp", path);
+	output = schedule_api_format(root);
+	if ((f = fopen(tmp, "wb")) == NULL)
+		error = errno;
+	else {
+		if (fwrite(output, 1, strlen(output), f) != strlen(output))
+			error = errno;
+		if (fclose(f) != 0 && error == 0)
+			error = errno;
+		if (error == 0 && rename(tmp, path) != 0)
+			error = errno;
+	}
+	if (error != 0)
+		api_error(item, call, "unexpected", "%s: %s", path,
+		    strerror(error));
+	free(output);
+	free(tmp);
+	free(path);
+	if (error != 0)
+		return (-1);
+	schedule_reload_settings();
+	return (0);
+}
+
+/*
+ * Apply the trigger, --project, --name and prompt of a create or edit to a
+ * schedule. Returns -1 after an error.
+ */
+static int
+schedule_api_apply(struct cmdq_item *item, struct api_call *call,
+    struct json_node *root, struct json_node *node)
+{
+	struct json_node	*trigger, *projects, *old;
+	struct schedule		 sc;
+	const char		*value, *flag = NULL, *project, *name;
+	char			 option[16];
+	u_int			 i;
+
+	for (i = 0; i < nitems(schedule_api_triggers); i++) {
+		xsnprintf(option, sizeof option, "--%s",
+		    schedule_api_triggers[i]);
+		if (api_get(call, option) == NULL)
+			continue;
+		if (flag != NULL) {
+			api_error(item, call, "invalid_argument",
+			    "give one trigger, not %s and %s", flag, option);
+			return (-1);
+		}
+		flag = api_get(call, option);
+		if ((old = json_find(node, "trigger")) != NULL)
+			json_remove(old);
+		trigger = json_add_object(node, "trigger");
+		json_add_string(trigger, schedule_api_triggers[i], flag);
+		memset(&sc, 0, sizeof sc);
+		if (schedule_parse_trigger(trigger, &sc) != 0) {
+			api_error(item, call, "invalid_argument",
+			    "bad %s: %s", option, flag);
+			return (-1);
+		}
+		flag = schedule_api_triggers[i];
+	}
+	if ((value = api_get(call, "--project")) != NULL) {
+		if (!todo_api_project_name(value, &project)) {
+			api_error(item, call, "project_not_found",
+			    "no project: %s", value);
+			return (-1);
+		}
+		if ((old = json_find(node, "projects")) != NULL)
+			json_remove(old);
+		projects = json_add_array(node, "projects");
+		json_add_string(projects, NULL, project);
+	}
+	if ((name = api_get(call, "--name")) != NULL ||
+	    (name = api_get(call, "--rename")) != NULL) {
+		if (*name == '\0') {
+			api_error(item, call, "invalid_argument",
+			    "the name is empty");
+			return (-1);
+		}
+		old = schedule_api_find(root, name);
+		if (old != NULL && old != node) {
+			api_error(item, call, "invalid_argument",
+			    "a schedule is already called %s", name);
+			return (-1);
+		}
+		schedule_api_set_string(node, "name", name);
+	}
+	if (api_get(call, "--prompt-stdin") != NULL) {
+		if (call->input == NULL || *call->input == '\0') {
+			api_error(item, call, "missing_argument",
+			    "no prompt on stdin");
+			return (-1);
+		}
+		schedule_api_set_string(node, "prompt", call->input);
+	}
+	return (0);
+}
+
+static void
+schedule_api_reply(struct api_call *call, struct json_node *node)
+{
+	char	*output = json_to_string(node);
+
+	evbuffer_add(call->json, output, strlen(output));
+	free(output);
+}
+
+void
+schedule_api_list(struct cmdq_item *item, struct api_call *call)
+{
+	struct json_node	*root, *array, *node, *member;
+	const char		*value, *project = NULL, *name;
+	char			*decoded, *output;
+	int			 enabled, comma = 0, found;
+
+	value = api_get(call, "--project");
+	if (value != NULL && !todo_api_project_name(value, &project)) {
+		api_error(item, call, "project_not_found", "no project: %s",
+		    value);
+		return;
+	}
+	if ((root = schedule_api_load(item, call, NULL)) == NULL)
+		return;
+	evbuffer_add(call->json, "{\"items\":[", 10);
+	if (json_find_array(root, "schedules", &array, NULL) != 0)
+		array = NULL;
+	for (node = array == NULL ? NULL : json_array_first(array);
+	    node != NULL; node = json_array_next(node)) {
+		if (json_find_string(node, "name", &name, NULL) != 0)
+			continue;
+		if (project != NULL) {
+			found = 0;
+			if (json_find_array(node, "projects", &member,
+			    NULL) == 0)
+				member = json_array_first(member);
+			else
+				member = NULL;
+			for (; member != NULL && !found;
+			    member = json_array_next(member)) {
+				if (json_get_string(member, &value) != 0)
+					continue;
+				decoded = json_decode_string(value);
+				found = (strcmp(decoded, project) == 0);
+				free(decoded);
+			}
+			if (!found)
+				continue;
+		}
+		if (comma++)
+			evbuffer_add(call->json, ",", 1);
+		output = json_to_string(node);
+		evbuffer_add(call->json, output, strlen(output));
+		free(output);
+		if (json_find_boolean(node, "enabled", &enabled, NULL) != 0)
+			enabled = 0;
+		decoded = json_decode_string(name);
+		evbuffer_add_printf(call->text, "%s%s\t%s",
+		    comma == 1 ? "" : "\n", enabled ? "on" : "off", decoded);
+		free(decoded);
+	}
+	evbuffer_add(call->json, "],\"next_cursor\":null}", 21);
+	json_destroy_node(root);
+}
+
+void
+schedule_api_show(struct cmdq_item *item, struct api_call *call)
+{
+	struct json_node	*root, *node;
+
+	if ((root = schedule_api_load(item, call, &node)) == NULL)
+		return;
+	schedule_api_reply(call, node);
+	json_destroy_node(root);
+}
+
+void
+schedule_api_create(struct cmdq_item *item, struct api_call *call)
+{
+	struct json_node	*root, *array, *node;
+	u_int			 i;
+	char			 option[16];
+
+	for (i = 0; i < nitems(schedule_api_triggers); i++) {
+		xsnprintf(option, sizeof option, "--%s",
+		    schedule_api_triggers[i]);
+		if (api_get(call, option) != NULL)
+			break;
+	}
+	if (i == nitems(schedule_api_triggers)) {
+		api_error(item, call, "missing_argument", "missing a trigger: "
+		    "--every, --daily, --weekly, --monthly, --github or "
+		    "--hook");
+		return;
+	}
+	if ((root = schedule_api_load(item, call, NULL)) == NULL)
+		return;
+	if (json_find_array(root, "schedules", &array, NULL) != 0)
+		array = json_add_array(root, "schedules");
+	node = json_add_object(array, NULL);
+	json_add_boolean(node, "enabled", 1);
+	json_add_array(node, "projects");
+	if (schedule_api_apply(item, call, root, node) == 0 &&
+	    schedule_api_save(item, call, root) == 0)
+		schedule_api_reply(call, node);
+	json_destroy_node(root);
+}
+
+void
+schedule_api_edit(struct cmdq_item *item, struct api_call *call)
+{
+	struct json_node	*root, *node;
+
+	if ((root = schedule_api_load(item, call, &node)) == NULL)
+		return;
+	if (schedule_api_apply(item, call, root, node) == 0 &&
+	    schedule_api_save(item, call, root) == 0)
+		schedule_api_reply(call, node);
+	json_destroy_node(root);
+}
+
+static void
+schedule_api_turn(struct cmdq_item *item, struct api_call *call, int enabled)
+{
+	struct json_node	*root, *node;
+
+	if ((root = schedule_api_load(item, call, &node)) == NULL)
+		return;
+	schedule_api_set_enabled(node, enabled);
+	if (schedule_api_save(item, call, root) == 0)
+		schedule_api_reply(call, node);
+	json_destroy_node(root);
+}
+
+void
+schedule_api_enable(struct cmdq_item *item, struct api_call *call)
+{
+	schedule_api_turn(item, call, 1);
+}
+
+void
+schedule_api_disable(struct cmdq_item *item, struct api_call *call)
+{
+	schedule_api_turn(item, call, 0);
 }

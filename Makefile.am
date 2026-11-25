@@ -90,6 +90,7 @@ endif
 dist_tmux_SOURCES = \
 	alerts.c \
 	amux-dialog.c \
+	api.c \
 	arguments.c \
 	attributes.c \
 	cfg.c \

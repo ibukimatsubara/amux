@@ -1589,6 +1589,9 @@ table_changed:
 		server_status_client(c);
 		goto out;
 	}
+	if (server_client_is_default_key_table(c, table) &&
+	    todo_ops_key(c, item, key0))
+		goto out;
 	flags = c->flags;
 
 try_again:
@@ -2964,6 +2967,7 @@ server_client_dispatch_command(struct client *c, struct imsg *imsg)
 	struct cmd_parse_result	 *pr;
 	struct args_value	 *values;
 	struct cmdq_item	 *new_item;
+	struct cmd_parse_input	  pi = { 0 };
 
 	if (c->flags & CLIENT_EXIT)
 		return (0);
@@ -2987,8 +2991,10 @@ server_client_dispatch_command(struct client *c, struct imsg *imsg)
 		new_item = cmdq_get_callback(server_client_default_command,
 		    NULL);
 	} else {
+		if (c->flags & CLIENT_ARGUMENTS)
+			pi.flags |= CMD_PARSE_ARGUMENTS;
 		values = args_from_vector(argc, argv);
-		pr = cmd_parse_from_arguments(values, argc, NULL);
+		pr = cmd_parse_from_arguments(values, argc, &pi);
 		args_free_values(values, argc);
 		free(values);
 		switch (pr->status) {

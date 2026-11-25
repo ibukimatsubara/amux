@@ -424,6 +424,11 @@ wait_for 'board' "C-] does not go back to the board"
 $OUTER kill-server
 $INNER kill-server
 wait_for '! $INNER has-session 2>/dev/null' "the server did not stop"
+# amux-todo ends with the last amux server (#55): start it again.
+wait_for '! kill -0 "$TODO_PID" 2>/dev/null' "amux-todo did not end with the server"
+$TEST_AMUX_TODO serve &
+TODO_PID=$!
+wait_for '[ -S "$SOCKET" ]' "amux-todo did not start again"
 $INNER new-session -d -s main -x 160 -y 24 "exec sleep 100" || exit 1
 $INNER set -g status-interval 0 || exit 1
 $INNER set -g default-shell "$DIR/bin/fakesh" || exit 1
