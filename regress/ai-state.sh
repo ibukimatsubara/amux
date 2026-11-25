@@ -3,6 +3,8 @@
 # Claude Code opened from a TODO gets hooks through --settings that write
 # @ai_state on its window, and the TODO card shows 作業中, 確認待ち and 返答済み
 # on the line under its title.
+# A Stop while background work (a subagent, a background shell) still runs
+# keeps 作業中; the Stop after the work is done shows 返答済み.
 # The window stays after a reply and the state goes away with the window.
 
 PATH=/bin:/usr/bin
@@ -43,14 +45,24 @@ settings = args[args.index("--settings") + 1]
 if os.path.exists(settings):
     settings = open(settings).read()
 hooks = json.loads(settings)["hooks"]
-names = {"prompt": "UserPromptSubmit", "notify": "Notification", "stop": "Stop"}
+task = {"id": "a1", "type": "subagent", "status": "running",
+    "description": "edit tmux.h", "agent_type": "general-purpose"}
+events = {
+    "prompt": ("UserPromptSubmit", {}),
+    "notify": ("Notification", {}),
+    "stopbg": ("Stop", {"background_tasks": [task], "session_crons": []}),
+    "stop": ("Stop", {"background_tasks": [], "session_crons": []}),
+}
 for line in sys.stdin:
     word = line.strip()
     if word == "exit":
         sys.exit(0)
-    for group in hooks.get(names.get(word, ""), []):
+    name, data = events.get(word, ("", {}))
+    data = dict(data, hook_event_name=name)
+    payload = json.dumps(data, separators=(",", ":")).encode()
+    for group in hooks.get(name, []):
         for h in group["hooks"]:
-            subprocess.run(h["command"], shell=True, input=b"{}")
+            subprocess.run(h["command"], shell=True, input=payload)
 ' "$@"
 EOF
 chmod +x "$DIR/bin/claude"
@@ -121,7 +133,8 @@ card | grep -q -e 作業中 -e 確認待ち -e 返答済み && fail "a state bef
 keys Enter
 wait_for '[ "$(claude_windows)" -eq 1 ]' "no claude window"
 
-for step in "prompt 作業中 working" "notify 確認待ち waiting" "stop 返答済み replied"; do
+for step in "prompt 作業中 working" "notify 確認待ち waiting" \
+    "stopbg 作業中 working" "stop 返答済み replied"; do
 	set -- $step
 	keys -l "$1"
 	keys Enter
