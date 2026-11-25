@@ -278,8 +278,7 @@ keys Escape
 wait_for '! dialog' "Escape did not close the dialog"
 board || fail "Escape did not go back to the board"
 screen | grep -q "Esc 閉じる" && fail "the status line still shows the dialog's keys"
-right | grep -q "first todo" && [ "$(shown)" = "todo $ID" ] ||
-	fail "the card is not selected after Escape"
+[ "$(shown)" = "todo $ID" ] || fail "the card is not selected after Escape"
 
 # The first prompt names the conversation.
 printf '{"session_id":"%s","hook_event_name":"UserPromptSubmit","prompt":"一覧の列幅を直す\\n詳しく"}' \
@@ -337,6 +336,7 @@ keys m
 wait_for 'screen | grep -q "一覧の列幅を直す"' \
 	"a card with no window does not list its past conversation"
 keys Escape
+wait_for '! dialog' "Escape did not close the dialog"
 
 # Many conversations: the newest five, and a row for all of them after them.
 for i in 1 2 3 4 5 6; do
@@ -364,6 +364,7 @@ screen | grep -q "#3 Add login" || fail "the dialog does not name the card"
 screen | grep -q "実装中" || fail "the Issue does not offer its column's states"
 screen | grep -Eq "マージ|Approve" && fail "the Issue offers PR actions"
 keys Escape
+wait_for '! dialog' "Escape did not close the dialog"
 
 cards "$(pr 7 "Linked pr" review "")"
 wait_for 'screen | grep -q "Linked pr"' "the PR card is not shown"
@@ -378,5 +379,25 @@ keys j j j Enter
 wait_for '! dialog' "Enter on マージ did not close the dialog"
 wait_for 'grep -q "\"merge\"" "$DIR/requests" && grep -q "\"number\":7" "$DIR/requests"' \
 	"Enter on マージ did not merge the PR"
+
+# The board can change under the dialog: the chosen row still acts on the card
+# it was opened on.
+cards "$(pr 7 "Linked pr" review ""),$(pr 8 "Other pr" review "")"
+wait_for 'screen | grep -q "Other pr"' "the second PR is not shown"
+wait_for 'right | grep -q "Linked pr"' "the first PR is not selected"
+keys m
+wait_for 'screen | grep -q "#7 Linked pr"' "m does not open on the first PR"
+: >"$DIR/requests"
+# A conversation of PR 8 starts working, which moves PR 8 above PR 7.
+W=$($INNER new-window -d -P -F '#{window_id}' -t proj "exec sleep 100") || exit 1
+$INNER set -w -t "$W" @card_kind pr || exit 1
+$INNER set -w -t "$W" @card_id 8 || exit 1
+$INNER set -w -t "$W" @ai_state working || exit 1
+wait_for 'screen | grep -o "│#[78] " | head -1 | grep -q "#8"' \
+	"PR 8 did not move above PR 7"
+keys j j j Enter
+wait_for 'grep "\"action\"" "$DIR/requests" | grep -q "\"number\":7"' \
+	"the choice did not act on the card the dialog was opened on"
+grep -q '"number":8' "$DIR/requests" && fail "the choice acted on the card that took its place"
 
 exit 0
