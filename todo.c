@@ -3926,7 +3926,7 @@ todo_hook_command(const char *amux, const char *state)
 static char *
 todo_claude_settings(const char *amux)
 {
-	char	*command, *working, *waiting, *replied, *settings;
+	char	*command, *working, *waiting, *stop, *settings;
 
 	command = todo_hook_command(amux, "working");
 	working = todo_json_escape(command);
@@ -3934,8 +3934,10 @@ todo_claude_settings(const char *amux)
 	command = todo_hook_command(amux, "waiting");
 	waiting = todo_json_escape(command);
 	free(command);
-	command = todo_hook_command(amux, "replied");
-	replied = todo_json_escape(command);
+	xasprintf(&command, "if grep -q '\"background_tasks\":\\[{'; "
+	    "then s=working; else s=replied; fi; "
+	    "'%s' set -w -t \"$AMUX_PANE\" @ai_state \"$s\"", amux);
+	stop = todo_json_escape(command);
 	free(command);
 
 	xasprintf(&settings,
@@ -3945,10 +3947,10 @@ todo_claude_settings(const char *amux)
 	    "\"Notification\":[{\"hooks\":[{\"type\":\"command\","
 	    "\"command\":\"%s\"}]}],"
 	    "\"Stop\":[{\"hooks\":[{\"type\":\"command\","
-	    "\"command\":\"%s\"}]}]}}", working, waiting, replied);
+	    "\"command\":\"%s\"}]}]}}", working, waiting, stop);
 	free(working);
 	free(waiting);
-	free(replied);
+	free(stop);
 	return (settings);
 }
 
