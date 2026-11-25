@@ -91,4 +91,10 @@ $B kill-server
 wait_for '! helper todo >/dev/null && ! helper github >/dev/null' \
 	"the helpers kept running after the last server stopped"
 
+# A server that ends before it ever reaches its helpers stops them.
+$A new -d "exec sleep 100" || fail "the server did not start again"
+$A kill-server
+wait_for '! helper todo >/dev/null && ! helper github >/dev/null' \
+	"helpers nobody reached kept running"
+
 exit 0
