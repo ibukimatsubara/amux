@@ -1,0 +1,1435 @@
+/*
+ * The settings.json file, the themes, and the settings screen.
+ */
+
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+
+#include <dirent.h>
+#include <errno.h>
+#include <event.h>
+#include <limits.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#ifdef __APPLE__
+#include <libproc.h>
+#endif
+
+#include "tmux.h"
+#include "todo.h"
+
+static const char *todo_role_names[TODO_ROLE_COUNT] = {
+	"text",
+	"text_dim",
+	"separator",
+	"selection_bg",
+	"accent",
+	"active",
+	"attention",
+	"error",
+	"ok",
+	"idle"
+};
+
+/* Built-in themes: text, text_dim, separator, selection_bg, accent, active,
+ * attention, error, ok, idle. terminal uses only the terminal's own colours. */
+static const struct {
+	const char	*name;
+	const char	*colours[TODO_ROLE_COUNT];
+} todo_themes[] = {
+	{ "github-dark", { "#e6edf3", "#7d8590", "#30363d", "#1f2a3a",
+	    "#2f81f7", "#58a6ff", "#d29922", "#f85149", "#3fb950",
+	    "#7d8590" } },
+	{ "tokyo-night", { "#c0caf5", "#565f89", "#292e42", "#283457",
+	    "#7aa2f7", "#7dcfff", "#e0af68", "#f7768e", "#9ece6a",
+	    "#565f89" } },
+	{ "catppuccin-mocha", { "#cdd6f4", "#6c7086", "#313244", "#45475a",
+	    "#cba6f7", "#89b4fa", "#f9e2af", "#f38ba8", "#a6e3a1",
+	    "#6c7086" } },
+	{ "nord", { "#eceff4", "#7b88a1", "#434c5e", "#3b4252",
+	    "#88c0d0", "#81a1c1", "#ebcb8b", "#bf616a", "#a3be8c",
+	    "#7b88a1" } },
+	{ "gruvbox-dark", { "#ebdbb2", "#928374", "#3c3836", "#504945",
+	    "#fe8019", "#83a598", "#fabd2f", "#fb4934", "#b8bb26",
+	    "#928374" } },
+	{ "dracula", { "#f8f8f2", "#6272a4", "#44475a", "#44475a",
+	    "#bd93f9", "#8be9fd", "#f1fa8c", "#ff5555", "#50fa7b",
+	    "#6272a4" } },
+	{ "charcoal", { "#c4c4c4", "#6b6b6b", "#2a2a2a", "#2e2e2e",
+	    "#e0e0e0", "#6cb6ff", "#e5c07b", "#ff6b6b", "#7ee787",
+	    "#6b6b6b" } },
+	{ "solarized-dark", { "#93a1a1", "#586e75", "#0a4352", "#073642",
+	    "#268bd2", "#2aa198", "#b58900", "#dc322f", "#859900",
+	    "#586e75" } },
+	{ "rose-pine", { "#e0def4", "#6e6a86", "#26233a", "#2a2738",
+	    "#ebbcba", "#c4a7e7", "#f6c177", "#eb6f92", "#9ccfd8",
+	    "#6e6a86" } },
+	{ "kanagawa", { "#dcd7ba", "#727169", "#2a2a37", "#2d4f67",
+	    "#7e9cd8", "#7fb4ca", "#e6c384", "#ff5d62", "#98bb6c",
+	    "#727169" } },
+	{ "terminal", { "default", "colour8", "colour8", "colour8",
+	    "colour6", "colour4", "colour3", "colour1", "colour2",
+	    "colour8" } }
+};
+
+#define TODO_THEME_DEFAULT "github-dark"
+
+static char *todo_role_colour[TODO_ROLE_COUNT];
+
+static const char *todo_settings_categories[TODO_SETTINGS_COUNT] = {
+	"表示",
+	"プロジェクト",
+	"スケジュール",
+	"ショートカットキー"
+};
+
+#define TODO_SETTINGS_LEFT 20
+
+enum todo_settings_kind {
+	TODO_SETTINGS_HEADING,
+	TODO_SETTINGS_THEME,
+	TODO_SETTINGS_WIDTH,
+	TODO_SETTINGS_AGENT,
+	TODO_SETTINGS_PROJECT,
+	TODO_SETTINGS_SCHEDULE,
+	TODO_SETTINGS_KEY
+};
+
+struct todo_settings_row {
+	enum todo_settings_kind	 kind;
+	char			*label;
+	char			*value;	/* what Enter changes */
+	u_int			 index;	/* project or schedule */
+};
+
+/*
+ * The shortcut key list: a scene heading (no action and no key), or an
+ * operation with the keys of its action or a fixed key.
+ */
+static const struct todo_key_row {
+	const char		*text;
+	enum todo_action	 action;
+	const char		*key;
+} todo_key_rows[] = {
+	{ "看板", TODO_ACTION_COUNT, NULL },
+	{ "開く", TODO_ACTION_OPEN, NULL },
+	{ "操作画面を開く", TODO_ACTION_MENU, NULL },
+	{ "TODO を足す", TODO_ACTION_ADD, NULL },
+	{ "設定を開く", TODO_ACTION_SETTINGS, NULL },
+	{ "プロジェクトを開く", TODO_ACTION_PROJECT, NULL },
+	{ "前のプロジェクト", TODO_ACTION_PROJECT_PREVIOUS, NULL },
+	{ "次のプロジェクト", TODO_ACTION_PROJECT_NEXT, NULL },
+	{ "状態を進める", TODO_ACTION_CYCLE, NULL },
+	{ "下へ", TODO_ACTION_DOWN, NULL },
+	{ "上へ", TODO_ACTION_UP, NULL },
+	{ "左の列へ", TODO_ACTION_LEFT, NULL },
+	{ "右の列へ", TODO_ACTION_RIGHT, NULL },
+	{ "次の列へ", TODO_ACTION_NEXT, NULL },
+	{ "抜ける", TODO_ACTION_QUIT, NULL },
+	{ "操作画面", TODO_ACTION_COUNT, NULL },
+	{ "下へ", TODO_ACTION_DOWN, NULL },
+	{ "上へ", TODO_ACTION_UP, NULL },
+	{ "開く", TODO_ACTION_OPEN, NULL },
+	{ "看板へ戻る", TODO_ACTION_COUNT, "Escape" },
+	{ "設定画面", TODO_ACTION_COUNT, NULL },
+	{ "下へ", TODO_ACTION_DOWN, NULL },
+	{ "上へ", TODO_ACTION_UP, NULL },
+	{ "左の列へ", TODO_ACTION_LEFT, NULL },
+	{ "右の列へ", TODO_ACTION_RIGHT, NULL },
+	{ "開く", TODO_ACTION_OPEN, NULL },
+	{ "看板へ戻る", TODO_ACTION_COUNT, "Escape" },
+	{ "スケジュールを編集", TODO_ACTION_COUNT, "e" },
+	{ "スケジュールを追加", TODO_ACTION_COUNT, "a" },
+	{ "会話", TODO_ACTION_COUNT, NULL },
+	{ "看板へ戻る", TODO_ACTION_BACK, NULL }
+};
+
+static const u_int todo_width_presets[] = { 50, 60, 67, 75, 85 };
+
+/* What the settings screen changed and is still to write to settings.json. */
+#define TODO_SAVE_THEME 0x1
+
+#define TODO_SAVE_WIDTH 0x2
+
+#define TODO_SAVE_AGENT 0x4
+
+static int			 todo_save_flags;
+
+struct event		 todo_save_timer;
+
+/* The theme names the theme row cycles, held onto between Enters. */
+static char			**todo_theme_list;
+
+static u_int			 todo_theme_count;
+
+/*
+ * A schedule being edited in $EDITOR: the temporary file the editor opens,
+ * its original contents (to tell an edit from an unchanged file), the place of
+ * the schedule it replaces, and whether it is a new schedule to add.
+ */
+struct todo_schedule_edit {
+	struct client	*c;
+	char		*path;
+	char		*text;
+	u_int		 index;
+	int		 add;
+};
+
+/* The JSON of the skeleton added schedules start from. */
+static const char todo_schedule_template[] =
+"{\n"
+"  \"name\": \"新しいスケジュール\",\n"
+"  \"enabled\": false,\n"
+"  \"projects\": [],\n"
+"  \"trigger\": {\"daily\": \"09:00\"},\n"
+"  \"prompt\": \"\"\n"
+"}\n";
+
+static void	todo_settings_defaults(void);
+static void	todo_settings_parse(struct json_node *);
+static char	*todo_settings_read(void);
+static int
+todo_theme_builtin(const char *name);
+static void	todo_theme_defaults(void);
+static void	todo_theme_parse(struct json_node *);
+static void	todo_theme_load(struct client *);
+static void	todo_unbind_keys(void);
+static void
+todo_bind_key(enum todo_action action, key_code key);
+static void	todo_bind_keys(void);
+static void
+todo_theme_names_free(void);
+static void
+todo_settings_add(struct todo_settings_row **rows, u_int *n,
+    enum todo_settings_kind kind, char *label, char *value, u_int index);
+static void
+todo_settings_free(struct todo_settings_row *rows, u_int n);
+static char *
+todo_action_keys(enum todo_action action);
+static u_int
+todo_settings_rows(u_int category, struct todo_settings_row **rowsp);
+static void
+todo_settings_clamp(struct client *c, struct todo_settings_row *rows, u_int n);
+static void
+todo_redraw_clients(void);
+static void
+todo_save_soon(int flag);
+static int
+todo_name_cmp(const void *a, const void *b);
+static const char *todo_theme_current(void);
+static char **
+todo_theme_names(u_int *countp);
+static void
+todo_settings_next_theme(struct client *c);
+static void
+todo_settings_next_width(void);
+static void
+todo_settings_next_agent(void);
+static char *
+todo_schedule_temp(const char *text);
+static void
+todo_schedule_edit_done(char *buf, __unused size_t len, void *data);
+static enum cmd_retval
+todo_schedule_edit_start(__unused struct cmdq_item *item, void *data);
+static void
+todo_schedule_edit(struct client *c, u_int index, int add);
+static void
+todo_settings_move_project(struct client *c, int delta);
+static enum cmd_retval
+todo_close_session_callback(__unused struct cmdq_item *item, void *data);
+static enum prompt_result
+todo_settings_remove_callback(struct client *c, void *data, const char *s,
+    __unused enum prompt_key_result key);
+static void
+todo_settings_remove(struct client *c);
+static void
+todo_settings_change(struct client *c, struct todo_settings_row *row);
+
+static void
+todo_settings_defaults(void)
+{
+	u_int	i, j;
+
+	for (i = 0; i < TODO_ACTION_COUNT; i++) {
+		for (j = 0; j < TODO_KEYS_MAX; j++) {
+			if (todo_action_defaults[i][j] == NULL)
+				todo_settings.keys[i][j] = KEYC_NONE;
+			else {
+				todo_settings.keys[i][j] = key_string_lookup_string(
+				    todo_action_defaults[i][j]);
+			}
+		}
+	}
+	todo_settings.width_percent = TODO_WIDTH_DEFAULT;
+	todo_settings.agent = TODO_AGENT_CLAUDE;
+	free(todo_settings.theme);
+	todo_settings.theme = NULL;
+}
+
+static void
+todo_settings_parse(struct json_node *root)
+{
+	struct json_node	*keys;
+	const char		*value;
+	key_code		 key;
+	char			*copy, *cp;
+	int64_t			 width;
+	u_int			 i, j;
+
+	if (json_find_object(root, "keys", &keys, NULL) == 0) {
+		for (i = 0; i < TODO_ACTION_COUNT; i++) {
+			if (json_find_string(keys, todo_action_names[i],
+			    &value, NULL) != 0)
+				continue;
+			for (j = 0; j < TODO_KEYS_MAX; j++)
+				todo_settings.keys[i][j] = KEYC_NONE;
+			copy = xstrdup(value);
+			j = 0;
+			for (cp = strsep(&copy, " \t"); cp != NULL;
+			    cp = strsep(&copy, " \t")) {
+				if (*cp == '\0')
+					continue;
+				if (j == TODO_KEYS_MAX)
+					break;
+				key = key_string_lookup_string(cp);
+				if (key == KEYC_UNKNOWN || key == KEYC_NONE)
+					continue;
+				todo_settings.keys[i][j++] = key;
+			}
+			free(copy);
+		}
+	}
+	if (json_find_number(root, "todo_width_percent", &width, NULL) == 0 &&
+	    width >= 1 && width <= 100)
+		todo_settings.width_percent = (u_int)width;
+	if (json_find_string(root, "theme", &value, NULL) == 0) {
+		free(todo_settings.theme);
+		todo_settings.theme = json_decode_string(value);
+	}
+	if (json_find_string(root, "agent", &value, NULL) == 0) {
+		for (i = 0; i < TODO_AGENT_COUNT; i++) {
+			if (strcmp(value, todo_agent_names[i]) == 0) {
+				todo_settings.agent = (enum todo_agent)i;
+				break;
+			}
+		}
+	}
+}
+
+static char *
+todo_settings_read(void)
+{
+	const char	*home = find_home();
+	FILE		*f;
+	char		*path, *input;
+	long		 size;
+	size_t		 n;
+
+	if (home == NULL)
+		return (NULL);
+	xasprintf(&path, "%s/.config/amux/settings.json", home);
+	f = fopen(path, "rb");
+	free(path);
+	if (f == NULL)
+		return (NULL);
+
+	if (fseek(f, 0, SEEK_END) != 0) {
+		fclose(f);
+		return (NULL);
+	}
+	size = ftell(f);
+	if (size < 0) {
+		fclose(f);
+		return (NULL);
+	}
+	if (fseek(f, 0, SEEK_SET) != 0) {
+		fclose(f);
+		return (NULL);
+	}
+	input = xmalloc((size_t)size + 1);
+	n = fread(input, 1, (size_t)size, f);
+	fclose(f);
+	input[n] = '\0';
+	return (input);
+}
+
+/* The colour a theme role is set to, as a tmux style colour string. */
+const char *
+todo_colour(enum todo_colour_role role)
+{
+	const char	*colour;
+
+	if (role >= TODO_ROLE_COUNT || todo_role_colour[role] == NULL)
+		return ("default");
+	colour = todo_role_colour[role];
+	/* Text the same colour as the selection would vanish into it. */
+	if (todo_on_selection && role != TODO_ROLE_SELECTION_BG &&
+	    todo_role_colour[TODO_ROLE_SELECTION_BG] != NULL &&
+	    strcmp(colour, todo_role_colour[TODO_ROLE_SELECTION_BG]) == 0)
+		colour = todo_colour(TODO_ROLE_TEXT);
+	return (colour);
+}
+
+/* Set every role from a built-in theme; 0 if there is none by that name. */
+static int
+todo_theme_builtin(const char *name)
+{
+	u_int	i, j;
+
+	for (i = 0; i < nitems(todo_themes); i++) {
+		if (strcmp(todo_themes[i].name, name) != 0)
+			continue;
+		for (j = 0; j < TODO_ROLE_COUNT; j++) {
+			free(todo_role_colour[j]);
+			todo_role_colour[j] = xstrdup(todo_themes[i].colours[j]);
+		}
+		return (1);
+	}
+	return (0);
+}
+
+/* Put every role back to the default built-in theme. */
+static void
+todo_theme_defaults(void)
+{
+	todo_theme_builtin(TODO_THEME_DEFAULT);
+}
+
+/* Override only the roles the theme file names. */
+static void
+todo_theme_parse(struct json_node *root)
+{
+	struct json_node	*colours;
+	const char		*value;
+	u_int			 i;
+
+	if (json_find_object(root, "colors", &colours, NULL) != 0)
+		return;
+	for (i = 0; i < TODO_ROLE_COUNT; i++) {
+		if (json_find_string(colours, todo_role_names[i], &value,
+		    NULL) != 0)
+			continue;
+		free(todo_role_colour[i]);
+		todo_role_colour[i] = xstrdup(value);
+	}
+}
+
+char *
+todo_read_file(const char *path)
+{
+	FILE	*f;
+	char	*input;
+	long	 size;
+	size_t	 n;
+
+	f = fopen(path, "rb");
+	if (f == NULL)
+		return (NULL);
+	if (fseek(f, 0, SEEK_END) != 0 || (size = ftell(f)) < 0 ||
+	    fseek(f, 0, SEEK_SET) != 0) {
+		fclose(f);
+		return (NULL);
+	}
+	input = xmalloc((size_t)size + 1);
+	n = fread(input, 1, (size_t)size, f);
+	fclose(f);
+	input[n] = '\0';
+	return (input);
+}
+
+int
+todo_write_file(const char *path, const char *data)
+{
+	FILE	*f;
+	size_t	 len = strlen(data);
+	char	*tmp, real[PATH_MAX];
+	int	 error;
+
+	/* A symlinked file, from dotfiles say, is written through the link. */
+	if (realpath(path, real) != NULL)
+		path = real;
+	/* Write beside it and rename, so a failed write keeps the old file. */
+	xasprintf(&tmp, "%s.amux", path);
+	if ((f = fopen(tmp, "wb")) == NULL) {
+		free(tmp);
+		return (-1);
+	}
+	error = (fwrite(data, 1, len, f) != len);
+	if (fclose(f) != 0)
+		error = 1;
+	if (!error && rename(tmp, path) != 0)
+		error = 1;
+	if (error)
+		unlink(tmp);
+	free(tmp);
+	return (error ? -1 : 0);
+}
+
+/* Make a directory and its parents, ignoring ones already there. */
+void
+todo_make_dir(const char *path)
+{
+	char	*copy, *cp;
+
+	copy = xstrdup(path);
+	for (cp = copy + 1; *cp != '\0'; cp++) {
+		if (*cp != '/')
+			continue;
+		*cp = '\0';
+		mkdir(copy, 0700);
+		*cp = '/';
+	}
+	mkdir(copy, 0700);
+	free(copy);
+}
+
+/*
+ * Load the theme settings.json names: a built-in theme, then a theme file of
+ * the same name, whose roles override it. A theme that is neither, or a file
+ * that cannot be read, keeps the default and is reported once.
+ */
+static void
+todo_theme_load(struct client *c)
+{
+	const char		*home = find_home();
+	const char		*name = todo_settings.theme;
+	struct json_node	*theme;
+	char			*path, *input;
+	int			 builtin;
+
+	if (home == NULL || name == NULL || *name == '\0')
+		return;
+	builtin = todo_theme_builtin(name);
+	xasprintf(&path, "%s/.config/amux/themes/%s.json", home, name);
+	input = todo_read_file(path);
+	free(path);
+	if (input == NULL) {
+		if (!builtin) {
+			status_message_set(c, -1, 1, 0, 0,
+			    "theme not found: %s", name);
+		}
+		return;
+	}
+	theme = json_parse(input, NULL);
+	free(input);
+	if (theme == NULL) {
+		status_message_set(c, -1, 1, 0, 0,
+		    "theme not readable: %s", name);
+		return;
+	}
+	todo_theme_parse(theme);
+	json_destroy_node(theme);
+}
+
+static void
+todo_unbind_keys(void)
+{
+	key_code	key;
+	u_int		i, j;
+
+	for (i = 0; i < TODO_ACTION_COUNT; i++) {
+		for (j = 0; j < TODO_KEYS_MAX; j++) {
+			key = todo_settings.keys[i][j];
+			if (key == KEYC_NONE || key == KEYC_UNKNOWN)
+				continue;
+			key_bindings_remove("root", key);
+		}
+	}
+}
+
+static void
+todo_bind_key(enum todo_action action, key_code key)
+{
+	struct cmd_parse_result	*pr;
+	char			*line;
+
+	xasprintf(&line, "todo %s", todo_action_names[action]);
+	pr = cmd_parse_from_string(line, NULL);
+	free(line);
+	if (pr->status != CMD_PARSE_SUCCESS) {
+		free(pr->error);
+		return;
+	}
+	if (action == TODO_ACTION_BACK)
+		key_bindings_add("root", key, NULL, 0, pr->cmdlist);
+	else
+		key_bindings_add_todo("root", key, 0, pr->cmdlist);
+}
+
+static void
+todo_bind_keys(void)
+{
+	key_code	key;
+	u_int		i, j;
+
+	for (i = 0; i < TODO_ACTION_COUNT; i++) {
+		for (j = 0; j < TODO_KEYS_MAX; j++) {
+			key = todo_settings.keys[i][j];
+			if (key == KEYC_NONE || key == KEYC_UNKNOWN)
+				continue;
+			todo_bind_key(i, key);
+		}
+	}
+}
+
+/* Drop the theme names kept for the theme row; the next Enter reads them. */
+static void
+todo_theme_names_free(void)
+{
+	u_int	i;
+
+	for (i = 0; i < todo_theme_count; i++)
+		free(todo_theme_list[i]);
+	free(todo_theme_list);
+	todo_theme_list = NULL;
+	todo_theme_count = 0;
+}
+
+/*
+ * Reload settings.json, removing the previous TODO keys and binding new ones.
+ * A problem with the theme is shown to c, when there is one.
+ */
+void
+todo_reload_settings(struct client *c)
+{
+	struct json_node	*root;
+	char			*input;
+
+	todo_theme_names_free();
+	todo_unbind_keys();
+	todo_settings_defaults();
+	todo_theme_defaults();
+	if ((input = todo_settings_read()) != NULL) {
+		root = json_parse(input, NULL);
+		if (root != NULL) {
+			todo_settings_parse(root);
+			json_destroy_node(root);
+		}
+		free(input);
+	}
+	todo_theme_load(c);
+	todo_bind_keys();
+}
+
+static void
+todo_settings_add(struct todo_settings_row **rows, u_int *n,
+    enum todo_settings_kind kind, char *label, char *value, u_int index)
+{
+	struct todo_settings_row	*row;
+
+	*rows = xreallocarray(*rows, *n + 1, sizeof **rows);
+	row = &(*rows)[(*n)++];
+	row->kind = kind;
+	row->label = label;
+	row->value = value;
+	row->index = index;
+}
+
+static void
+todo_settings_free(struct todo_settings_row *rows, u_int n)
+{
+	u_int	i;
+
+	for (i = 0; i < n; i++) {
+		free(rows[i].label);
+		free(rows[i].value);
+	}
+	free(rows);
+}
+
+static char *
+todo_action_keys(enum todo_action action)
+{
+	char	*keys = NULL, *next;
+	u_int	 i;
+
+	for (i = 0; i < TODO_KEYS_MAX; i++) {
+		if (todo_settings.keys[action][i] == KEYC_NONE)
+			continue;
+		xasprintf(&next, "%s%s%s", keys == NULL ? "" : keys,
+		    keys == NULL ? "" : " ",
+		    key_string_lookup_key(todo_settings.keys[action][i], 0));
+		free(keys);
+		keys = next;
+	}
+	return (keys == NULL ? xstrdup("") : keys);
+}
+
+/* The rows of a settings category, shared by drawing and the keys. */
+static u_int
+todo_settings_rows(u_int category, struct todo_settings_row **rowsp)
+{
+	struct todo_settings_row	*rows = NULL;
+	const struct todo_key_row	*kr;
+	struct todo_project		**list;
+	const char			*name;
+	char				*label, *value, *dir, *trigger;
+	int				 enabled;
+	u_int				 n = 0, i, count;
+
+	switch (category) {
+	case TODO_SETTINGS_DISPLAY:
+		todo_settings_add(&rows, &n, TODO_SETTINGS_THEME,
+		    xstrdup("テーマ"), xstrdup(todo_theme_current()), 0);
+		xasprintf(&value, "%u%%", todo_settings.width_percent);
+		todo_settings_add(&rows, &n, TODO_SETTINGS_WIDTH,
+		    xstrdup("TODO 欄の幅"), value, 0);
+		todo_settings_add(&rows, &n, TODO_SETTINGS_AGENT,
+		    xstrdup("既定のエージェント"),
+		    xstrdup(todo_agent_display_names[todo_settings.agent]), 0);
+		break;
+	case TODO_SETTINGS_PROJECTS:
+		count = todo_ordered_projects(&list);
+		for (i = 0; i < count; i++) {
+			dir = todo_short_dir(list[i]->dir == NULL ? "" :
+			    list[i]->dir);
+			xasprintf(&label, "%u  %s  %s", i + 1, list[i]->name,
+			    dir);
+			free(dir);
+			todo_settings_add(&rows, &n, TODO_SETTINGS_PROJECT,
+			    label, NULL, i);
+		}
+		free(list);
+		break;
+	case TODO_SETTINGS_SCHEDULES:
+		for (i = 0; schedule_get(i, &name, &trigger, &enabled) == 0;
+		    i++) {
+			xasprintf(&label, "%s  %s  %s",
+			    enabled ? "ON" : "OFF", name, trigger);
+			free(trigger);
+			todo_settings_add(&rows, &n, TODO_SETTINGS_SCHEDULE,
+			    label, NULL, i);
+		}
+		break;
+	case TODO_SETTINGS_KEYS:
+		for (i = 0; i < nitems(todo_key_rows); i++) {
+			kr = &todo_key_rows[i];
+			if (kr->action == TODO_ACTION_COUNT &&
+			    kr->key == NULL) {
+				todo_settings_add(&rows, &n,
+				    TODO_SETTINGS_HEADING, xstrdup(kr->text),
+				    NULL, i);
+				continue;
+			}
+			if (kr->key != NULL)
+				value = xstrdup(kr->key);
+			else
+				value = todo_action_keys(kr->action);
+			xasprintf(&label, "  %s%*s%s", kr->text,
+			    (int)(20 - utf8_cstrwidth(kr->text)), "", value);
+			free(value);
+			todo_settings_add(&rows, &n, TODO_SETTINGS_KEY, label,
+			    NULL, i);
+		}
+		break;
+	}
+	*rowsp = rows;
+	return (n);
+}
+
+/* Keep the selected row in the list and off the headings. */
+static void
+todo_settings_clamp(struct client *c, struct todo_settings_row *rows, u_int n)
+{
+	u_int	row = c->todo_settings_row;
+
+	if (n == 0) {
+		c->todo_settings_row = 0;
+		return;
+	}
+	if (row >= n)
+		row = n - 1;
+	while (row < n && rows[row].kind == TODO_SETTINGS_HEADING)
+		row++;
+	while (row >= n || rows[row].kind == TODO_SETTINGS_HEADING) {
+		if (row == 0)
+			break;
+		row--;
+	}
+	c->todo_settings_row = row;
+}
+
+/*
+ * Draw the settings screen: the categories on the left, a line, then the
+ * selected category's rows. The selection background is on the side the
+ * keys are on; the category keeps the accent while the keys are on its rows.
+ */
+void
+todo_add_settings(struct evbuffer *buffer, struct client *c, u_int width)
+{
+	struct todo_settings_row	*rows, *r;
+	struct evbuffer			*line;
+	u_int				 n, i, lines, left, right;
+	u_int				 first = 0;
+	int				 selected;
+
+	n = todo_settings_rows(c->todo_settings_category, &rows);
+	todo_settings_clamp(c, rows, n);
+	if ((lines = status_side_rows(c)) == 0)
+		lines = 1;
+	left = TODO_SETTINGS_LEFT;
+	if (left + 1 > width)
+		left = width - 1;
+	right = width - left - 1;
+	if (c->todo_settings_row >= lines)
+		first = c->todo_settings_row - lines + 1;
+
+	todo_add_fg(buffer, TODO_ROLE_TEXT);
+	for (i = 0; i < lines; i++) {
+		if (i != 0)
+			evbuffer_add(buffer, "#[nl]", strlen("#[nl]"));
+		line = evbuffer_new();
+		if (line == NULL)
+			fatalx("out of memory");
+		if (i < TODO_SETTINGS_COUNT) {
+			selected = (i == c->todo_settings_category);
+			if (selected && !c->todo_settings_right)
+				evbuffer_add_printf(buffer, "#[bg=%s]",
+				    todo_colour(TODO_ROLE_SELECTION_BG));
+			todo_on_selection = selected &&
+			    !c->todo_settings_right;
+			todo_add_fg(line, selected ? TODO_ROLE_ACCENT :
+			    TODO_ROLE_TEXT);
+			evbuffer_add_printf(line, " %s",
+			    todo_settings_categories[i]);
+		}
+		todo_add_formatted(buffer, line, left);
+		evbuffer_drain(line, EVBUFFER_LENGTH(line));
+		todo_on_selection = 0;
+		evbuffer_add(buffer, "#[bg=default]", strlen("#[bg=default]"));
+		todo_add_separator(buffer, 0);
+
+		if (first + i < n) {
+			r = &rows[first + i];
+			selected = (c->todo_settings_right &&
+			    first + i == c->todo_settings_row);
+			if (selected)
+				evbuffer_add_printf(buffer, "#[bg=%s]",
+				    todo_colour(TODO_ROLE_SELECTION_BG));
+			todo_on_selection = selected;
+			todo_add_fg(line, r->kind == TODO_SETTINGS_HEADING ?
+			    TODO_ROLE_TEXT_DIM : TODO_ROLE_TEXT);
+			evbuffer_add(line, " ", 1);
+			todo_add_escaped(line, r->label);
+			if (r->value != NULL) {
+				evbuffer_add(line, "  ‹ ", strlen("  ‹ "));
+				todo_add_escaped(line, r->value);
+				evbuffer_add(line, " ›", strlen(" ›"));
+			}
+		}
+		todo_add_formatted(buffer, line, right);
+		evbuffer_free(line);
+		todo_on_selection = 0;
+		evbuffer_add(buffer, "#[bg=default]", strlen("#[bg=default]"));
+		todo_add_fg(buffer, TODO_ROLE_TEXT);
+	}
+	todo_settings_free(rows, n);
+}
+
+void
+todo_settings_open(struct client *c)
+{
+	c->todo_mode = TODO_MODE_SETTINGS;
+	c->todo_settings_category = TODO_SETTINGS_DISPLAY;
+	c->todo_settings_row = 0;
+	c->todo_settings_right = 0;
+	c->flags |= CLIENT_REDRAWSTATUS;
+}
+
+static void
+todo_redraw_clients(void)
+{
+	struct client	*c;
+
+	TAILQ_FOREACH(c, &clients, entry) {
+		if (c->session != NULL)
+			server_redraw_client(c);
+	}
+}
+
+/*
+ * Tell the clients on the settings screen why a value could not be saved.
+ * A save runs after the key, so it has no client of its own.
+ */
+void
+todo_settings_message(const char *message)
+{
+	struct client	*c;
+
+	TAILQ_FOREACH(c, &clients, entry) {
+		if (c->session != NULL && c->todo_mode == TODO_MODE_SETTINGS)
+			status_message_set(c, -1, 1, 0, 0, "%s", message);
+	}
+}
+
+static void
+todo_save_soon(int flag)
+{
+	struct timeval	tv = { 0 };
+
+	todo_save_flags |= flag;
+	if (!evtimer_pending(&todo_save_timer, NULL))
+		evtimer_add(&todo_save_timer, &tv);
+}
+
+/* Write what the settings screen changed, keeping the rest of the file. */
+void
+todo_save_callback(__unused int fd, __unused short events,
+    __unused void *data)
+{
+	const char		*home = find_home();
+	struct json_node	*root;
+	char			*dir, *path, *input, *output, *cause = NULL, *message;
+
+	if (home == NULL)
+		return;
+	xasprintf(&dir, "%s/.config/amux", home);
+	xasprintf(&path, "%s/settings.json", dir);
+	input = todo_read_file(path);
+	if (input == NULL) {
+		if (access(path, F_OK) == 0) {
+			todo_settings_message("settings.json is not readable");
+			goto out;
+		}
+		root = json_parse("{}", NULL);
+	} else {
+		root = json_parse_extended(input, &cause);
+		free(input);
+		if (root == NULL) {
+			xasprintf(&message,
+			    "settings.json is not valid JSON: %s",
+			    cause == NULL ? "" : cause);
+			todo_settings_message(message);
+			free(message);
+			free(cause);
+			goto out;
+		}
+	}
+	if (todo_save_flags & TODO_SAVE_THEME) {
+		json_set_string(root, "theme", todo_theme_current());
+	}
+	if (todo_save_flags & TODO_SAVE_WIDTH) {
+		json_set_number(root, "todo_width_percent",
+		    todo_settings.width_percent);
+	}
+	if (todo_save_flags & TODO_SAVE_AGENT) {
+		json_set_string(root, "agent",
+		    todo_agent_names[todo_settings.agent]);
+	}
+	output = json_to_string_pretty(root);
+	todo_make_dir(dir);
+	if (todo_write_file(path, output) != 0)
+		todo_settings_message("settings.json could not be written");
+	free(output);
+	json_destroy_node(root);
+out:
+	todo_save_flags = 0;
+	free(path);
+	free(dir);
+}
+
+static int
+todo_name_cmp(const void *a, const void *b)
+{
+	return (strcmp(*(char * const *)a, *(char * const *)b));
+}
+
+/* The theme in use: the one settings.json names, or the default. */
+static const char *
+todo_theme_current(void)
+{
+	if (todo_settings.theme == NULL || *todo_settings.theme == '\0')
+		return (TODO_THEME_DEFAULT);
+	return (todo_settings.theme);
+}
+
+/*
+ * The theme names the theme row cycles through: the built-in themes in their
+ * order, then the other theme files by name. Kept between Enters so a key
+ * does not read the folder.
+ */
+static char **
+todo_theme_names(u_int *countp)
+{
+	const char	*home = find_home();
+	struct dirent	*de;
+	DIR		*d;
+	char		*path, **names, *name;
+	size_t		 len;
+	u_int		 n, first, i;
+
+	if (todo_theme_list == NULL) {
+		names = xreallocarray(NULL, nitems(todo_themes),
+		    sizeof *names);
+		for (n = 0; n < nitems(todo_themes); n++)
+			names[n] = xstrdup(todo_themes[n].name);
+		first = n;
+		if (home != NULL) {
+			xasprintf(&path, "%s/.config/amux/themes", home);
+			if ((d = opendir(path)) != NULL) {
+				while ((de = readdir(d)) != NULL) {
+					len = strlen(de->d_name);
+					if (len <= 5 || strcmp(de->d_name +
+					    len - 5, ".json") != 0)
+						continue;
+					name = xstrndup(de->d_name, len - 5);
+					for (i = 0; i < first; i++) {
+						if (strcmp(names[i], name) == 0)
+							break;
+					}
+					if (i < first) {
+						free(name);
+						continue;
+					}
+					names = xreallocarray(names, n + 1,
+					    sizeof *names);
+					names[n++] = name;
+				}
+				closedir(d);
+			}
+			free(path);
+		}
+		qsort(names + first, n - first, sizeof *names, todo_name_cmp);
+		todo_theme_list = names;
+		todo_theme_count = n;
+	}
+	*countp = todo_theme_count;
+	return (todo_theme_list);
+}
+
+/* Use the next theme: the built-in ones, then the theme files by name. */
+static void
+todo_settings_next_theme(struct client *c)
+{
+	const char	*current;
+	char		**names;
+	u_int		 n, i;
+
+	names = todo_theme_names(&n);
+	current = todo_theme_current();
+	for (i = 0; i < n; i++) {
+		if (strcmp(names[i], current) == 0)
+			break;
+	}
+	free(todo_settings.theme);
+	todo_settings.theme = xstrdup(names[i < n ? (i + 1) % n : 0]);
+
+	todo_theme_defaults();
+	todo_theme_load(c);
+	todo_save_soon(TODO_SAVE_THEME);
+	todo_redraw_clients();
+}
+
+/* Use the next wider preset width, back to the narrowest after the widest. */
+static void
+todo_settings_next_width(void)
+{
+	u_int	i;
+
+	for (i = 0; i < nitems(todo_width_presets); i++) {
+		if (todo_width_presets[i] > todo_settings.width_percent)
+			break;
+	}
+	if (i == nitems(todo_width_presets))
+		i = 0;
+	todo_settings.width_percent = todo_width_presets[i];
+	todo_save_soon(TODO_SAVE_WIDTH);
+	recalculate_sizes();
+	todo_redraw_clients();
+}
+
+/* Use the next default agent; saved to settings.json at once. */
+static void
+todo_settings_next_agent(void)
+{
+	todo_settings.agent = (todo_settings.agent + 1) % TODO_AGENT_COUNT;
+	todo_save_soon(TODO_SAVE_AGENT);
+	todo_redraw_clients();
+}
+
+/* Write text to a temporary file; NULL on failure. */
+static char *
+todo_schedule_temp(const char *text)
+{
+	char	*path;
+	FILE	*f;
+	int	 fd;
+
+	xasprintf(&path, "%samux-schedule.XXXXXXXX", _PATH_TMP);
+	if ((fd = mkstemp(path)) == -1) {
+		free(path);
+		return (NULL);
+	}
+	if ((f = fdopen(fd, "w")) == NULL) {
+		close(fd);
+		unlink(path);
+		free(path);
+		return (NULL);
+	}
+	fwrite(text, 1, strlen(text), f);
+	fclose(f);
+	return (path);
+}
+
+/*
+ * Save or add the edited schedule. The temporary file stays while a save
+ * fails, so the edit is not lost and its path can be shown.
+ */
+static void
+todo_schedule_edit_done(char *buf, __unused size_t len, void *data)
+{
+	struct todo_schedule_edit	*ed = data;
+	struct client			*c = ed->c;
+	char				*json, *error = NULL, *message;
+	int				 ok, changed;
+
+	/* The keys come back to the settings screen. */
+	if (c != NULL) {
+		if (~c->flags & CLIENT_DEAD)
+			c->flags &= ~CLIENT_TODO_WINDOW;
+		c->flags |= CLIENT_REDRAWSTATUS;
+		server_client_unref(c);
+		ed->c = NULL;
+	}
+
+	json = todo_read_file(ed->path);
+	if (buf == NULL) {
+		changed = (json != NULL &&
+		    strcmp(json, ed->text) != 0);
+		if (changed) {
+			xasprintf(&message, "the editor failed; the schedule "
+			    "was not saved; the edited schedule is in %s",
+			    ed->path);
+			todo_settings_message(message);
+			free(message);
+		} else {
+			unlink(ed->path);
+			todo_settings_message(
+			    "the editor failed; the schedule was not saved");
+		}
+		goto out;
+	}
+	if (json == NULL) {
+		xasprintf(&message,
+		    "the edited schedule is not readable; it is in %s",
+		    ed->path);
+		todo_settings_message(message);
+		free(message);
+		goto out;
+	}
+	if (strcmp(json, ed->text) == 0) {
+		unlink(ed->path);
+		goto out;
+	}
+	if (ed->add)
+		ok = schedule_add_json(json, &error);
+	else
+		ok = schedule_set_json(ed->index, json, &error);
+	if (ok != 0) {
+		xasprintf(&message, "%s; the edited schedule is in %s",
+		    error == NULL ? "the schedule was not saved" : error,
+		    ed->path);
+		todo_settings_message(message);
+		free(message);
+	} else
+		unlink(ed->path);
+	free(error);
+
+out:
+	free(buf);
+	free(json);
+	free(ed->path);
+	free(ed->text);
+	free(ed);
+	todo_redraw_clients();
+}
+
+/* Open $EDITOR on one schedule, or a new one, after the key has returned. */
+static enum cmd_retval
+todo_schedule_edit_start(__unused struct cmdq_item *item, void *data)
+{
+	struct todo_schedule_edit	*ed = data;
+	struct client			*c = ed->c;
+	const char			*editor;
+	char				*command, *editor_arg, *path_arg;
+
+	if ((c->flags & CLIENT_DEAD) || c->session == NULL) {
+		free(ed);
+		server_client_unref(c);
+		return (CMD_RETURN_NORMAL);
+	}
+	if (ed->add)
+		ed->text = xstrdup(todo_schedule_template);
+	else if ((ed->text = schedule_get_json(ed->index)) == NULL) {
+		todo_settings_message("the schedule is not readable");
+		goto fail;
+	}
+	if ((ed->path = todo_schedule_temp(ed->text)) == NULL) {
+		todo_settings_message("a temporary file could not be made");
+		goto fail;
+	}
+	if ((editor = getenv("EDITOR")) == NULL || *editor == '\0')
+		editor = "vi";
+	/*
+	 * Edit our temporary file, not the one spawn_editor makes: the extra
+	 * path spawn_editor appends is only the shell's $2.
+	 */
+	path_arg = args_escape(ed->path);
+	editor_arg = args_escape(editor);
+	xasprintf(&command, "sh -c 'eval \"$1 \\\"$0\\\"\"' %s %s",
+	    path_arg, editor_arg);
+	free(path_arg);
+	free(editor_arg);
+	if (spawn_editor(c, ed->text, strlen(ed->text), command,
+	    todo_schedule_edit_done, ed) == NULL) {
+		free(command);
+		unlink(ed->path);
+		todo_settings_message("the editor could not be opened");
+		goto fail;
+	}
+	free(command);
+	/* The editor is on the window: its keys go there until it closes. */
+	c->flags |= CLIENT_TODO_WINDOW;
+	c->todo_window = c->session->curw->window->id;
+	return (CMD_RETURN_NORMAL);
+
+fail:
+	free(ed->path);
+	free(ed->text);
+	free(ed);
+	server_client_unref(c);
+	return (CMD_RETURN_NORMAL);
+}
+
+/*
+ * Edit one schedule, or add a new one, in $EDITOR on a later queue turn, so
+ * the key returns before schedules.json is read or a file is written.
+ */
+static void
+todo_schedule_edit(struct client *c, u_int index, int add)
+{
+	struct todo_schedule_edit	*ed;
+
+	ed = xcalloc(1, sizeof *ed);
+	ed->c = c;
+	ed->index = index;
+	ed->add = add;
+	c->references++;
+	cmdq_append(c, cmdq_get_callback(todo_schedule_edit_start, ed));
+}
+
+/* Move the selected project along the project row; amux-todo follows. */
+static void
+todo_settings_move_project(struct client *c, int delta)
+{
+	struct todo_project	**list, *p;
+	struct evbuffer		 *buffer;
+	u_int			  n, i, to;
+
+	n = todo_ordered_projects(&list);
+	i = c->todo_settings_row;
+	if (i >= n || (delta < 0 && i == 0) || (delta > 0 && i + 1 >= n)) {
+		free(list);
+		return;
+	}
+	to = i + delta;
+	p = list[i];
+	list[i] = list[to];
+	list[to] = p;
+
+	buffer = evbuffer_new();
+	if (buffer == NULL)
+		fatalx("out of memory");
+	for (i = 0; i < n; i++) {
+		list[i]->position = i;
+		evbuffer_add_printf(buffer, "%s%lld", i == 0 ? "" : ",",
+		    (long long)list[i]->project_id);
+	}
+	free(list);
+	todo_send("{\"op\":\"set_project_order\",\"project_ids\":[%.*s]}\n",
+	    (int)EVBUFFER_LENGTH(buffer), EVBUFFER_DATA(buffer));
+	evbuffer_free(buffer);
+	c->todo_settings_row = to;
+	todo_redraw(0, 1);
+}
+
+static enum cmd_retval
+todo_close_session_callback(__unused struct cmdq_item *item, void *data)
+{
+	int64_t			*project_id = data;
+	struct todo_project	*p;
+	struct session		*s, *to;
+	struct client		*c;
+
+	p = todo_find_project(*project_id);
+	if (p != NULL && p->archived &&
+	    (s = todo_project_session(*project_id)) != NULL) {
+		if ((to = todo_first_project_session()) != NULL) {
+			TAILQ_FOREACH(c, &clients, entry) {
+				if (c->session == s)
+					server_client_set_session(c, to);
+			}
+		}
+		server_destroy_session(s);
+		session_destroy(s, 1, __func__);
+	}
+	free(project_id);
+	return (CMD_RETURN_NORMAL);
+}
+
+/*
+ * Close a project's session once it is taken off the row, moving its clients
+ * to the first project. Later on the queue, as a key or event handler may
+ * still use the session.
+ */
+void
+todo_close_session_soon(int64_t project_id)
+{
+	int64_t	*data;
+
+	data = xmalloc(sizeof *data);
+	*data = project_id;
+	cmdq_append(NULL, cmdq_get_callback(todo_close_session_callback, data));
+}
+
+static enum prompt_result
+todo_settings_remove_callback(struct client *c, void *data, const char *s,
+    __unused enum prompt_key_result key)
+{
+	int64_t			*project_id = data;
+	struct todo_project	*p;
+
+	if ((c->flags & CLIENT_DEAD) || s == NULL || s[0] != 'y' ||
+	    (p = todo_find_project(*project_id)) == NULL)
+		return (PROMPT_CLOSE);
+	p->archived = 1;
+	todo_send("{\"op\":\"archive_project\",\"project_id\":%lld}\n",
+	    (long long)*project_id);
+	todo_close_session_soon(*project_id);
+	todo_redraw(0, 1);
+	return (PROMPT_CLOSE);
+}
+
+static void
+todo_settings_remove(struct client *c)
+{
+	struct todo_project	**list;
+	int64_t			 *project_id;
+	char			 *prompt;
+	u_int			  n;
+
+	n = todo_ordered_projects(&list);
+	if (c->todo_settings_row < n) {
+		project_id = xmalloc(sizeof *project_id);
+		*project_id = list[c->todo_settings_row]->project_id;
+		xasprintf(&prompt, "%s を一覧から外す？ 会話も閉じます (y/n) ",
+		    list[c->todo_settings_row]->name);
+		status_prompt_set(c, NULL, prompt, NULL,
+		    todo_settings_remove_callback, free, project_id,
+		    PROMPT_SINGLE, PROMPT_TYPE_COMMAND);
+		free(prompt);
+	}
+	free(list);
+}
+
+static void
+todo_settings_change(struct client *c, struct todo_settings_row *row)
+{
+	switch (row->kind) {
+	case TODO_SETTINGS_THEME:
+		todo_settings_next_theme(c);
+		break;
+	case TODO_SETTINGS_WIDTH:
+		todo_settings_next_width();
+		break;
+	case TODO_SETTINGS_AGENT:
+		todo_settings_next_agent();
+		break;
+	case TODO_SETTINGS_SCHEDULE:
+		schedule_toggle(row->index);
+		break;
+	case TODO_SETTINGS_HEADING:
+	case TODO_SETTINGS_PROJECT:
+	case TODO_SETTINGS_KEY:
+		break;
+	}
+}
+
+/*
+ * Handle a key on the settings screen. On the left, j and k pick a category
+ * and l or Enter go into its rows; on the rows, h comes back and Enter or l
+ * change the row in place.
+ */
+int
+todo_settings_key(struct client *c, key_code key)
+{
+	struct todo_settings_row	*rows;
+	u_int				 n, row;
+	int				 handled = 1;
+
+	n = todo_settings_rows(c->todo_settings_category, &rows);
+	todo_settings_clamp(c, rows, n);
+	row = c->todo_settings_row;
+	if (key == '\033') {
+		c->todo_mode = TODO_MODE_BOARD;
+		todo_show_card(c);
+	} else if (c->todo_settings_category == TODO_SETTINGS_SCHEDULES &&
+	    key == 'a')
+		todo_schedule_edit(c, 0, 1);
+	else if (!c->todo_settings_right) {
+		if (todo_is_action_key(TODO_ACTION_DOWN, key)) {
+			c->todo_settings_category = (c->todo_settings_category +
+			    1) % TODO_SETTINGS_COUNT;
+			c->todo_settings_row = 0;
+		} else if (todo_is_action_key(TODO_ACTION_UP, key)) {
+			c->todo_settings_category = (c->todo_settings_category +
+			    TODO_SETTINGS_COUNT - 1) % TODO_SETTINGS_COUNT;
+			c->todo_settings_row = 0;
+		} else if (todo_is_action_key(TODO_ACTION_RIGHT, key) ||
+		    todo_is_action_key(TODO_ACTION_OPEN, key))
+			c->todo_settings_right = (n != 0);
+		else
+			handled = 0;
+	} else if (n == 0)
+		c->todo_settings_right = 0;
+	else if (todo_is_action_key(TODO_ACTION_DOWN, key)) {
+		while (++row < n && rows[row].kind == TODO_SETTINGS_HEADING)
+			;
+		if (row < n)
+			c->todo_settings_row = row;
+	} else if (todo_is_action_key(TODO_ACTION_UP, key)) {
+		while (row-- > 0 && rows[row].kind == TODO_SETTINGS_HEADING)
+			;
+		if (row < n)
+			c->todo_settings_row = row;
+	} else if (todo_is_action_key(TODO_ACTION_LEFT, key))
+		c->todo_settings_right = 0;
+	else if (todo_is_action_key(TODO_ACTION_RIGHT, key) ||
+	    todo_is_action_key(TODO_ACTION_OPEN, key))
+		todo_settings_change(c, &rows[row]);
+	else if (c->todo_settings_category == TODO_SETTINGS_PROJECTS &&
+	    key == 'J')
+		todo_settings_move_project(c, 1);
+	else if (c->todo_settings_category == TODO_SETTINGS_PROJECTS &&
+	    key == 'K')
+		todo_settings_move_project(c, -1);
+	else if (c->todo_settings_category == TODO_SETTINGS_PROJECTS &&
+	    key == 'd')
+		todo_settings_remove(c);
+	else if (c->todo_settings_category == TODO_SETTINGS_SCHEDULES &&
+	    key == 'e')
+		todo_schedule_edit(c, rows[row].index, 0);
+	else
+		handled = 0;
+	todo_settings_free(rows, n);
+	if (handled)
+		c->flags |= CLIENT_REDRAWSTATUS;
+	return (handled);
+}
