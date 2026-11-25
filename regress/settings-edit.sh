@@ -184,6 +184,18 @@ wait_for '[ -f "$HOME/codex-started" ]' "Enter does not open the new default age
 keys C-]
 wait_for 'board' "C-] does not go back to the board"
 
+# The operation dialog starts a new conversation with the default agent only:
+# no row per agent (#58).
+keys m
+wait_for 'screen | grep -q "新しい会話を始める"' "m does not open the operation dialog"
+screen | grep -v "新しい会話を始める" | grep -q "で始める" &&
+	fail "the dialog still has a row per agent"
+# P on the dialog opens the project picker, as on the board.
+keys P
+wait_for 'screen | grep -q "プロジェクトを開く"' "P on the dialog does not open the project picker"
+keys Escape
+wait_for 'board' "Escape does not close the project picker"
+
 # スケジュール: e edits the selected schedule in $EDITOR.
 keys ,
 wait_for 'screen | grep -q "既定のエージェント"' ", does not open the settings screen again"
