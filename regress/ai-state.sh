@@ -1,7 +1,8 @@
 #!/bin/sh
 
 # Claude Code opened from a TODO gets hooks through --settings that write
-# @ai_state on its window, and the TODO card shows 作業中, 確認待ち and 返答済み.
+# @ai_state on its window, and the TODO card shows 作業中, 確認待ち and 返答済み
+# on the line under its title.
 # The window stays after a reply and the state goes away with the window.
 
 PATH=/bin:/usr/bin
@@ -91,9 +92,10 @@ keys()
 	sleep 0.2
 }
 
+# The card's lines: its title and the AI state line under it.
 card()
 {
-	$OUTER capture-pane -pt outer | grep "fix the bug"
+	$OUTER capture-pane -pt outer | grep -A1 "fix the bug"
 }
 
 claude_windows()
