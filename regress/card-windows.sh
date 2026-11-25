@@ -337,20 +337,17 @@ wait_for '[ "$($INNER list-clients -t proj | wc -l)" -eq 1 ]' \
 	"the second terminal did not detach"
 $INNER kill-window -t "$MANUAL" || fail "kill-window failed"
 
-# On the board, the paste key does not reach the window on the right; after
-# Enter it does.
+# There is no prefix key: on the board C-b does not reach the window on the
+# right; after Enter it does.
 keys Enter
 wait_for '[ "$(shown)" = "todo $ID" ]' "Enter did not open the TODO's window"
 keys C-]
 wait_for '[ "$(shown)" = "todo $ID" ]' "the TODO's window is not on the right"
-$INNER set-buffer "pasted" || fail "set-buffer failed"
-keys C-b ]
-typed pasted && fail "the paste key on the board reached the window"
-keys C-b C-b
-typed "$(printf '\002')" && fail "send-prefix on the board reached the window"
+keys C-b
+typed "$(printf '\002')" && fail "C-b on the board reached the window"
 keys Enter
-keys C-b ]
-wait_for 'typed pasted' "the paste key does not reach the entered window"
+keys C-b
+wait_for 'typed "$(printf '"'"'\002'"'"')"' "C-b does not reach the entered window"
 keys C-]
 
 # Another terminal attaching, even read-only, keeps the window being typed in

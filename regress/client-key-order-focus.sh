@@ -55,6 +55,7 @@ wait_for_option()
 
 cleanup
 $INNER new-session -d -s inner -x40 -y10 'exec sleep 100' || exit 1
+$INNER set -g prefix C-b
 $INNER set-option -g status off || exit 1
 $INNER set-option -g focus-events on || exit 1
 $OUTER new-session -d -s outer -x40 -y10 "$INNER attach -t inner" || exit 1
