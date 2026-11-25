@@ -1098,9 +1098,17 @@ fn by(mut v: Value, login: &str, association: &str) -> Value {
     v
 }
 
-fn reviewed(mut v: Value, state: &str, body: &str, submitted: &str, pushed: &str) -> Value {
-    v["reviews"] = json!({"nodes": [{"state": state, "body": body, "submittedAt": submitted}]});
-    v["commits"] = json!({"nodes": [{"commit": {"committedDate": pushed}}]});
+// レビューした時点のコミットと、PR の今の先頭のコミット。
+fn reviewed(mut v: Value, state: &str, body: &str, reviewed_oid: &str, head_oid: &str) -> Value {
+    v["reviews"] = json!({"nodes": [{"state": state, "body": body, "submittedAt": T3, "commit": {"oid": reviewed_oid}}]});
+    v["headRefOid"] = json!(head_oid);
+    v
+}
+
+// 判定のあとに付いた、本文の空のコメントのレビュー（スレッドへの返信など）。
+fn then_replied(mut v: Value) -> Value {
+    let oid = v["headRefOid"].clone();
+    v["reviews"]["nodes"].as_array_mut().unwrap().push(json!({"state": "COMMENTED", "body": "", "submittedAt": T3, "commit": {"oid": oid}}));
     v
 }
 
@@ -1128,16 +1136,24 @@ fn the_verdict_line_of_the_latest_review_sets_the_task_state() {
     let mut s = setup(&[("me", "tok")], &["tok"]);
     s.gh.with(|f| {
         f.prs = vec![
-            reviewed(pr(10, "OPEN", false, Value::Null, "", &[], T3), "COMMENTED", "直す所があります。\n\n判定: 修正待ち", T3, T2),
-            reviewed(pr(11, "OPEN", false, Value::Null, "", &[], T3), "COMMENTED", "判定: 判断待ち\n", T3, T2),
-            reviewed(pr(12, "OPEN", false, Value::Null, "", &[], T3), "COMMENTED", "問題ありません。\n判定: マージ待ち", T3, T2),
-            reviewed(pr(13, "OPEN", false, Value::Null, "", &[], T3), "COMMENTED", "感想だけ", T3, T2),
-            reviewed(pr(14, "OPEN", false, Value::Null, "", &[], T3), "COMMENTED", "判定: 修正待ち", T2, T3),
+            reviewed(pr(10, "OPEN", false, Value::Null, "", &[], T3), "COMMENTED", "直す所があります。\n\n判定: 修正待ち", "a", "a"),
+            reviewed(pr(11, "OPEN", false, Value::Null, "", &[], T3), "COMMENTED", "判定: 判断待ち\n", "a", "a"),
+            reviewed(pr(12, "OPEN", false, Value::Null, "", &[], T3), "COMMENTED", "問題ありません。\n判定: マージ待ち", "a", "a"),
+            reviewed(pr(13, "OPEN", false, Value::Null, "", &[], T3), "COMMENTED", "感想だけ", "a", "a"),
+            reviewed(pr(14, "OPEN", false, Value::Null, "", &[], T3), "COMMENTED", "判定: 修正待ち", "a", "b"),
             pr(15, "OPEN", false, Value::Null, "", &[], T3),
+            then_replied(reviewed(pr(16, "OPEN", false, Value::Null, "", &[], T3), "COMMENTED", "判定: 修正待ち", "a", "a")),
+            reviewed(pr(17, "OPEN", false, Value::Null, "", &[], T3), "CHANGES_REQUESTED", "", "a", "a"),
+            reviewed(pr(18, "OPEN", false, Value::Null, "", &[], T3), "APPROVED", "", "a", "a"),
+            with_ci(reviewed(pr(19, "OPEN", false, Value::Null, "", &[], T3), "COMMENTED", "判定: マージ待ち", "a", "a"), Some("FAILURE"), "MERGEABLE"),
+            with_ci(reviewed(pr(20, "OPEN", false, Value::Null, "", &[], T3), "COMMENTED", "判定: マージ待ち", "a", "a"), Some("SUCCESS"), "CONFLICTING"),
         ];
     });
     s.conn.sync();
-    let r = s.conn.wait_until("6 cards", |r| r["cards"].as_array().unwrap().len() == 6);
+    let r = s.conn.wait_until("11 cards with CI", |r| {
+        let cards = r["cards"].as_array().unwrap();
+        cards.len() == 11 && !card(r, 19).unwrap()["ci"].is_null() && !card(r, 20).unwrap()["conflict"].is_null()
+    });
     let state = |n| card(&r, n).unwrap()["state"].clone();
     assert_eq!(state(10), "fix_waiting", "{r}");
     assert_eq!(state(11), "decision", "{r}");
@@ -1145,5 +1161,10 @@ fn the_verdict_line_of_the_latest_review_sets_the_task_state() {
     assert_eq!(state(13), "decision", "a comment review without a verdict line asks a person: {r}");
     assert_eq!(state(14), "review_waiting", "a push after the review waits for the next review: {r}");
     assert_eq!(state(15), "review_waiting", "{r}");
+    assert_eq!(state(16), "fix_waiting", "an empty reply after the verdict keeps it: {r}");
+    assert_eq!(state(17), "fix_waiting", "{r}");
+    assert_eq!(state(18), "merge_waiting", "{r}");
+    assert_eq!(state(19), "fix_waiting", "a failed CI wins over the verdict: {r}");
+    assert_eq!(state(20), "action_needed", "a conflict wins over マージ待ち: {r}");
     assert_eq!(card(&r, 10).unwrap()["column"], "review", "{r}");
 }
