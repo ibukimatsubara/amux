@@ -154,13 +154,14 @@ screen | grep -q "first task" || fail "renaming the session lost its TODOs"
 # column (the other columns are empty until GitHub sync), h comes back.
 keys Space
 wait_list 1 '"title":"first task","status":"doing"'
-keys j Space
+# 作業中 comes first, then 未着手, then 完了: "second task" is last.
+keys j j j Space
 wait_list 1 '"title":"second task","status":"todo"'
 keys l Space
 keys Tab Space
 $TEST_AMUX_TODO list 1 | grep -q '"title":"second task","status":"todo"' ||
 	fail "Space changed a TODO while another column was selected"
-keys h h k Space
+keys h h k k k Space
 wait_list 1 '"title":"first task","status":"done"'
 
 keys a

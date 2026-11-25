@@ -162,8 +162,19 @@ while [ "$n" -le 12 ]; do
 	n=$((n + 1))
 done
 wait_screen "task 13"
+# Space moves task 13 up to 作業中; the cursor stays at the bottom, on task 12,
+# and the board keeps it in view.
 keys Space
 wait_list 1 '"title":"task 13","status":"doing"'
-wait_screen "task 13"
+i=0
+until $OUTER capture-pane -ept outer | python3 -c '
+import re, sys
+sys.exit(0 if any(re.search("\x1b\\[(?:[0-9;]*;)?7(?:;[0-9;]*)?m[^\x1b]*task 12", l)
+    for l in sys.stdin.read().splitlines()) else 1)
+'; do
+	[ "$i" -lt 40 ] || fail "the selected task 12 is not shown after Space"
+	sleep 0.05
+	i=$((i + 1))
+done
 
 exit 0

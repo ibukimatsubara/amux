@@ -118,8 +118,9 @@ wait_for '$TEST_AMUX_TODO list 1 | grep -q "\"title\":\"second\",\"status\":\"do
 	"Space after C-] did not reach the TODO side"
 grep -q "\]" "$HOME/claude-input" && fail "C-] reached claude"
 
-# Enter on the first TODO again goes back to its window, without a new one.
-keys k Enter
+# Space moved "second" up to 作業中 and the cursor stayed in place, on "fix the
+# bug": Enter goes back to its window, without a new one.
+keys Enter
 [ "$(windows)" -eq 1 ] || fail "Enter on the same TODO opened another window"
 [ "$($INNER display -p -t proj '#{@card_kind} #{@card_id}')" = "todo $ID" ] ||
 	fail "Enter on the same TODO did not go back to its window"
@@ -127,15 +128,23 @@ keys -l "again"
 keys Enter
 wait_for 'grep -q again "$HOME/claude-input"' "keys do not reach claude again"
 
-for k in C-q M-q; do
-	keys "$k"
-	keys j Space
-	keys k
-	keys Enter
-	keys -l "after-$k"
-	keys Enter
-	wait_for "grep -q after-$k \"\$HOME/claude-input\"" "$k did not return"
-done
+# "second" is on top in 作業中: C-q, then Space makes it 完了 and it moves to the
+# bottom, under "fix the bug".
+keys C-q
+keys k Space
+keys k
+keys Enter
+keys -l "after-C-q"
+keys Enter
+wait_for 'grep -q after-C-q "$HOME/claude-input"' "C-q did not return"
+# M-q, then Space makes "second" 未着手 again; it stays under "fix the bug".
+keys M-q
+keys j Space
+keys k
+keys Enter
+keys -l "after-M-q"
+keys Enter
+wait_for 'grep -q after-M-q "$HOME/claude-input"' "M-q did not return"
 # second went todo -> doing (C-]) -> done (C-q) -> todo (M-q).
 $TEST_AMUX_TODO list 1 | grep -q '"title":"second","status":"todo"' ||
 	fail "Space after C-q and M-q did not reach the TODO side"

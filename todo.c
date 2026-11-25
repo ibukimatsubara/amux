@@ -243,6 +243,9 @@ static void	todo_disconnect(void);
 static void	todo_clear(void);
 static void	todo_redraw(int64_t, int);
 static void	todo_clamp_selection(struct client *);
+static void	todo_follow_selection(struct client *);
+static void	todo_sel_save(struct client *);
+static void	todo_forget_selection(int64_t);
 static u_int	todo_column_count(struct session *, u_int);
 static u_int	todo_max_count(struct session *);
 static int	todo_selected_github(struct client *, struct github_card *,
@@ -263,8 +266,13 @@ static u_int	todo_content_width(struct client *);
 static void	todo_column_widths(u_int, u_int *);
 static u_int	todo_items_count(struct todo_items *);
 static struct todo *todo_item_at(struct todo_items *, u_int);
+static void	todo_sort_todos(struct session *, struct todo_project *);
+static struct winlink *todo_card_ai_window(struct session *,
+		    struct todo_card *, const struct github_card *);
 static const char *todo_card_ai_state(struct session *, struct todo_card *,
-		    struct github_card *);
+		    const struct github_card *);
+static int64_t	todo_card_ai_at(struct session *, struct todo_card *,
+		    const struct github_card *);
 static void	todo_add_escaped(struct evbuffer *, const char *);
 static u_int	todo_add_text(struct evbuffer *, const char *, u_int);
 static u_int	todo_add_formatted(struct evbuffer *, struct evbuffer *, u_int);
@@ -276,12 +284,12 @@ static void	todo_add_people(struct evbuffer *, char **, u_int);
 static u_int	todo_card_line_count(struct session *, u_int, u_int);
 static u_int	todo_card_block_height(struct session *, u_int);
 static void	todo_add_todo_line(struct evbuffer *, struct todo *,
-		    struct session *, u_int);
+		    struct session *, u_int, int);
 static void	todo_add_github_line(struct evbuffer *, struct github_card *,
 		    struct session *, u_int, u_int, u_int);
 static u_int	todo_number_width(int64_t);
 static void	todo_add_column_line(struct evbuffer *, struct session *,
-		    struct todo_items *, u_int, u_int, u_int, u_int);
+		    struct todo_items *, u_int, u_int, u_int, u_int, int);
 static int	todo_client_spinners(struct client *);
 static void	todo_spinner_update(void);
 static void	todo_spin_callback(int, short, void *);
@@ -312,17 +320,16 @@ static int	todo_open_first_picker(void);
 static void	todo_picker_client_callback(const char *,
 		    struct event_payload *, void *);
 static void	todo_first_picker(void);
-static struct session *todo_find_project_session(int64_t);
 static void	todo_move(struct client *, int, int);
 static void	todo_cycle(struct client *);
 static struct todo *todo_selected(struct client *);
 static u_int	todo_card_windows(struct session *, struct todo_card *,
-		    struct github_card *, struct winlink ***);
+		    const struct github_card *, struct winlink ***);
 static int	todo_window_card(struct window *, struct todo_card *);
 static int	todo_selected_card(struct client *, struct todo_card *,
 		    struct todo **, struct github_card *);
 static struct winlink *todo_card_window(struct session *, struct todo_card *,
-		    struct github_card *);
+		    const struct github_card *);
 static struct winlink *todo_view_window(struct session *, struct client *);
 static void	todo_draw_view(struct session *, struct winlink *,
 		    struct todo_card *, struct todo *, struct github_card *,
@@ -509,6 +516,94 @@ todo_clamp_selection(struct client *c)
 		c->todo_row = max;
 }
 
+/* Remember the card under the cursor, so a later move can keep it selected. */
+static void
+todo_sel_save(struct client *c)
+{
+	struct todo_project	*p;
+	struct todo		*t;
+	struct github_card	 gc;
+	int64_t			 project_id;
+
+	c->todo_sel_set = 0;
+	if (c->session == NULL)
+		return;
+	if (c->todo_column == 0) {
+		if (!todo_project_id(c->session, &project_id) ||
+		    (p = todo_find_project(project_id)) == NULL ||
+		    (t = todo_item_at(&p->todos, c->todo_row)) == NULL)
+			return;
+		c->todo_sel_kind = TODO_CARD_TODO;
+		c->todo_sel_id = t->id;
+	} else {
+		if (!github_card_at(c->session, c->todo_column, c->todo_row,
+		    &gc))
+			return;
+		c->todo_sel_kind = gc.is_pr ? TODO_CARD_PR : TODO_CARD_ISSUE;
+		c->todo_sel_id = gc.number;
+	}
+	c->todo_sel_set = 1;
+}
+
+/*
+ * Move the cursor back to the card it had selected, if still on the board.
+ * Before the first move, remember the card under the cursor so that a change
+ * which moves it is followed too.
+ */
+static void
+todo_sel_follow(struct client *c)
+{
+	struct todo_project	*p = NULL;
+	struct todo		*t;
+	struct github_card	 gc;
+	int64_t			 project_id;
+	u_int			 row, count;
+
+	if (c->session == NULL)
+		return;
+	if (!c->todo_sel_set)
+		todo_sel_save(c);
+	if (!c->todo_sel_set)
+		return;
+	if (c->todo_column == 0) {
+		if (!todo_project_id(c->session, &project_id) ||
+		    (p = todo_find_project(project_id)) == NULL)
+			return;
+	}
+	count = todo_column_count(c->session, c->todo_column);
+	for (row = 0; row < count; row++) {
+		if (c->todo_column == 0) {
+			if ((t = todo_item_at(&p->todos, row)) == NULL)
+				break;
+			if (c->todo_sel_kind == TODO_CARD_TODO &&
+			    t->id == c->todo_sel_id) {
+				c->todo_row = row;
+				return;
+			}
+		} else {
+			if (!github_card_at(c->session, c->todo_column, row,
+			    &gc))
+				break;
+			if (c->todo_sel_kind ==
+			    (gc.is_pr ? TODO_CARD_PR : TODO_CARD_ISSUE) &&
+			    gc.number == c->todo_sel_id) {
+				c->todo_row = row;
+				return;
+			}
+		}
+	}
+	/* The card is gone; the next change starts from the position. */
+	c->todo_sel_set = 0;
+}
+
+/* Follow the selected card when the board moves it. */
+static void
+todo_follow_selection(struct client *c)
+{
+	todo_sel_follow(c);
+	todo_clamp_selection(c);
+}
+
 /*
  * Move the first visible card so that the selected card is on screen, keeping
  * the list within its bounds. The offset belongs to the client, like the
@@ -559,7 +654,7 @@ todo_redraw(int64_t project_id, int all)
 			    id != project_id)
 				continue;
 		}
-		todo_clamp_selection(c);
+		todo_follow_selection(c);
 		c->flags |= CLIENT_REDRAWSTATUS;
 		todo_show(c);
 	}
@@ -727,15 +822,16 @@ todo_card_state(struct session *s, int is_pr, int64_t number,
 	return (todo_state_find(fallback));
 }
 
-/* The AI state of a card's newest Claude Code, not counting its shells. */
-static const char *
-todo_card_ai_state(struct session *s, struct todo_card *card,
-    struct github_card *gc)
+/* The newest Claude Code of a card, not counting its shells. */
+static struct winlink *
+todo_card_ai_window(struct session *s, struct todo_card *card,
+    const struct github_card *gc)
 {
 	struct winlink	**wlp, *wl = NULL;
-	const char	*state;
 	u_int		 i, n;
 
+	if (s == NULL)
+		return (NULL);
 	n = todo_card_windows(s, card, gc, &wlp);
 	for (i = 0; i < n; i++) {
 		if (options_get_only(wlp[i]->window->options,
@@ -748,12 +844,42 @@ todo_card_ai_state(struct session *s, struct todo_card *card,
 	if (wl == NULL ||
 	    options_get_only(wl->window->options, "@ai_state") == NULL)
 		return (NULL);
+	return (wl);
+}
+
+/* The AI state of a card's newest Claude Code, not counting its shells. */
+static const char *
+todo_card_ai_state(struct session *s, struct todo_card *card,
+    const struct github_card *gc)
+{
+	struct winlink	*wl;
+	const char	*state;
+
+	wl = todo_card_ai_window(s, card, gc);
+	if (wl == NULL)
+		return (NULL);
 	state = options_get_string(wl->window->options, "@ai_state");
 	if (strcmp(state, "working") == 0 ||
 	    strcmp(state, "waiting") == 0 ||
 	    strcmp(state, "replied") == 0)
 		return (state);
 	return (NULL);
+}
+
+/* When the card's AI state last changed, 0 if the time is not known. */
+static int64_t
+todo_card_ai_at(struct session *s, struct todo_card *card,
+    const struct github_card *gc)
+{
+	struct winlink	*wl;
+	const char	*value;
+
+	wl = todo_card_ai_window(s, card, gc);
+	if (wl == NULL ||
+	    options_get_only(wl->window->options, "@ai_state_at") == NULL)
+		return (0);
+	value = options_get_string(wl->window->options, "@ai_state_at");
+	return (strtoll(value, NULL, 10));
 }
 
 static void
@@ -912,27 +1038,40 @@ todo_card_block_height(struct session *s, u_int row)
 
 static void
 todo_add_todo_line(struct evbuffer *line, struct todo *todo,
-    struct session *s, u_int row)
+    struct session *s, u_int row, int selected)
 {
 	struct todo_card	card;
-	const char	*ai;
+	const char	*ai, *colour, *mark;
 
 	if (row == 0) {
+		mark = "-";
+		colour = "grey";
 		switch (todo->status) {
 		case TODO_STATUS_DOING:
-			evbuffer_add(line, "#[fg=blue]○#[fg=default]",
-			    strlen("#[fg=blue]○#[fg=default]"));
+			mark = "○";
+			colour = "blue";
 			break;
 		case TODO_STATUS_DONE:
-			evbuffer_add(line, "#[fg=green]✓#[fg=default]",
-			    strlen("#[fg=green]✓#[fg=default]"));
+			mark = "✓";
+			colour = "green";
 			break;
 		default:
-			evbuffer_add(line, "#[fg=grey]-#[fg=default]",
-			    strlen("#[fg=grey]-#[fg=default]"));
 			break;
 		}
-		evbuffer_add(line, " ", 1);
+		/*
+		 * The highlight must start at the title, not at the marker: at
+		 * the start of a line the colour escape is written before the
+		 * reverse, which would put an escape between them.
+		 */
+		if (selected) {
+			evbuffer_add_printf(line, "#[default]%s#[reverse] ",
+			    mark);
+			todo_add_escaped(line, todo->title);
+			evbuffer_add(line, "#[default]", strlen("#[default]"));
+			return;
+		}
+		evbuffer_add_printf(line, "#[fg=%s]%s#[fg=default] ", colour,
+		    mark);
 		todo_add_escaped(line, todo->title);
 		return;
 	}
@@ -1074,7 +1213,8 @@ todo_add_literal(struct evbuffer *buffer, const char *text, u_int width)
 
 static void
 todo_add_column_line(struct evbuffer *buffer, struct session *s,
-    struct todo_items *items, u_int card, u_int column, u_int row, u_int width)
+    struct todo_items *items, u_int card, u_int column, u_int row, u_int width,
+    int selected)
 {
 	struct evbuffer	*line;
 	struct todo	*todo;
@@ -1089,7 +1229,7 @@ todo_add_column_line(struct evbuffer *buffer, struct session *s,
 		fatalx("out of memory");
 	if (column == 0) {
 		if ((todo = todo_item_at(items, card)) != NULL)
-			todo_add_todo_line(line, todo, s, row);
+			todo_add_todo_line(line, todo, s, row, selected);
 	} else if (github_card_at(s, column, card, &gc))
 		todo_add_github_line(line, &gc, s, column, row, width);
 	todo_add_formatted(buffer, line, width);
@@ -1123,6 +1263,132 @@ todo_item_at(struct todo_items *items, u_int row)
 		i++;
 	}
 	return (NULL);
+}
+
+struct todo_order {
+	struct todo	*todo;
+	int		 group;
+	int64_t		 when;
+};
+
+static int
+todo_order_cmp(const void *pa, const void *pb)
+{
+	const struct todo_order	*a = pa, *b = pb;
+
+	if (a->group != b->group)
+		return (a->group < b->group ? -1 : 1);
+	if (a->when != b->when)
+		return (a->when > b->when ? -1 : 1);
+	if (a->todo->id != b->todo->id)
+		return (a->todo->id < b->todo->id ? -1 : 1);
+	return (0);
+}
+
+/* A change by hand keeps the cursor at its row, on the card now there. */
+static void
+todo_forget_selection(int64_t project_id)
+{
+	struct client	*c;
+	int64_t		 id;
+
+	TAILQ_FOREACH(c, &clients, entry) {
+		if (c->session == NULL)
+			continue;
+		if (!todo_project_id(c->session, &id) || id != project_id)
+			continue;
+		c->todo_sel_set = 0;
+	}
+}
+
+/* Put the TODOs in the order the board shows them. */
+static void
+todo_sort_todos(struct session *s, struct todo_project *p)
+{
+	struct todo_order	*order;
+	struct todo		*t;
+	struct todo_card	 card;
+	u_int			 n = 0, i;
+	int			 done, has_ai;
+
+	TAILQ_FOREACH(t, &p->todos, entry)
+		n++;
+	if (n == 0)
+		return;
+	order = xcalloc(n, sizeof *order);
+	i = 0;
+	TAILQ_FOREACH(t, &p->todos, entry) {
+		card.kind = TODO_CARD_TODO;
+		card.id = t->id;
+		has_ai = (todo_card_ai_state(s, &card, NULL) != NULL);
+		done = (t->status == TODO_STATUS_DONE);
+		order[i].todo = t;
+		if (has_ai && !done) {
+			order[i].group = 0;
+			order[i].when = todo_card_ai_at(s, &card, NULL);
+		} else if (done)
+			order[i].group = 3;
+		else if (t->status == TODO_STATUS_DOING)
+			order[i].group = 1;
+		else
+			order[i].group = 2;
+		i++;
+	}
+	qsort(order, n, sizeof *order, todo_order_cmp);
+	while (!TAILQ_EMPTY(&p->todos)) {
+		t = TAILQ_FIRST(&p->todos);
+		TAILQ_REMOVE(&p->todos, t, entry);
+	}
+	for (i = 0; i < n; i++)
+		TAILQ_INSERT_TAIL(&p->todos, order[i].todo, entry);
+	free(order);
+}
+
+/*
+ * Where a GitHub card sits in its column: 0 with an AI state, 1 作業中,
+ * 2 未着手, 3 完了. For 0, *ai_at is when the AI state last changed.
+ */
+int
+todo_github_order(struct session *s, const struct github_card *card,
+    int64_t *ai_at)
+{
+	struct todo_card		 tc;
+	const struct todo_state_info	*info;
+	int				 done, has_ai;
+
+	tc.kind = card->is_pr ? TODO_CARD_PR : TODO_CARD_ISSUE;
+	tc.id = card->number;
+	info = todo_card_state(s, card->is_pr, card->number, card->state);
+	done = (info != NULL && strcmp(info->name, "done") == 0);
+	*ai_at = 0;
+	has_ai = (todo_card_ai_state(s, &tc, card) != NULL);
+	if (has_ai && !done) {
+		*ai_at = todo_card_ai_at(s, &tc, card);
+		return (0);
+	}
+	if (done)
+		return (3);
+	if (info != NULL &&
+	    (strcmp(info->name, "implementing") == 0 ||
+	    strcmp(info->name, "reviewing") == 0 ||
+	    strcmp(info->name, "fixing") == 0))
+		return (1);
+	return (2);
+}
+
+/* The AI state of a card changed: put the columns in order again. */
+void
+todo_ai_state_changed(struct session *s)
+{
+	struct todo_project	*p;
+	int64_t			 project_id;
+
+	if (s == NULL || !todo_project_id(s, &project_id))
+		return;
+	if ((p = todo_find_project(project_id)) != NULL)
+		todo_sort_todos(s, p);
+	github_cards_resort(project_id);
+	todo_redraw(project_id, 0);
 }
 
 static void
@@ -1171,7 +1437,7 @@ todo_get(struct client *c, struct session *s)
 		return (NULL);
 	}
 	if (c != NULL)
-		todo_clamp_selection(c);
+		todo_follow_selection(c);
 	todo_render_spinners = 0;
 
 	buffer = evbuffer_new();
@@ -1243,7 +1509,7 @@ todo_get(struct client *c, struct session *s)
 						    strlen("#[reverse]"));
 					}
 					todo_add_column_line(buffer, s,
-					    items, i, j, k, columns[j]);
+					    items, i, j, k, columns[j], selected);
 					if (selected) {
 						evbuffer_add(buffer,
 						    "#[default]",
@@ -1341,8 +1607,8 @@ todo_string_decode(const char *value)
 	return (out);
 }
 
-static struct session *
-todo_find_project_session(int64_t project_id)
+struct session *
+todo_project_session(int64_t project_id)
 {
 	struct session	*s;
 	int64_t		 id;
@@ -1379,7 +1645,7 @@ todo_ensure_session(int64_t project_id, const char *name, const char *dir)
 
 	if (project_id < 1 || *name == '\0' || *dir == '\0')
 		return (NULL);
-	if ((s = todo_find_project_session(project_id)) != NULL)
+	if ((s = todo_project_session(project_id)) != NULL)
 		return (s);
 	if ((base = clean_name(name, 0)) == NULL)
 		return (NULL);
@@ -1775,7 +2041,9 @@ todo_update(int64_t project_id, struct json_node *todos)
 		TAILQ_INSERT_TAIL(&p->todos, todo, entry);
 	}
 	p->has_todos = 1;
+	todo_sort_todos(todo_project_session(project_id), p);
 	todo_close_project(project_id);
+	todo_forget_selection(project_id);
 	todo_redraw(project_id, 0);
 }
 
@@ -1812,6 +2080,7 @@ todo_card_states_update(int64_t project_id, struct json_node *states)
 		cs->state = todo_string_decode(state);
 		TAILQ_INSERT_TAIL(&p->card_states, cs, entry);
 	}
+	github_cards_resort(project_id);
 	todo_redraw(project_id, 0);
 }
 
@@ -2295,7 +2564,7 @@ static void
 todo_move(struct client *c, int dcolumn, int drow)
 {
 	u_int	count, max;
-	int	column;
+	u_int	column;
 
 	if (c == NULL || c->session == NULL)
 		return;
@@ -2309,7 +2578,10 @@ todo_move(struct client *c, int dcolumn, int drow)
 			column++;
 	} else if (dcolumn == TODO_COLUMNS)
 		column = (column + 1) % TODO_COLUMNS;
-	c->todo_column = column;
+	if (column != c->todo_column) {
+		c->todo_column = column;
+		c->todo_row = 0;
+	}
 
 	count = todo_column_count(c->session, column);
 	max = count == 0 ? 0 : count - 1;
@@ -2322,6 +2594,7 @@ todo_move(struct client *c, int dcolumn, int drow)
 	}
 	if (c->todo_row > max)
 		c->todo_row = max;
+	todo_sel_save(c);
 	c->flags |= CLIENT_REDRAWSTATUS;
 	todo_show(c);
 }
@@ -2330,7 +2603,10 @@ static void
 todo_cycle(struct client *c)
 {
 	struct todo		*t;
+	struct todo_project	*p;
 	enum todo_status	 status;
+	int64_t			 project_id;
+	int			 have_project;
 
 	t = todo_selected(c);
 	if (t == NULL)
@@ -2349,8 +2625,15 @@ todo_cycle(struct client *c)
 	}
 	t->status = status;
 	todo_send_status(t->id, status);
-	c->flags |= CLIENT_REDRAWSTATUS;
-	todo_show(c);
+	have_project = todo_project_id(c->session, &project_id);
+	if (have_project && (p = todo_find_project(project_id)) != NULL)
+		todo_sort_todos(c->session, p);
+	todo_clamp_selection(c);
+	todo_sel_save(c);
+	if (have_project)
+		todo_redraw(project_id, 0);
+	else
+		todo_show(c);
 }
 
 static struct todo *
@@ -2406,7 +2689,7 @@ todo_window_card(struct window *w, struct todo_card *card)
  */
 static u_int
 todo_card_windows(struct session *s, struct todo_card *card,
-    struct github_card *gc, struct winlink ***wlp)
+    const struct github_card *gc, struct winlink ***wlp)
 {
 	struct winlink		*wl, **list = NULL, *swap;
 	struct todo_card	 card1;
@@ -2488,7 +2771,7 @@ todo_selected_card(struct client *c, struct todo_card *card, struct todo **tp,
 /* The newest window of a card, the one the right side and Enter use. */
 static struct winlink *
 todo_card_window(struct session *s, struct todo_card *card,
-    struct github_card *gc)
+    const struct github_card *gc)
 {
 	struct winlink	**wlp, *wl = NULL;
 	u_int		 n;
@@ -2826,15 +3109,29 @@ todo_session_changed(__unused const char *name, struct event_payload *ep,
 {
 	struct client	*c;
 
-	if ((c = event_payload_get_client(ep, "client")) != NULL)
-		todo_show(c);
+	if ((c = event_payload_get_client(ep, "client")) == NULL)
+		return;
+	c->todo_sel_set = 0;
+	todo_show(c);
 }
 
 static void
 todo_reshow_callback(__unused int fd, __unused short events,
     __unused void *data)
 {
-	struct client	*c;
+	struct client		*c;
+	struct session		*s, *s1;
+	struct todo_project	*p;
+	int64_t			 project_id;
+
+	/* A window that left takes its AI state with it. */
+	RB_FOREACH_SAFE(s, sessions, &sessions, s1) {
+		if (!todo_project_id(s, &project_id))
+			continue;
+		if ((p = todo_find_project(project_id)) != NULL)
+			todo_sort_todos(s, p);
+		github_cards_resort(project_id);
+	}
 
 	TAILQ_FOREACH(c, &clients, entry) {
 		if (c->session != NULL)
@@ -2964,8 +3261,10 @@ todo_spawn_card(struct client *c, struct cmdq_item *item,
 {
 	struct session		*s = c->session;
 	struct spawn_context	 sc = { 0 };
+	struct todo_project	*p;
 	struct environ		*env;
 	struct winlink		*wl;
+	int64_t			 project_id;
 	char			*amux, *settings, *cause = NULL, **argv = NULL;
 
 	env = environ_create();
@@ -3000,6 +3299,12 @@ todo_spawn_card(struct client *c, struct cmdq_item *item,
 	    (long long)card->id);
 	if (shell)
 		options_set_string(wl->window->options, "@card_shell", 0, "1");
+	/* The new conversation may be the card's newest AI state. */
+	if (todo_project_id(s, &project_id)) {
+		if ((p = todo_find_project(project_id)) != NULL)
+			todo_sort_todos(s, p);
+		github_cards_resort(project_id);
+	}
 	server_redraw_session_group(s);
 	return (wl);
 }
@@ -3272,8 +3577,10 @@ todo_set_card_state(struct client *c, const char *state)
 		cs->state = xstrdup(state);
 	}
 	todo_send_card_state(project_id, card.is_pr, card.number, state);
-	c->flags |= CLIENT_REDRAWSTATUS;
-	todo_show(c);
+	github_cards_resort(project_id);
+	todo_clamp_selection(c);
+	todo_sel_save(c);
+	todo_redraw(project_id, 0);
 }
 
 static void
