@@ -126,11 +126,11 @@ impl Conn {
         serde_json::from_str(&line).unwrap()
     }
 
-    // The next todos event, past the project list events.
+    // The next todos event, past the project list and candidate events.
     fn recv_todos(&mut self) -> Value {
         loop {
             let v = self.recv();
-            if v["event"] != "projects" {
+            if v["event"] != "projects" && v["event"] != "candidates" {
                 return v;
             }
         }
@@ -600,4 +600,151 @@ fn subscriber_gets_the_project_list_and_its_changes() {
         return;
     }
     panic!("no projects event after add_project");
+}
+
+fn write(path: &std::path::Path, body: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, body).unwrap();
+}
+
+fn repo(path: &std::path::Path) -> String {
+    std::fs::create_dir_all(path.join(".git")).unwrap();
+    std::fs::canonicalize(path).unwrap().to_str().unwrap().to_string()
+}
+
+fn age(path: &std::path::Path, days: u64) {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        - days * 86400;
+    let tv = libc::timeval {
+        tv_sec: secs as libc::time_t,
+        tv_usec: 0,
+    };
+    let c = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::utimes(c.as_ptr(), [tv, tv].as_ptr()) }, 0);
+}
+
+fn claude(home: &std::path::Path, name: &str, cwd: &std::path::Path, days: u64) {
+    let f = home.join(format!(".claude/projects/-x-{name}/{name}.jsonl"));
+    write(
+        &f,
+        &format!(
+            "{{\"type\":\"last-prompt\"}}\n{{\"type\":\"mode\"}}\n{{\"type\":\"permission-mode\"}}\n{{\"type\":\"user\",\"cwd\":{},\"message\":\"hi\"}}\n{{\"type\":\"assistant\",\"cwd\":\"/elsewhere\"}}\n",
+            json!(cwd.to_str().unwrap())
+        ),
+    );
+    age(&f, days);
+}
+
+fn codex(home: &std::path::Path, name: &str, cwd: &std::path::Path, days: u64) {
+    let f = home.join(format!(".codex/sessions/2026/11/20/rollout-{name}.jsonl"));
+    write(
+        &f,
+        &format!(
+            "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{name}\",\"cwd\":{}}}}}\n{{\"type\":\"response_item\"}}\n",
+            json!(cwd.to_str().unwrap())
+        ),
+    );
+    age(&f, days);
+}
+
+fn pi(home: &std::path::Path, name: &str, cwd: &std::path::Path, days: u64) {
+    let f = home.join(format!(".pi/agent/sessions/--x--/{name}.jsonl"));
+    write(
+        &f,
+        &format!(
+            "{{\"type\":\"session\",\"version\":3,\"id\":\"{name}\",\"cwd\":{}}}\n{{\"type\":\"message\"}}\n",
+            json!(cwd.to_str().unwrap())
+        ),
+    );
+    age(&f, days);
+}
+
+fn recv_candidates(sub: &mut Conn) -> Value {
+    for _ in 0..20 {
+        let ev = sub.recv();
+        if ev["event"] == "candidates" {
+            return ev;
+        }
+    }
+    panic!("no candidates event");
+}
+
+// Candidates are the repos in Claude Code, Codex and Pi history, most used in
+// the last 30 days first (ties: most recently used first), then the git repos
+// under ~/Code up to two levels deep. Worktrees and subfolders count for their
+// repo; folders that are gone or are not in a git repo are left out.
+#[test]
+fn subscriber_gets_candidates_from_agent_history_and_code_folder() {
+    let env = Env::new("cand");
+    let home = env.home.clone();
+    let alpha = repo(&home.join("Code/alpha"));
+    let beta = repo(&home.join("Code/beta"));
+    let gamma = repo(&home.join("Code/group/gamma"));
+    let epsilon = repo(&home.join("Code/epsilon"));
+    let delta = repo(&home.join("other/delta"));
+    repo(&home.join("Code/deep/a/toodeep"));
+    repo(&home.join("Code/.hidden"));
+    std::fs::create_dir_all(home.join("Code/alpha/.git/worktrees/wt")).unwrap();
+    let wt = home.join("work/alpha-wt");
+    write(
+        &wt.join(".git"),
+        &format!("gitdir: {}/.git/worktrees/wt\n", alpha),
+    );
+    std::fs::create_dir_all(home.join("Code/beta/src")).unwrap();
+    std::fs::create_dir_all(home.join("notgit")).unwrap();
+
+    claude(&home, "c1", &wt, 1);
+    codex(&home, "x1", &home.join("Code/alpha"), 2);
+    pi(&home, "p1", &home.join("Code/alpha"), 3);
+    claude(&home, "c2", &home.join("Code/beta/src"), 1);
+    codex(&home, "x2", &home.join("Code/beta"), 1);
+    pi(&home, "p2", &home.join("other/delta"), 5);
+    claude(&home, "c3", &home.join("other/delta"), 4);
+    codex(&home, "x3", &home.join("Code/group/gamma"), 40);
+    pi(&home, "p3", &home.join("notgit"), 1);
+    claude(&home, "c4", &home.join("gone"), 1);
+    claude(&home, "c5", &home, 1);
+
+    let server = env.start();
+    let mut sub = server.connect();
+    sub.send(&json!({"op": "subscribe"}));
+    let ev = recv_candidates(&mut sub);
+    let dirs: Vec<&str> = ev["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["dir"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        dirs,
+        vec![
+            alpha.as_str(),
+            beta.as_str(),
+            delta.as_str(),
+            gamma.as_str(),
+            epsilon.as_str()
+        ],
+        "{ev}"
+    );
+    assert_eq!(ev["candidates"][0]["name"], "alpha", "{ev}");
+    assert_eq!(ev["candidates"][3]["history"], true, "{ev}");
+    assert_eq!(ev["candidates"][4]["history"], false, "{ev}");
+
+    // A later subscriber gets the same list without waiting for a new scan.
+    let mut late = server.connect();
+    late.send(&json!({"op": "subscribe"}));
+    assert_eq!(recv_candidates(&mut late)["candidates"], ev["candidates"]);
+}
+
+#[test]
+fn candidates_are_sent_even_with_no_history() {
+    let env = Env::new("cand-empty");
+    let server = env.start();
+    let mut sub = server.connect();
+    sub.send(&json!({"op": "subscribe"}));
+    let ev = recv_candidates(&mut sub);
+    assert_eq!(ev["candidates"].as_array().unwrap().len(), 0, "{ev}");
 }
