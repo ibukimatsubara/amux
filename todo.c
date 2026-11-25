@@ -2895,14 +2895,24 @@ todo_write_file(const char *path, const char *data)
 {
 	FILE	*f;
 	size_t	 len = strlen(data);
+	char	*tmp;
+	int	 error;
 
-	if ((f = fopen(path, "wb")) == NULL)
-		return (-1);
-	if (fwrite(data, 1, len, f) != len) {
-		fclose(f);
+	/* Write beside it and rename, so a failed write keeps the old file. */
+	xasprintf(&tmp, "%s.amux", path);
+	if ((f = fopen(tmp, "wb")) == NULL) {
+		free(tmp);
 		return (-1);
 	}
-	return (fclose(f) == 0 ? 0 : -1);
+	error = (fwrite(data, 1, len, f) != len);
+	if (fclose(f) != 0)
+		error = 1;
+	if (!error && rename(tmp, path) != 0)
+		error = 1;
+	if (error)
+		unlink(tmp);
+	free(tmp);
+	return (error ? -1 : 0);
 }
 
 /* Make a directory and its parents, ignoring ones already there. */
@@ -4028,8 +4038,6 @@ todo_codex_hooks(struct client *c)
 		if (root == NULL)
 			goto unreadable;
 	}
-	if (root == NULL)
-		goto out;
 	if (json_find_object(root, "hooks", &hooks, NULL) != 0) {
 		if (json_find(root, "hooks") != NULL)
 			goto unreadable_root;
@@ -4081,16 +4089,19 @@ todo_pi_extension(void)
 	    "}\n"
 	    "\n"
 	    "export default function (pi: ExtensionAPI) {\n"
+	    "\tlet running = false;\n"
 	    "\tpi.on(\"agent_start\", async () => {\n"
+	    "\t\trunning = true;\n"
 	    "\t\treport(\"working\");\n"
 	    "\t});\n"
 	    "\tpi.on(\"ui_prompt_start\", async () => {\n"
 	    "\t\treport(\"blocked\");\n"
 	    "\t});\n"
 	    "\tpi.on(\"ui_prompt_end\", async () => {\n"
-	    "\t\treport(\"working\");\n"
+	    "\t\treport(running ? \"working\" : \"done\");\n"
 	    "\t});\n"
 	    "\tpi.on(\"agent_settled\", async () => {\n"
+	    "\t\trunning = false;\n"
 	    "\t\treport(\"done\");\n"
 	    "\t});\n"
 	    "}\n";
@@ -4163,52 +4174,27 @@ todo_spawn_card_common(struct session *s, struct client *c,
 				argc = 3;
 			}
 			break;
+		/* Only schedules give a prompt, and they open Claude Code. */
 		case TODO_AGENT_CODEX:
 			todo_codex_hooks(c);
-			if (prompt != NULL) {
-				argv = xcalloc(3, sizeof *argv);
-				argv[1] = xstrdup(prompt);
-				argc = 2;
-			} else {
-				argv = xcalloc(2, sizeof *argv);
-				argc = 1;
-			}
+			argv = xcalloc(2, sizeof *argv);
 			argv[0] = xstrdup("codex");
+			argc = 1;
 			break;
 		case TODO_AGENT_PI:
-			extension = todo_pi_extension();
-			if (extension != NULL && prompt != NULL) {
-				argv = xcalloc(5, sizeof *argv);
-				argv[1] = xstrdup("-e");
-				argv[2] = extension;
-				argv[3] = xstrdup(prompt);
-				argc = 4;
-			} else if (extension != NULL) {
-				argv = xcalloc(4, sizeof *argv);
+			argv = xcalloc(4, sizeof *argv);
+			argv[0] = xstrdup("pi");
+			if ((extension = todo_pi_extension()) != NULL) {
 				argv[1] = xstrdup("-e");
 				argv[2] = extension;
 				argc = 3;
-			} else if (prompt != NULL) {
-				argv = xcalloc(3, sizeof *argv);
-				argv[1] = xstrdup(prompt);
-				argc = 2;
-			} else {
-				argv = xcalloc(2, sizeof *argv);
+			} else
 				argc = 1;
-			}
-			argv[0] = xstrdup("pi");
 			break;
 		case TODO_AGENT_DSH_TUI:
-			if (prompt != NULL) {
-				argv = xcalloc(4, sizeof *argv);
-				argv[1] = xstrdup("--");
-				argv[2] = xstrdup(prompt);
-				argc = 3;
-			} else {
-				argv = xcalloc(2, sizeof *argv);
-				argc = 1;
-			}
+			argv = xcalloc(2, sizeof *argv);
 			argv[0] = xstrdup("dsh-tui");
+			argc = 1;
 			break;
 		case TODO_AGENT_COUNT:
 			break;
@@ -4511,29 +4497,6 @@ todo_ops_select(struct client *c, struct todo_ops_row *rows, u_int row)
 }
 
 /*
- * The next row up or down. The other agents are shortcuts with their own
- * keys, so moving through the menu keeps to the rows around them.
- */
-static u_int
-todo_ops_move_row(struct todo_ops_row *rows, u_int n, u_int row, int down)
-{
-	u_int	i;
-
-	if (down) {
-		for (i = row + 1; i < n; i++) {
-			if (rows[i].action != TODO_OPS_AGENT)
-				return (i);
-		}
-	} else {
-		for (i = row; i > 0; i--) {
-			if (rows[i - 1].action != TODO_OPS_AGENT)
-				return (i - 1);
-		}
-	}
-	return (row);
-}
-
-/*
  * The selected card's operation menu, shared by drawing and the keys: the
  * GitHub actions and the column's states, a new conversation, the other
  * agents' shortcuts, a shell, then the card's conversations newest first.
@@ -4785,13 +4748,13 @@ todo_ops_key(struct client *c, struct cmdq_item *item, key_code key)
 		c->flags |= CLIENT_REDRAWSTATUS;
 		todo_show_card(c);
 	} else if (todo_is_action_key(TODO_ACTION_DOWN, key)) {
-		todo_ops_select(c, rows,
-		    todo_ops_move_row(rows, n, c->todo_ops_row, 1));
+		if (c->todo_ops_row + 1 < n)
+			todo_ops_select(c, rows, c->todo_ops_row + 1);
 		c->flags |= CLIENT_REDRAWSTATUS;
 		todo_show_card(c);
 	} else if (todo_is_action_key(TODO_ACTION_UP, key)) {
-		todo_ops_select(c, rows,
-		    todo_ops_move_row(rows, n, c->todo_ops_row, 0));
+		if (c->todo_ops_row > 0)
+			todo_ops_select(c, rows, c->todo_ops_row - 1);
 		c->flags |= CLIENT_REDRAWSTATUS;
 		todo_show_card(c);
 	} else if (todo_is_action_key(TODO_ACTION_OPEN, key))
