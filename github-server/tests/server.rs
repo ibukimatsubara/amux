@@ -1089,3 +1089,61 @@ fn cards_say_whether_the_repo_has_been_read() {
     let r = s.conn.wait_until("card", |r| card(r, 1).is_some());
     assert_eq!(r["loaded"], true, "{r}");
 }
+
+// ---------- スケジュールの条件と自動レビューの判定（#33） ----------
+
+fn by(mut v: Value, login: &str, association: &str) -> Value {
+    v["author"] = json!({"login": login});
+    v["authorAssociation"] = json!(association);
+    v
+}
+
+fn reviewed(mut v: Value, state: &str, body: &str, submitted: &str, pushed: &str) -> Value {
+    v["reviews"] = json!({"nodes": [{"state": state, "body": body, "submittedAt": submitted}]});
+    v["commits"] = json!({"nodes": [{"commit": {"committedDate": pushed}}]});
+    v
+}
+
+#[test]
+fn cards_tell_who_wrote_them_and_whether_to_trust_them() {
+    let mut s = setup(&[("me", "tok")], &["tok"]);
+    s.gh.with(|f| {
+        f.issues = vec![
+            by(issue(1, "OPEN", T1), "me", "OWNER"),
+            by(issue(2, "OPEN", T1), "friend", "COLLABORATOR"),
+            by(issue(3, "OPEN", T1), "stranger", "NONE"),
+        ];
+    });
+    s.conn.sync();
+    let r = s.conn.wait_until("3 cards", |r| r["cards"].as_array().unwrap().len() == 3);
+    assert_eq!(r["login"], "me", "the account the cards were read with: {r}");
+    assert_eq!(card(&r, 1).unwrap()["author"], "me", "{r}");
+    assert_eq!(card(&r, 1).unwrap()["author_trusted"], true, "{r}");
+    assert_eq!(card(&r, 2).unwrap()["author_trusted"], true, "{r}");
+    assert_eq!(card(&r, 3).unwrap()["author_trusted"], false, "{r}");
+}
+
+#[test]
+fn the_verdict_line_of_the_latest_review_sets_the_task_state() {
+    let mut s = setup(&[("me", "tok")], &["tok"]);
+    s.gh.with(|f| {
+        f.prs = vec![
+            reviewed(pr(10, "OPEN", false, Value::Null, "", &[], T3), "COMMENTED", "直す所があります。\n\n判定: 修正待ち", T3, T2),
+            reviewed(pr(11, "OPEN", false, Value::Null, "", &[], T3), "COMMENTED", "判定: 判断待ち\n", T3, T2),
+            reviewed(pr(12, "OPEN", false, Value::Null, "", &[], T3), "COMMENTED", "問題ありません。\n判定: マージ待ち", T3, T2),
+            reviewed(pr(13, "OPEN", false, Value::Null, "", &[], T3), "COMMENTED", "感想だけ", T3, T2),
+            reviewed(pr(14, "OPEN", false, Value::Null, "", &[], T3), "COMMENTED", "判定: 修正待ち", T2, T3),
+            pr(15, "OPEN", false, Value::Null, "", &[], T3),
+        ];
+    });
+    s.conn.sync();
+    let r = s.conn.wait_until("6 cards", |r| r["cards"].as_array().unwrap().len() == 6);
+    let state = |n| card(&r, n).unwrap()["state"].clone();
+    assert_eq!(state(10), "fix_waiting", "{r}");
+    assert_eq!(state(11), "decision", "{r}");
+    assert_eq!(state(12), "merge_waiting", "{r}");
+    assert_eq!(state(13), "decision", "a comment review without a verdict line asks a person: {r}");
+    assert_eq!(state(14), "review_waiting", "a push after the review waits for the next review: {r}");
+    assert_eq!(state(15), "review_waiting", "{r}");
+    assert_eq!(card(&r, 10).unwrap()["column"], "review", "{r}");
+}
