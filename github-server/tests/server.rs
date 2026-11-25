@@ -1039,3 +1039,36 @@ fn task_states_follow_github() {
     assert_eq!(state(15), "action_needed", "conflict after approval: {r}");
     assert_eq!(state(16), "action_needed", "CI error after approval: {r}");
 }
+
+#[test]
+fn cards_saved_before_labels_existed_are_filled_in_after_an_update() {
+    let s = setup(&[("me", "tok")], &["tok"]);
+    let Setup { dir, gh, gh_bin, server, mut conn } = s;
+    gh.with(|f| f.issues = vec![with_people(issue(1, "OPEN", T1), &["bug"], &["me"])]);
+    conn.sync();
+    conn.wait_until("labelled card", |r| card(r, 1).map_or(false, |c| c["labels"] == json!(["bug"])));
+    drop(conn);
+    drop(server);
+
+    // 前の版の amux-github が保存した形にする（ラベル・担当・版の番号が無い）。
+    let db = rusqlite::Connection::open(dir.join("github.db")).unwrap();
+    let (repo, data): (String, String) = db.query_row("SELECT repo, data FROM repos", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    let mut v: Value = serde_json::from_str(&data).unwrap();
+    v.as_object_mut().unwrap().remove("version");
+    for issue in v["issues"].as_object_mut().unwrap().values_mut() {
+        let o = issue.as_object_mut().unwrap();
+        o.remove("labels");
+        o.remove("assignees");
+    }
+    db.execute("UPDATE repos SET data = ?1 WHERE repo = ?2", rusqlite::params![v.to_string(), repo]).unwrap();
+    drop(db);
+
+    // GitHub 側は何も変わっていない（ETag も同じ）。
+    let server = Server::start(&dir, &gh.url, &gh_bin);
+    let mut conn = server.connect();
+    let r = conn.call(json!({"op": "set_projects", "projects": [{"id": "p", "dir": dir.join("project")}]}));
+    assert_eq!(r["ok"], true, "{r}");
+    conn.sync();
+    let r = conn.wait_until("labels filled in", |r| card(r, 1).map_or(false, |c| c["labels"] == json!(["bug"])));
+    assert_eq!(card(&r, 1).unwrap()["assignees"], json!(["me"]), "{r}");
+}
