@@ -610,6 +610,8 @@ static u_int	todo_card_windows(struct session *, struct todo_card *,
 static int	todo_window_card(struct window *, struct todo_card *);
 static int	todo_selected_card(struct client *, struct todo_card *,
 		    struct todo **, struct github_card *);
+static int	todo_api_github_find(struct session *, int, int64_t,
+		    struct github_card *, u_int *);
 static struct winlink *todo_card_window(struct session *, struct todo_card *,
 		    const struct github_card *);
 static struct winlink *todo_view_window(struct session *, struct client *);
@@ -2544,15 +2546,20 @@ todo_choose_project(struct client *c, const char *dir)
 static char *
 todo_short_dir(const char *dir)
 {
-	const char	*home = find_home();
+	const char	*home = find_home(), *base = home, *path = dir;
+	char		 resolved_home[PATH_MAX], resolved_dir[PATH_MAX];
 	size_t		 len;
 	char		*out;
 
-	if (home != NULL) {
-		len = strlen(home);
-		if (strncmp(dir, home, len) == 0 &&
-		    (dir[len] == '/' || dir[len] == '\0')) {
-			xasprintf(&out, "~%s", dir + len);
+	if (home != NULL && realpath(home, resolved_home) != NULL)
+		base = resolved_home;
+	if (realpath(dir, resolved_dir) != NULL)
+		path = resolved_dir;
+	if (base != NULL) {
+		len = strlen(base);
+		if (strncmp(path, base, len) == 0 &&
+		    (path[len] == '/' || path[len] == '\0')) {
+			xasprintf(&out, "~%s", path + len);
 			return (out);
 		}
 	}
@@ -4529,6 +4536,113 @@ todo_enter(struct client *c, struct winlink *wl)
 	c->todo_window = wl->window->id;
 }
 
+/* Escape a string as the inside of a TOML basic string. */
+static char *
+todo_toml_escape(const char *s)
+{
+	struct evbuffer	*buffer;
+	char		*out;
+	u_char		 c;
+
+	buffer = evbuffer_new();
+	if (buffer == NULL)
+		fatalx("out of memory");
+	for (; *s != '\0'; s++) {
+		c = (u_char)*s;
+		switch (c) {
+		case '"':
+			evbuffer_add(buffer, "\\\"", 2);
+			break;
+		case '\\':
+			evbuffer_add(buffer, "\\\\", 2);
+			break;
+		case '\b':
+			evbuffer_add(buffer, "\\b", 2);
+			break;
+		case '\f':
+			evbuffer_add(buffer, "\\f", 2);
+			break;
+		case '\n':
+			evbuffer_add(buffer, "\\n", 2);
+			break;
+		case '\r':
+			evbuffer_add(buffer, "\\r", 2);
+			break;
+		case '\t':
+			evbuffer_add(buffer, "\\t", 2);
+			break;
+		default:
+			if (c < 0x20 || c == 0x7f)
+				evbuffer_add_printf(buffer, "\\u%04x", c);
+			else
+				evbuffer_add(buffer, s, 1);
+			break;
+		}
+	}
+	out = xmemdup(EVBUFFER_DATA(buffer), EVBUFFER_LENGTH(buffer));
+	evbuffer_free(buffer);
+	return (out);
+}
+
+/*
+ * Tell an agent which Issue, PR or TODO its conversation is for, and in which
+ * folder to work. NULL when the project or the card is not known yet.
+ */
+static char *
+todo_card_context(struct session *s, struct todo_card *card)
+{
+	struct todo_project	*p;
+	struct github_card	 gc;
+	const char		*repo, *title;
+	char			*dir, *out;
+	int64_t			 project_id;
+	u_int			 column;
+	int			 found = 0;
+
+	if (!todo_project_id(s, &project_id))
+		return (NULL);
+	if ((p = todo_find_project(project_id)) == NULL || p->dir == NULL)
+		return (NULL);
+	dir = todo_short_dir(p->dir);
+	out = NULL;
+	if (card->kind == TODO_CARD_TODO) {
+		title = todo_todo_title(project_id, card->id);
+		if (title != NULL) {
+			xasprintf(&out, "対象: TODO「%s」\n"
+			    "プロジェクトのフォルダ: %s", title, dir);
+		}
+	} else if ((repo = github_repo(project_id)) != NULL) {
+		if (card->kind == TODO_CARD_PR) {
+			found = github_card_find(project_id, 1, card->id,
+			    &gc);
+		} else {
+			found = todo_api_github_find(s, 0, card->id, &gc,
+			    &column);
+		}
+		if (found && gc.title != NULL) {
+			if (card->kind == TODO_CARD_PR) {
+				xasprintf(&out, "対象: %s の PR #%lld\n"
+				    "タイトル: %s\n"
+				    "URL: https://github.com/%s/pull/%lld\n"
+				    "プロジェクトのフォルダ: %s\n"
+				    "PRのブランチで作業を行う", repo,
+				    (long long)card->id, gc.title, repo,
+				    (long long)card->id, dir);
+			} else {
+				xasprintf(&out, "対象: %s の Issue #%lld\n"
+				    "タイトル: %s\n"
+				    "URL: https://github.com/%s/issues/%lld\n"
+				    "プロジェクトのフォルダ: %s\n"
+				    "worktreeを切って実装を行う", repo,
+				    (long long)card->id, gc.title, repo,
+				    (long long)card->id, dir);
+			}
+		}
+	}
+	free(dir);
+	return (out);
+}
+
 /*
  * A new window for a card: an agent, or a shell when told to. Claude Code
  * starts a new conversation with a session id of its own, or resumes the one
@@ -4547,6 +4661,7 @@ todo_spawn_card_common(struct session *s, struct client *c,
 	int64_t				 project_id = 0;
 	char				*amux, *settings, *extension;
 	char				*cause = NULL, **argv = NULL;
+	char				*context = NULL, *escaped, *option;
 	char				*conversation = NULL;
 	u_int				 argc = 0;
 
@@ -4555,6 +4670,7 @@ todo_spawn_card_common(struct session *s, struct client *c,
 	amux = todo_amux_path();
 	environ_set(env, "AMUX_BIN", 0, "%s", amux);
 	if (!shell) {
+		context = todo_card_context(s, card);
 		switch (agent) {
 		case TODO_AGENT_CLAUDE:
 			settings = todo_claude_settings(amux, project_id, card);
@@ -4562,13 +4678,17 @@ todo_spawn_card_common(struct session *s, struct client *c,
 				conversation = xstrdup(resume);
 			else
 				conversation = todo_uuid();
-			argv = xcalloc(8, sizeof *argv);
+			argv = xcalloc(10, sizeof *argv);
 			argv[argc++] = xstrdup("claude");
 			argv[argc++] = xstrdup(resume != NULL ? "--resume" :
 			    "--session-id");
 			argv[argc++] = xstrdup(conversation);
 			argv[argc++] = xstrdup("--settings");
 			argv[argc++] = settings;
+			if (context != NULL) {
+				argv[argc++] = xstrdup("--append-system-prompt");
+				argv[argc++] = xstrdup(context);
+			}
 			if (prompt != NULL) {
 				/* A prompt like "- do it" is not an option. */
 				if (*prompt == '-')
@@ -4579,12 +4699,19 @@ todo_spawn_card_common(struct session *s, struct client *c,
 		/* Only schedules and the API give a prompt, to Claude Code. */
 		case TODO_AGENT_CODEX:
 			todo_codex_hooks(c);
-			argv = xcalloc(2, sizeof *argv);
-			argv[0] = xstrdup("codex");
-			argc = 1;
+			argv = xcalloc(4, sizeof *argv);
+			argv[argc++] = xstrdup("codex");
+			if (context != NULL) {
+				escaped = todo_toml_escape(context);
+				xasprintf(&option,
+				    "developer_instructions=\"%s\"", escaped);
+				free(escaped);
+				argv[argc++] = xstrdup("-c");
+				argv[argc++] = option;
+			}
 			break;
 		case TODO_AGENT_PI:
-			argv = xcalloc(4, sizeof *argv);
+			argv = xcalloc(6, sizeof *argv);
 			argv[0] = xstrdup("pi");
 			if ((extension = todo_pi_extension()) != NULL) {
 				argv[1] = xstrdup("-e");
@@ -4592,11 +4719,19 @@ todo_spawn_card_common(struct session *s, struct client *c,
 				argc = 3;
 			} else
 				argc = 1;
+			if (context != NULL) {
+				argv[argc++] = xstrdup("--append-system-prompt");
+				argv[argc++] = xstrdup(context);
+			}
 			break;
 		case TODO_AGENT_DSH_TUI:
 			argv = xcalloc(2, sizeof *argv);
 			argv[0] = xstrdup("dsh-tui");
 			argc = 1;
+			if (context != NULL) {
+				environ_set(env, "DSH_TUI_PERSONA", 0,
+				    "You are a coding agent.\n\n%s", context);
+			}
 			break;
 		case TODO_AGENT_COUNT:
 			break;
@@ -4616,6 +4751,7 @@ todo_spawn_card_common(struct session *s, struct client *c,
 	wl = spawn_window(&sc, &cause);
 	cmd_free_argv(sc.argc, sc.argv);
 	environ_free(env);
+	free(context);
 	if (wl == NULL) {
 		if (item != NULL)
 			cmdq_error(item, "create window failed: %s", cause);

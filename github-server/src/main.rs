@@ -590,13 +590,14 @@ fn handle_connection(
                 send_json(&writer, &json!({"ok": true}))?;
             }
             Request::List { project } => {
-                let (login, banner, cards) = {
+                let (repo, login, banner, cards) = {
                     let guard = state.lock().unwrap();
                     cards_snapshot(&guard, &project)
                 };
                 let line = cards_line(
                     r#""ok":true"#,
                     &project,
+                    repo.as_deref(),
                     login.as_deref(),
                     banner.as_deref(),
                     cards.as_deref(),
@@ -723,36 +724,38 @@ impl Drop for Client {
 fn cards_snapshot(
     state: &State,
     project: &str,
-) -> (Option<String>, Option<String>, Option<Arc<String>>) {
-    state
+) -> (Option<String>, Option<String>, Option<String>, Option<Arc<String>>) {
+    let repo = state
         .projects
         .get(project)
-        .and_then(|project| project.repo.as_ref())
-        .and_then(|repo| state.repos.get(repo))
-        .map(|data| {
-            (
-                data.account.clone(),
-                data.banner.clone(),
-                data.cards_json.clone(),
-            )
-        })
-        .unwrap_or((None, None, None))
+        .and_then(|project| project.repo.clone());
+    let data = repo
+        .as_ref()
+        .and_then(|repo| state.repos.get(repo));
+    (
+        repo,
+        data.and_then(|data| data.account.clone()),
+        data.and_then(|data| data.banner.clone()),
+        data.and_then(|data| data.cards_json.clone()),
+    )
 }
 
 // list の応答（head は "ok":true）と cards の通知（head は "event":"cards"）の1行。
 fn cards_line(
     head: &str,
     project: &str,
+    repo: Option<&str>,
     login: Option<&str>,
     banner: Option<&str>,
     cards: Option<&String>,
 ) -> String {
     let project = serde_json::to_string(project).expect("string serializes");
+    let repo = serde_json::to_string(&repo).expect("string serializes");
     let login = serde_json::to_string(&login).expect("string serializes");
     let banner = serde_json::to_string(&banner).expect("string serializes");
     let loaded = cards.is_some();
     let cards = cards.map(String::as_str).unwrap_or("[]");
-    format!("{{{head},\"project\":{project},\"login\":{login},\"banner\":{banner},\"loaded\":{loaded},\"cards\":{cards}}}\n")
+    format!("{{{head},\"project\":{project},\"repo\":{repo},\"login\":{login},\"banner\":{banner},\"loaded\":{loaded},\"cards\":{cards}}}\n")
 }
 
 fn refresh_cards_for_repo(state: &mut State, repo: &str) {
@@ -1124,10 +1127,11 @@ fn subscribe(writer: Arc<Mutex<UnixStream>>, state: &Arc<Mutex<State>>) {
     let mut guard = state.lock().unwrap();
     let projects: Vec<String> = guard.projects.keys().cloned().collect();
     for project in projects {
-        let (login, banner, cards) = cards_snapshot(&guard, &project);
+        let (repo, login, banner, cards) = cards_snapshot(&guard, &project);
         let line = cards_line(
             EVENT_HEAD,
             &project,
+            repo.as_deref(),
             login.as_deref(),
             banner.as_deref(),
             cards.as_deref(),
@@ -1144,10 +1148,11 @@ fn publish_project(state: &mut State, project: &str) {
     if state.subscribers.is_empty() {
         return;
     }
-    let (login, banner, cards) = cards_snapshot(state, project);
+    let (repo, login, banner, cards) = cards_snapshot(state, project);
     let line = Arc::new(cards_line(
         EVENT_HEAD,
         project,
+        repo.as_deref(),
         login.as_deref(),
         banner.as_deref(),
         cards.as_deref(),
