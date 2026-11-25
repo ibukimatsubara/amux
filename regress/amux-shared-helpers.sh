@@ -51,6 +51,12 @@ cleanup()
 }
 trap cleanup 0 1 15
 
+listening()
+{
+	python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])' \
+		"$1" 2>/dev/null
+}
+
 wait_for()
 {
 	i=0
@@ -65,6 +71,9 @@ wait_for()
 $A new -d "exec sleep 100" || fail "first server did not start"
 wait_for 'helper todo >/dev/null && helper github >/dev/null' \
 	"the first server did not start its helpers"
+wait_for 'listening "$DIR/amux-$(id -u)/todo.sock" &&
+	listening "$HOME/.local/state/amux/github.sock"' \
+	"the helpers did not start listening"
 TODO=$(helper todo)
 GITHUB=$(helper github)
 

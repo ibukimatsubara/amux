@@ -9,7 +9,6 @@
 #include <errno.h>
 #include <event.h>
 #include <limits.h>
-#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -66,8 +65,6 @@ static struct github_projects	 github_projects =
 static struct bufferevent	*github_event;
 static struct event		 github_retry;
 static int			 github_fd = -1;
-static pid_t			 github_pid = -1;
-static int			 github_have_projects;
 static struct events_sink	*github_created_sink;
 static struct events_sink	*github_closed_sink;
 
@@ -89,9 +86,6 @@ static struct github_project *github_session_project(struct session *);
 static char	*github_json_escape(const char *);
 static void printflike(1, 2) github_send(const char *, ...);
 static char	*github_socket_path(void);
-static int	github_probe(const char *);
-static char	*github_program(void);
-static pid_t	github_spawn(const char *);
 static void	github_session_event(const char *, struct event_payload *,
 		    void *);
 
@@ -691,7 +685,7 @@ github_projects_changed(void)
 	struct session		*s;
 	int64_t			 project_id;
 	char			*dir;
-	int			 first = 1, count = 0;
+	int			 first = 1;
 	char			*out;
 
 	if (github_event == NULL)
@@ -709,19 +703,8 @@ github_projects_changed(void)
 		    first ? "" : ",", (long long)project_id, dir);
 		free(dir);
 		first = 0;
-		count++;
 	}
 	evbuffer_add(buffer, "]}\n", 3);
-
-	/*
-	 * Another amux server may share amux-github; only the server that
-	 * started it, or one that already sent projects, may clear the list.
-	 */
-	if (count == 0 && github_pid <= 0 && !github_have_projects) {
-		evbuffer_free(buffer);
-		return;
-	}
-	github_have_projects = count != 0;
 
 	out = xmemdup(EVBUFFER_DATA(buffer), EVBUFFER_LENGTH(buffer));
 	evbuffer_free(buffer);
@@ -749,73 +732,6 @@ github_action(int64_t project_id, int64_t number, const char *action)
 	github_send("{\"op\":\"action\",\"project\":\"%lld\",\"number\":%lld,"
 	    "\"action\":\"%s\"}\n", (long long)project_id,
 	    (long long)number, action);
-}
-
-static int
-github_probe(const char *path)
-{
-	struct sockaddr_un	sa;
-	int			fd;
-
-	memset(&sa, 0, sizeof sa);
-	sa.sun_family = AF_UNIX;
-	if (strlcpy(sa.sun_path, path, sizeof sa.sun_path) >=
-	    sizeof sa.sun_path)
-		return (0);
-	if ((fd = socket(AF_UNIX, SOCK_STREAM, 0)) == -1)
-		return (0);
-	if (connect(fd, (struct sockaddr *)&sa, sizeof sa) == -1) {
-		close(fd);
-		return (0);
-	}
-	close(fd);
-	return (1);
-}
-
-static char *
-github_program(void)
-{
-	const char	*path, *look;
-	char		*copy, *dir, *next;
-	char		*program;
-
-	if ((program = todo_sibling_path("amux-github")) != NULL)
-		return (program);
-
-	path = getenv("PATH");
-	if (path == NULL)
-		return (NULL);
-	copy = xstrdup(path);
-	for (dir = copy; (next = strsep(&dir, ":")) != NULL; ) {
-		look = next;
-		if (*look == '\0')
-			look = ".";
-		xasprintf(&program, "%s/amux-github", look);
-		if (access(program, X_OK) == 0) {
-			free(copy);
-			return (program);
-		}
-		free(program);
-	}
-	free(copy);
-	return (NULL);
-}
-
-static pid_t
-github_spawn(const char *program)
-{
-	pid_t	pid;
-
-	switch (pid = fork()) {
-	case -1:
-		return (-1);
-	case 0:
-		closefrom(STDERR_FILENO + 1);
-		execl(program, program, "serve", (char *)NULL);
-		_exit(127);
-	default:
-		return (pid);
-	}
 }
 
 static void
@@ -869,6 +785,8 @@ github_retry_callback(__unused int fd, __unused short events,
     __unused void *data)
 {
 	github_connect();
+	if (github_event == NULL)
+		todo_spawn_helper("amux-github");
 }
 
 static void
@@ -881,34 +799,17 @@ github_session_event(__unused const char *name,
 void
 github_start(void)
 {
-	char	*path, *program;
-
 	evtimer_set(&github_retry, github_retry_callback, NULL);
 	github_created_sink = events_add_sink("session-created",
 	    github_session_event, NULL);
 	github_closed_sink = events_add_sink("session-closed",
 	    github_session_event, NULL);
-
-	path = github_socket_path();
-	if (path != NULL && !github_probe(path)) {
-		program = github_program();
-		if (program != NULL) {
-			github_pid = github_spawn(program);
-			free(program);
-		}
-	}
-	free(path);
-
-	github_connect();
+	github_retry_callback(-1, 0, NULL);
 }
 
 void
 github_stop(void)
 {
-	if (github_pid > 0) {
-		kill(github_pid, SIGTERM);
-		github_pid = -1;
-	}
 	github_disconnect();
 	events_remove_sink(github_created_sink);
 	events_remove_sink(github_closed_sink);

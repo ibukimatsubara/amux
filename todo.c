@@ -423,8 +423,7 @@ static void	todo_send_card_state(int64_t, int, int64_t, const char *);
 static void	todo_send_add_project(const char *);
 static void	todo_queue_project(const char *);
 static void	todo_flush_projects(void);
-static void	todo_spawn_server(void);
-static char	*todo_server_path(void);
+static char	*todo_helper_path(const char *);
 static void	todo_project_update(struct json_node *);
 static void	todo_open_first_project(struct client *);
 static struct session *todo_ensure_session(int64_t, const char *,
@@ -2715,6 +2714,8 @@ static void
 todo_retry_callback(__unused int fd, __unused short events, __unused void *data)
 {
 	todo_connect();
+	if (todo_event == NULL)
+		todo_spawn_helper("amux-todo");
 }
 
 static void
@@ -4943,29 +4944,55 @@ const struct cmd_entry cmd_todo_entry = {
 };
 
 static char *
-todo_server_path(void)
+todo_helper_path(const char *name)
 {
-	char	*path;
+	const char	*path, *look;
+	char		*copy, *dir, *next;
+	char		*program;
 
-	if ((path = todo_sibling_path("amux-todo")) != NULL)
-		return (path);
-	return (xstrdup("amux-todo"));
+	if ((program = todo_sibling_path(name)) != NULL)
+		return (program);
+
+	path = getenv("PATH");
+	if (path == NULL)
+		return (NULL);
+	copy = xstrdup(path);
+	for (dir = copy; (next = strsep(&dir, ":")) != NULL; ) {
+		look = next;
+		if (*look == '\0')
+			look = ".";
+		xasprintf(&program, "%s/%s", look, name);
+		if (access(program, X_OK) == 0) {
+			free(copy);
+			return (program);
+		}
+		free(program);
+	}
+	free(copy);
+	return (NULL);
 }
 
-static void
-todo_spawn_server(void)
+/*
+ * Not a job, so that job_kill_all leaves it running for the other amux
+ * servers in this HOME; it ends by itself when the last one disconnects.
+ */
+void
+todo_spawn_helper(const char *name)
 {
-	char	*path;
-	char	*argv[3];
+	char	*program;
 
-	path = todo_server_path();
-	argv[0] = path;
-	argv[1] = (char *)"serve";
-	argv[2] = NULL;
-	if (job_run(NULL, 2, argv, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-	    JOB_NOWAIT, -1, -1) == NULL)
-		log_debug("could not start amux-todo");
-	free(path);
+	if ((program = todo_helper_path(name)) == NULL)
+		return;
+	switch (fork()) {
+	case -1:
+		log_debug("could not start %s", name);
+		break;
+	case 0:
+		closefrom(STDERR_FILENO + 1);
+		execl(program, program, "serve", (char *)NULL);
+		_exit(127);
+	}
+	free(program);
 }
 
 void
@@ -4973,8 +5000,7 @@ todo_start(void)
 {
 	evtimer_set(&todo_retry, todo_retry_callback, NULL);
 	todo_reload_settings(NULL);
-	todo_spawn_server();
-	todo_connect();
+	todo_retry_callback(-1, 0, NULL);
 	events_add_sink("client-session-changed", todo_session_changed, NULL);
 	events_add_sink("client-session-changed", todo_start_callback, NULL);
 	evtimer_set(&todo_reshow_timer, todo_reshow_callback, NULL);
