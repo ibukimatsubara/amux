@@ -61,7 +61,7 @@ fail()
 	echo "$*" >&2
 	echo "--- screen ---" >&2
 	$OUTER capture-pane -pt outer >&2
-	$INNER list-windows -t proj -F '#{window_index} #{@todo_id} #{@ai_state}' >&2
+	$INNER list-windows -t proj -F '#{window_index} #{@card_kind} #{@card_id} #{@ai_state}' >&2
 	exit 1
 }
 
@@ -96,6 +96,11 @@ card()
 	$OUTER capture-pane -pt outer | grep "fix the bug"
 }
 
+claude_windows()
+{
+	$INNER list-windows -t proj -F '#{@card_kind}' | grep -c .
+}
+
 $TEST_AMUX_TODO serve &
 TODO_PID=$!
 wait_for '[ -S "$SOCKET" ]' "amux-todo did not start"
@@ -111,7 +116,7 @@ wait_for 'card >/dev/null' "no TODO shown"
 card | grep -q -e 作業中 -e 確認待ち -e 返答済み && fail "a state before claude runs"
 
 keys Enter
-wait_for '[ "$($INNER list-windows -t proj -F x | wc -l)" -eq 2 ]' "no claude window"
+wait_for '[ "$(claude_windows)" -eq 1 ]' "no claude window"
 
 for step in "prompt 作業中 working" "notify 確認待ち waiting" "stop 返答済み replied"; do
 	set -- $step
@@ -121,12 +126,12 @@ for step in "prompt 作業中 working" "notify 確認待ち waiting" "stop 返�
 	[ "$($INNER display -p -t proj '#{@ai_state}')" = "$3" ] ||
 		fail "@ai_state is not $3 after $1"
 done
-[ "$($INNER list-windows -t proj -F x | wc -l)" -eq 2 ] ||
+[ "$(claude_windows)" -eq 1 ] ||
 	fail "the window closed after a reply"
 
 keys -l exit
 keys Enter
-wait_for '[ "$($INNER list-windows -t proj -F x | wc -l)" -eq 1 ]' \
+wait_for '[ "$(claude_windows)" -eq 0 ]' \
 	"the window did not close when claude exited"
 wait_for '! card | grep -q 返答済み' "the state stayed after the window closed"
 

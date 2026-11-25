@@ -1,7 +1,7 @@
 #!/bin/sh
 
 # Enter on a TODO opens a window running claude in the session's folder, tagged
-# with @todo_id, and sends keys to it; Enter on the same TODO goes back to that
+# with @card_kind and @card_id, and sends keys to it; Enter on the same TODO goes back to that
 # window instead of opening another. C-], C-q and M-q return the keys to the
 # TODO side without reaching claude.
 
@@ -48,7 +48,7 @@ fail()
 	echo "$*" >&2
 	echo "--- screen ---" >&2
 	$OUTER capture-pane -pt outer >&2
-	$INNER list-windows -t proj -F '#{window_index} #{@todo_id} #{pane_current_command}' >&2
+	$INNER list-windows -t proj -F '#{window_index} #{@card_kind} #{@card_id} #{pane_current_command}' >&2
 	exit 1
 }
 
@@ -80,7 +80,7 @@ keys()
 
 windows()
 {
-	$INNER list-windows -t proj -F x | wc -l
+	$INNER list-windows -t proj -F '#{@card_kind}' | grep -c .
 }
 
 $TEST_AMUX_TODO serve &
@@ -101,8 +101,8 @@ keys Enter
 wait_for '[ -f "$HOME/claude-cwd" ]' "claude did not start"
 [ "$(cat "$HOME/claude-cwd")" = "$HOME/proj" ] ||
 	fail "claude runs in $(cat "$HOME/claude-cwd"), not the session folder"
-[ "$(windows)" -eq 2 ] || fail "Enter did not open one window"
-[ "$($INNER display -p -t proj '#{@todo_id}')" = "$ID" ] ||
+[ "$(windows)" -eq 1 ] || fail "Enter did not open one window"
+[ "$($INNER display -p -t proj '#{@card_kind} #{@card_id}')" = "todo $ID" ] ||
 	fail "the active window is not the TODO's window"
 
 keys -l "hello"
@@ -119,8 +119,8 @@ grep -q "\]" "$HOME/claude-input" && fail "C-] reached claude"
 
 # Enter on the first TODO again goes back to its window, without a new one.
 keys k Enter
-[ "$(windows)" -eq 2 ] || fail "Enter on the same TODO opened another window"
-[ "$($INNER display -p -t proj '#{@todo_id}')" = "$ID" ] ||
+[ "$(windows)" -eq 1 ] || fail "Enter on the same TODO opened another window"
+[ "$($INNER display -p -t proj '#{@card_kind} #{@card_id}')" = "todo $ID" ] ||
 	fail "Enter on the same TODO did not go back to its window"
 keys -l "again"
 keys Enter

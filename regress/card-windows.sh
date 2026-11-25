@@ -1,0 +1,273 @@
+#!/bin/sh
+
+# Every card on the board can have its own Claude Code window. Selecting a card
+# shows its window on the right without giving it the keys, or the card's
+# details when it has none. Enter opens Claude Code for a card in any column.
+# A PR card reuses the window of its linked Issue. A card leaving the board
+# closes its window, or once the keys come back to the board if they were in
+# it. A fake amux-github stands in for the real one.
+
+PATH=/bin:/usr/bin
+TERM=screen
+LC_ALL=C.UTF-8
+export PATH TERM LC_ALL
+
+[ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
+if [ -z "$TEST_AMUX_TODO" ]; then
+	for b in release debug; do
+		f=$(readlink -f ../todo-server/target/$b/amux-todo)
+		[ -x "$f" ] && TEST_AMUX_TODO=$f && break
+	done
+fi
+[ -x "$TEST_AMUX_TODO" ] || {
+	echo "no amux-todo: build it with cargo build in todo-server" >&2
+	exit 1
+}
+
+DIR=$(mktemp -d) || exit 1
+TMUX_TMPDIR=$DIR
+HOME=$DIR/home
+AMUX_GITHUB_SOCKET=$DIR/github.sock
+export TMUX_TMPDIR HOME AMUX_GITHUB_SOCKET
+mkdir -p "$HOME/.config/amux" "$HOME/proj" "$DIR/bin"
+PROJ=$(cd "$HOME/proj" && pwd -P)
+SOCKET=$DIR/amux-$(id -u)/todo.sock
+INNER="$TEST_TMUX -Lcards-inner -f/dev/null"
+OUTER="$TEST_TMUX -Lcards-outer -f/dev/null"
+TODO_PID=
+FAKE_PID=
+
+# A stand-in for Claude Code: each one records where it runs and what it is
+# typed, by its own pid.
+cat >"$DIR/bin/claude" <<EOF
+#!/bin/sh
+pwd -P >"$HOME/cwd-\$\$"
+stty -echo
+exec cat >>"$HOME/in-\$\$"
+EOF
+chmod +x "$DIR/bin/claude"
+PATH=$DIR/bin:$PATH
+export PATH
+
+fail()
+{
+	echo "$*" >&2
+	echo "--- screen ---" >&2
+	$OUTER capture-pane -pt outer >&2
+	echo "--- windows ---" >&2
+	$INNER list-windows -t proj -F '#{window_index} #{window_active} #{@card_kind} #{@card_id} #{pane_pid}' >&2
+	exit 1
+}
+
+cleanup()
+{
+	$OUTER kill-server 2>/dev/null
+	$INNER kill-server 2>/dev/null
+	[ -n "$TODO_PID" ] && kill "$TODO_PID" 2>/dev/null
+	[ -n "$FAKE_PID" ] && kill "$FAKE_PID" 2>/dev/null
+	rm -rf "$DIR"
+}
+trap cleanup 0 1 15
+
+wait_for()
+{
+	i=0
+	while [ "$i" -lt 60 ]; do
+		eval "$1" && return 0
+		sleep 0.05
+		i=$((i + 1))
+	done
+	fail "timed out: $2"
+}
+
+keys()
+{
+	$OUTER send-keys -t outer "$@" || exit 1
+	sleep 0.2
+}
+
+screen()
+{
+	$OUTER capture-pane -pt outer
+}
+
+# What the right side shows: the active pane of the project session.
+right()
+{
+	$INNER capture-pane -p -t proj
+}
+
+current()
+{
+	$INNER display -p -t proj "$1"
+}
+
+windows()
+{
+	$INNER list-windows -t proj -F x | wc -l
+}
+
+# The card the window on the right belongs to, as "kind id".
+shown()
+{
+	current '#{@card_kind} #{@card_id}'
+}
+
+typed()
+{
+	pid=$(current '#{pane_pid}')
+	grep -q "$1" "$HOME/in-$pid" 2>/dev/null
+}
+
+cards()
+{
+	printf '{"event":"cards","project":"1","banner":null,"cards":[%s]}\n' \
+	    "$1" >"$DIR/event.json.new"
+	mv "$DIR/event.json.new" "$DIR/event.json"
+}
+
+issue()
+{
+	printf '{"number":%s,"kind":"issue","title":"%s","column":"implementation","needs_fix":false,"issues":[],"pending":null,"failed":null}' \
+	    "$1" "$2"
+}
+
+pr()
+{
+	printf '{"number":%s,"kind":"pr","title":"%s","column":"%s","needs_fix":false,"issues":[%s],"pending":null,"failed":null}' \
+	    "$1" "$2" "$3" "$4"
+}
+
+cat >"$DIR/fake-github.py" <<'EOF'
+import os, socket, sys, threading, time
+path, event = sys.argv[1:3]
+srv = socket.socket(socket.AF_UNIX)
+srv.bind(path)
+srv.listen()
+def serve(conn):
+    f = conn.makefile("rwb", buffering=0)
+    for line in f:
+        if b'"subscribe"' in line:
+            threading.Thread(target=push, args=(f,), daemon=True).start()
+        else:
+            f.write(b'{"ok":true}\n')
+def push(f):
+    last = None
+    while True:
+        try:
+            st = os.stat(event).st_mtime_ns
+            if st != last:
+                last = st
+                f.write(open(event, "rb").read().replace(b"\n", b"") + b"\n")
+        except OSError:
+            return
+        time.sleep(0.05)
+while True:
+    c, _ = srv.accept()
+    threading.Thread(target=serve, args=(c,), daemon=True).start()
+EOF
+
+cards ""
+python3 "$DIR/fake-github.py" "$AMUX_GITHUB_SOCKET" "$DIR/event.json" &
+FAKE_PID=$!
+$TEST_AMUX_TODO serve &
+TODO_PID=$!
+wait_for '[ -S "$SOCKET" ] && [ -S "$AMUX_GITHUB_SOCKET" ]' "servers did not start"
+
+$INNER new-session -d -s main -x 160 -y 16 "exec sleep 100" || exit 1
+$INNER set -g status-interval 0 || exit 1
+$INNER project add "$HOME/proj" || fail "project add failed"
+wait_for '$INNER has-session -t proj 2>/dev/null' "no proj session"
+[ "$($INNER show -v -t proj @project_id)" = 1 ] || fail "proj is not project 1"
+
+# The project session has no plain shell: its only window runs no process.
+[ "$(windows)" -eq 1 ] || fail "a new project session has more than one window"
+[ "$(current '#{pane_pid}')" = 0 ] || fail "the project session runs a shell"
+
+$OUTER new-session -d -s outer -x 160 -y 16 "$INNER attach -t proj" || exit 1
+$OUTER set -g status off || exit 1
+wait_for 'screen | grep -q "承認済み"' "the board is not shown"
+wait_for 'right | grep -q "カードがありません"' \
+	"an empty board does not say there are no cards"
+
+# A TODO with no window: the right side shows its title and status.
+ID=$($TEST_AMUX_TODO add 1 "first todo" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+$TEST_AMUX_TODO add 1 "second todo" >/dev/null || fail "add failed"
+wait_for 'right | grep -q "first todo"' "the TODO's details are not shown"
+right | grep -q "未着手" || fail "the TODO's status is not shown"
+
+# Enter opens Claude Code in the project folder and gives it the keys.
+keys Enter
+wait_for '[ "$(shown)" = "todo $ID" ]' "Enter did not open the TODO's window"
+pid=$(current '#{pane_pid}')
+wait_for '[ -f "$HOME/cwd-$pid" ]' "claude did not start"
+[ "$(cat "$HOME/cwd-$pid")" = "$PROJ" ] ||
+	fail "claude runs in $(cat "$HOME/cwd-$pid"), not the project folder"
+keys -l "hello"
+wait_for 'typed hello' "keys do not reach claude after Enter"
+keys C-]
+
+# On the board, j and k switch the right side between the card's window and
+# the details, and other keys do not reach the window.
+keys j
+wait_for 'right | grep -q "second todo"' "j did not show the second TODO"
+[ "$(current '#{pane_pid}')" = 0 ] || fail "the details are not in the empty window"
+keys k
+wait_for '[ "$(shown)" = "todo $ID" ]' "k did not show the first TODO's window"
+keys -l "xyz"
+typed xyz && fail "keys on the board reached the window on the right"
+[ "$(windows)" -eq 2 ] || fail "selecting cards opened windows"
+
+# Issue and PR cards: details, then Enter opens Claude Code for them too.
+cards "$(issue 3 "Add login"),$(issue 4 "Crash on start"),$(pr 11 "Ship it" approved "")"
+wait_for 'screen | grep -q "Ship it"' "GitHub cards are not shown"
+keys l
+wait_for 'right | grep -q "Add login"' "the Issue's details are not shown"
+right | grep -q "#3" || fail "the Issue's number is not shown"
+right | grep -q "実装" || fail "the Issue's state is not shown"
+keys Enter
+wait_for '[ "$(shown)" = "issue 3" ]' "Enter did not open the Issue's window"
+keys -l "issue-three"
+wait_for 'typed issue-three' "keys do not reach the Issue's claude"
+keys C-]
+keys j Enter
+wait_for '[ "$(shown)" = "issue 4" ]' "Enter did not open the second Issue's window"
+keys C-]
+keys l l
+wait_for 'right | grep -q "Ship it"' "the PR's details are not shown"
+keys Enter
+wait_for '[ "$(shown)" = "pr 11" ]' "Enter did not open the PR's window"
+keys C-]
+[ "$(windows)" -eq 5 ] || fail "expected the details, a TODO, two Issues and a PR window"
+
+# A PR linked to both Issues replaces their cards and keeps their windows; it
+# shows and enters the window of the lower-numbered Issue.
+cards "$(pr 10 "Fix crash" review "3,4"),$(pr 11 "Ship it" approved "")"
+wait_for '! screen | grep -q "Add login"' "the linked Issues are still on the board"
+sleep 0.2
+[ "$(windows)" -eq 5 ] || fail "the linked Issues' windows were closed"
+keys h
+wait_for '[ "$(shown)" = "issue 3" ]' "the PR card does not show its Issue's window"
+keys Enter
+[ "$(shown)" = "issue 3" ] || fail "Enter on the PR did not enter its Issue's window"
+[ "$(windows)" -eq 5 ] || fail "Enter on the PR opened another window"
+keys -l "via-pr"
+wait_for 'typed via-pr' "keys do not reach the Issue's claude from the PR"
+
+# The PR leaves the board while its window has the keys: the window it is in
+# stays until the keys come back, the others close now.
+cards "$(pr 11 "Ship it" approved "")"
+wait_for '[ "$(windows)" -eq 4 ]' "the other Issue's window did not close"
+[ "$(shown)" = "issue 3" ] || fail "the window being typed in was closed"
+keys C-]
+wait_for '[ "$(windows)" -eq 3 ]' "the window did not close after C-]"
+$INNER list-windows -t proj -F '#{@card_kind} #{@card_id}' | grep -q "issue" &&
+	fail "an Issue window is left"
+
+# A merged PR closes its window at once.
+cards ""
+wait_for '[ "$(windows)" -eq 2 ]' "the PR's window did not close"
+$INNER list-windows -t proj -F '#{@card_kind} #{@card_id}' |
+	grep -q "todo $ID" || fail "the TODO's window was closed"
+
+exit 0
