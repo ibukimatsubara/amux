@@ -1,7 +1,7 @@
 #!/bin/sh
 
 # A card can hold several conversations: m starts another Claude Code or opens
-# a shell for it, and lets you pick one of them. The right side and Enter use
+# a shell for it, and lists them to pick one. The right side and Enter use
 # the newest one; the card shows the AI state of its newest Claude Code. A card
 # that leaves the board closes all of its conversations.
 
@@ -222,7 +222,7 @@ B=$(current '#{pane_pid}')
 wait_for '[ -f "$HOME/cwd-$B" ]' "the second claude did not start"
 keys -l "b-one"
 wait_for 'typed b-one' "keys do not reach the second claude"
-keys C-]
+keys C-] Escape
 [ "$(todo_windows)" -eq 2 ] || fail "the card does not have two conversations"
 
 # Back on the board, the right side shows the newest conversation.
@@ -240,19 +240,19 @@ wait_for '[ -f "$HOME/shcwd-$S" ]' "the shell did not start"
 [ "$(cat "$HOME/shcwd-$S")" = "$PROJ" ] || fail "the shell is not in the project folder"
 keys -l "sh-one"
 wait_for 'typed sh-one' "keys do not reach the shell"
-keys C-]
+keys C-] Escape
 [ "$(todo_windows)" -eq 3 ] || fail "the card does not have three conversations"
 
-# m w lists the conversations newest first; 3 is the first claude.
+# m lists the conversations newest first; the last row is the first claude.
 keys m
-wait_for 'screen | grep -q "会話を選ぶ"' "m does not offer to pick a conversation"
-keys w
-wait_for 'screen | grep -q "シェル"' "the conversations are not listed"
-keys 3
-wait_for '[ "$(current "#{pane_pid}")" = "$A" ]' "picking 3 did not enter the first claude"
+wait_for '[ "$(screen | grep -c "Claude Code")" -eq 2 ] && screen | grep -q "  シェル"' \
+	"the conversations are not listed"
+keys j j j j j
+wait_for '[ "$(current "#{pane_pid}")" = "$A" ]' "the last row does not show the first claude"
+keys l
 keys -l "a-two"
 wait_for 'typed a-two' "keys do not reach the picked conversation"
-keys C-]
+keys C-] Escape
 
 # The card shows the AI state of its newest Claude Code, not the shell's.
 win()
@@ -282,7 +282,7 @@ wait_for 'screen | grep -q "新しい会話を始める"' "m does not offer a ne
 keys n
 wait_for '[ "$($INNER list-windows -t proj -F "#{@card_kind}" | grep -c issue)" -eq 2 ]' \
 	"the Issue does not have two conversations"
-keys C-]
+keys C-] Escape
 cards ""
 wait_for '[ "$($INNER list-windows -t proj -F "#{@card_kind}" | grep -c issue)" -eq 0 ]' \
 	"the Issue's conversations did not close when it left the board"
@@ -304,12 +304,11 @@ keys m
 wait_for 'screen | grep -q "新しい会話を始める"' "m does not open on the PR"
 keys n
 wait_for '[ "$(shown)" = "pr 7" ]' "m n did not open a conversation for the PR"
-keys C-]
+keys C-] Escape
 keys m
-wait_for 'screen | grep -q "会話を選ぶ"' \
-	"the PR does not count its Issue's conversation with its own"
-keys w
-wait_for '[ "$(screen | grep -c "Claude Code")" -ge 2 ]' \
+wait_for '[ "$(shown)" = "pr 7" ]' "the menu does not start on the PR's newest conversation"
+keys j
+wait_for '[ "$(shown)" = "issue 6" ]' \
 	"the PR's conversations do not list its Issue's"
 keys Escape
 
