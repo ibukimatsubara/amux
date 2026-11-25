@@ -441,12 +441,13 @@ fn open_items_are_sorted_into_columns() {
     assert_eq!(card(&r, 1).unwrap()["kind"], "issue");
     assert_eq!(card(&r, 10).unwrap()["column"], "implementation");
     assert_eq!(card(&r, 11).unwrap()["column"], "review");
-    assert_eq!(card(&r, 11).unwrap()["needs_fix"], false);
+    assert_eq!(card(&r, 11).unwrap()["state"], "review_waiting");
     assert_eq!(card(&r, 12).unwrap()["column"], "review");
-    assert_eq!(card(&r, 12).unwrap()["needs_fix"], true);
+    assert_eq!(card(&r, 12).unwrap()["state"], "fix_waiting");
     assert_eq!(card(&r, 13).unwrap()["column"], "approved");
     assert_eq!(card(&r, 13).unwrap()["kind"], "pr");
     assert!(r["banner"].is_null(), "{r}");
+    assert!(r["cards"].as_array().unwrap().iter().all(|c| c.get("needs_fix").is_none()), "needs_fix is replaced by state: {r}");
 }
 
 #[test]
@@ -1071,4 +1072,20 @@ fn cards_saved_before_labels_existed_are_filled_in_after_an_update() {
     conn.sync();
     let r = conn.wait_until("labels filled in", |r| card(r, 1).map_or(false, |c| c["labels"] == json!(["bug"])));
     assert_eq!(card(&r, 1).unwrap()["assignees"], json!(["me"]), "{r}");
+}
+
+#[test]
+fn cards_say_whether_the_repo_has_been_read() {
+    let mut s = setup(&[("me", "tok")], &[]);
+    s.conn.sync();
+    thread::sleep(Duration::from_millis(300));
+    let r = s.conn.list();
+    assert_eq!(r["loaded"], false, "nothing has been read from GitHub yet: {r}");
+    assert_eq!(r["cards"], json!([]), "{r}");
+
+    let mut s = setup(&[("me", "tok")], &["tok"]);
+    s.gh.with(|f| f.issues = vec![issue(1, "OPEN", T1)]);
+    s.conn.sync();
+    let r = s.conn.wait_until("card", |r| card(r, 1).is_some());
+    assert_eq!(r["loaded"], true, "{r}");
 }

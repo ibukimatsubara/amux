@@ -110,14 +110,14 @@ done
 $TEST_AMUX_TODO add 1 "first task" >/dev/null || fail "add failed"
 $TEST_AMUX_TODO add 2 "other task" >/dev/null || fail "add failed"
 
-$INNER new-session -d -s proj -x 120 -y 12 "exec sleep 100" || exit 1
+$INNER new-session -d -s proj -x 120 -y 16 "exec sleep 100" || exit 1
 $INNER set -t proj @project_id 1 || exit 1
 $INNER set -w -t proj @card_view 1 || exit 1
 $INNER set -g status-interval 0 || exit 1
-$INNER new-session -d -s other -x 120 -y 12 "exec sleep 100" || exit 1
+$INNER new-session -d -s other -x 120 -y 16 "exec sleep 100" || exit 1
 $INNER set -t other @project_id 2 || exit 1
 $INNER set -w -t other @card_view 1 || exit 1
-$OUTER new-session -d -s outer -x 120 -y 12 \
+$OUTER new-session -d -s outer -x 120 -y 16 \
 	"$INNER attach -t proj" || exit 1
 $OUTER set -g status off || exit 1
 
@@ -143,7 +143,7 @@ wait_screen "first task"
 $INNER select-window -t proj:0 || exit 1
 
 $TEST_AMUX_TODO set "$ID" done >/dev/null || fail "set failed"
-wait_screen "\[x\] second task"
+wait_screen "✓ second task"
 
 $INNER rename-session -t proj renamed || exit 1
 $TEST_AMUX_TODO add 1 "after rename" >/dev/null || fail "add failed"

@@ -82,9 +82,9 @@ cards()
 {
 	cat >"$DIR/event.json.new" <<EOF
 {"event":"cards","project":"1","banner":$1,"cards":[
-{"number":3,"kind":"issue","title":"Add login","column":"implementation","needs_fix":false,"issues":[],"pending":null,"failed":null},
-{"number":10,"kind":"pr","title":"Fix crash","column":"review","needs_fix":true,"issues":[4],"pending":null,"failed":null},
-{"number":11,"kind":"pr","title":"Ship it","column":"approved","needs_fix":false,"issues":[],"pending":$2,"failed":$3}]}
+{"number":3,"kind":"issue","title":"Add login","column":"implementation","issues":[],"pending":null,"failed":null,"state":"todo"},
+{"number":10,"kind":"pr","title":"Fix crash","column":"review","issues":[4],"pending":null,"failed":null,"state":"fix_waiting"},
+{"number":11,"kind":"pr","title":"Ship it","column":"approved","issues":[],"pending":$2,"failed":$3,"state":"merge_waiting"}]}
 EOF
 	mv "$DIR/event.json.new" "$DIR/event.json"
 }
@@ -160,7 +160,7 @@ for text, c in want.items():
     if col(text) != c:
         sys.exit("%s is in column %d, not %d" % (text, col(text), c))
 ' || fail "cards are not in their columns"
-screen | grep "Fix crash" | grep -q "修正待ち" || fail "needs_fix is not shown"
+screen | grep -q "?修正待ち" || fail "the task state is not shown"
 screen | grep -q "#10" || fail "the PR number is not shown"
 
 cards '"GitHub に届きません（オフライン）・最終 14:32"' null null
@@ -170,7 +170,7 @@ wait_for '! screen | grep -q "GitHub に届きません"' "the banner does not g
 
 # Select the 承認済み column and open the menu on "Ship it".
 keys l l l
-$OUTER capture-pane -ept outer | grep "Ship it" | python3 -c '
+$OUTER capture-pane -ept outer | grep "#11" | python3 -c '
 import re, sys
 line = sys.stdin.read()
 sys.exit(0 if re.search("\x1b\\[(?:[0-9;]*;)?7(?:;[0-9;]*)?m[^\x1b]*#11", line) else 1)
@@ -185,8 +185,8 @@ grep "\"action\"" "$DIR/requests" | grep -q '"project":"1"' ||
 	fail "the action does not name the project"
 
 cards null '"merge"' null
-wait_for 'screen | grep "Ship it" | grep -q "操作中"' "pending is not shown"
+wait_for 'screen | grep -q "マージ中"' "pending is not shown"
 cards null null '"Pull request is not mergeable"'
-wait_for 'screen | grep "Ship it" | grep -q "失敗"' "failure is not shown"
+wait_for 'screen | grep -q "!マージ失敗"' "failure is not shown"
 
 exit 0

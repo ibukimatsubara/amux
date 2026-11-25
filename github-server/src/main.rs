@@ -171,7 +171,6 @@ struct Card {
     kind: &'static str,
     title: String,
     column: &'static str,
-    needs_fix: bool,
     issues: Vec<u64>,
     pending: Option<String>,
     failed: Option<String>,
@@ -603,8 +602,9 @@ fn cards_snapshot(state: &State, project: &str) -> (Option<String>, Option<Arc<S
 fn cards_line(head: &str, project: &str, banner: Option<&str>, cards: Option<&String>) -> String {
     let project = serde_json::to_string(project).expect("string serializes");
     let banner = serde_json::to_string(&banner).expect("string serializes");
+    let loaded = cards.is_some();
     let cards = cards.map(String::as_str).unwrap_or("[]");
-    format!("{{{head},\"project\":{project},\"banner\":{banner},\"cards\":{cards}}}\n")
+    format!("{{{head},\"project\":{project},\"banner\":{banner},\"loaded\":{loaded},\"cards\":{cards}}}\n")
 }
 
 fn refresh_cards_for_repo(state: &mut State, repo: &str) {
@@ -843,7 +843,6 @@ fn build_cards(data: &RepoData, actions: &BTreeMap<u64, ActionStatus>) -> Vec<Ca
             kind: "issue",
             title: issue.title.clone(),
             column: "implementation",
-            needs_fix: false,
             issues: Vec::new(),
             pending,
             failed,
@@ -856,13 +855,12 @@ fn build_cards(data: &RepoData, actions: &BTreeMap<u64, ActionStatus>) -> Vec<Ca
         });
     }
     for pr in data.prs.values() {
-        let (column, needs_fix) = if pr.is_draft {
-            ("implementation", false)
+        let column = if pr.is_draft {
+            "implementation"
         } else {
             match pr.review_decision.as_deref() {
-                Some("APPROVED") => ("approved", false),
-                Some("CHANGES_REQUESTED") => ("review", true),
-                _ => ("review", false),
+                Some("APPROVED") => "approved",
+                _ => "review",
             }
         };
         let mut issues = pr.issues.clone();
@@ -874,7 +872,6 @@ fn build_cards(data: &RepoData, actions: &BTreeMap<u64, ActionStatus>) -> Vec<Ca
             kind: "pr",
             title: pr.title.clone(),
             column,
-            needs_fix,
             issues,
             pending,
             failed,
