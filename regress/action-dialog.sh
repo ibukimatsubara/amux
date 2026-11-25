@@ -252,8 +252,8 @@ wait_for '[ -f "$HOME/args-$A" ]' "the first claude did not start"
 SA=$(arg "$A" --session-id)
 echo "$SA" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$' ||
 	fail "claude was not started with a session id: $(cat "$HOME/args-$A")"
-grep -q conversation-title "$HOME/args-$A" ||
-	fail "the hooks do not give the first prompt to amux-todo"
+grep -q "conversation-title 1 todo $ID" "$HOME/args-$A" ||
+	fail "the hooks do not give the first prompt and the card to amux-todo"
 keys C-]
 wait_for 'board' "C-] does not go back to the board"
 
@@ -282,7 +282,7 @@ screen | grep -q "Esc 閉じる" && fail "the status line still shows the dialog
 
 # The first prompt names the conversation.
 printf '{"session_id":"%s","hook_event_name":"UserPromptSubmit","prompt":"一覧の列幅を直す\\n詳しく"}' \
-    "$SA" | $TEST_AMUX_TODO conversation-title >/dev/null ||
+    "$SA" | $TEST_AMUX_TODO conversation-title 1 todo "$ID" >/dev/null ||
 	fail "conversation-title failed"
 $INNER set -w -t "$($INNER list-windows -t proj -F '#{window_id} #{pane_pid}' |
     awk -v p="$A" '$2 == p { print $1 }')" @ai_state replied || exit 1
@@ -339,19 +339,57 @@ keys Escape
 wait_for '! dialog' "Escape did not close the dialog"
 
 # Many conversations: the newest five, and a row for all of them after them.
-for i in 1 2 3 4 5 6; do
-	todo_call "{\"op\":\"add_conversation\",\"project_id\":1,\"kind\":\"todo\",\"number\":$ID,\"session_id\":\"00000000-0000-4000-8000-00000000000$i\",\"created_at\":$(($(date +%s) - 7200 - i))}" |
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+	n=$(printf %012d "$i")
+	todo_call "{\"op\":\"add_conversation\",\"project_id\":1,\"kind\":\"todo\",\"number\":$ID,\"session_id\":\"00000000-0000-4000-8000-$n\",\"title\":\"old-$i\"}" |
 	    grep -q '"ok":true' || fail "add_conversation failed"
-	todo_call "{\"op\":\"set_conversation_title\",\"session_id\":\"00000000-0000-4000-8000-00000000000$i\",\"title\":\"old-$i\"}" >/dev/null
 done
 keys m
-wait_for 'screen | grep -q "すべての会話（7件）"' "the dialog does not offer all the conversations"
-screen | grep -q "old-5" && fail "the dialog lists more than the newest few"
-screen | grep -q "2時間前" || fail "the conversation rows do not show how long ago"
+wait_for 'screen | grep -q "すべての会話（17件）"' "the dialog does not offer all the conversations"
+[ "$(screen | grep -c "old-\\|一覧の列幅を直す")" -eq 5 ] ||
+	fail "the dialog does not list the newest five"
+screen | grep -q "たった今" || fail "the conversation rows do not show how long ago"
 keys j j j j j j j Enter
-wait_for 'screen | grep -q "old-6"' "the row for all does not list all the conversations"
+wait_for '[ "$(screen | grep -c "old-")" -ge 6 ]' "the row for all does not list all the conversations"
+
+# More rows than the screen holds: the dialog scrolls, so the selected row is
+# always one on the screen. From the new conversation row: the shell, then the
+# 17 conversations.
+keys j j j j j j j j j j j j j j j j j j
+last=$(screen | grep -o "old-[0-9]*\\|一覧の列幅を直す" | tail -1)
+[ -n "$last" ] || fail "no conversation row is shown after scrolling"
+case $last in
+一覧の列幅を直す) want=$SA ;;
+*) want=00000000-0000-4000-8000-$(printf %012d "${last#old-}") ;;
+esac
+keys Enter
+wait_for '[ "$(windows)" -eq 2 ]' "Enter at the bottom did not resume a conversation"
+R=$(pid)
+wait_for '[ -f "$HOME/args-$R" ]' "the resumed claude did not start"
+[ "$(arg "$R" --resume)" = "$want" ] ||
+	fail "Enter resumed a conversation that was not on the screen ($last shown)"
+keys C-]
+wait_for 'board' "C-] does not go back to the board"
+kill "$R"
+wait_for '[ "$(windows)" -eq 1 ]' "the resumed conversation did not close"
+
+# A conversation ended before its first prompt is not kept: Claude Code has
+# nothing to resume.
+keys m
+wait_for 'dialog' "m does not open the dialog"
+keys Enter
+wait_for '[ "$(windows)" -eq 2 ]' "the new conversation did not start"
+N=$(pid)
+wait_for '[ -f "$HOME/args-$N" ]' "the new claude did not start"
+keys C-]
+wait_for 'board' "C-] does not go back to the board"
+kill "$N"
+wait_for '[ "$(windows)" -eq 1 ]' "the unprompted conversation did not close"
+keys m
+wait_for 'screen | grep -q "すべての会話（17件）"' \
+	"the conversation ended before its first prompt is listed"
 keys Escape
-wait_for '! screen | grep -q "old-"' "Escape did not close the list of all"
+wait_for '! dialog' "Escape did not close the dialog"
 
 # An Issue offers close and its column's states; a PR also approve and merge.
 cards "$(issue 3 "Add login")"
