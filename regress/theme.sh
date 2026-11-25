@@ -218,6 +218,8 @@ keys Enter
 wait_for 'screen | grep -q "claude  fix the bug"' \
 	"the agent pane has no header with the agent and the card title"
 keys C-]
+wait_for 'screen | grep -q "claude  fix the bug"' \
+	"the header goes away when the keys go back to the board"
 
 # A theme file overrides only the roles it names, after reload-settings.
 mkdir -p "$HOME/.config/amux/themes"
