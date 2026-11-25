@@ -34,7 +34,8 @@
  * - Numbers are 64-bit signed integers in base 10; there are no fractions and
  *   no exponents.
  * - There is no null, and a string may not be empty.
- * - json_parse_extended also accepts null and scalar array members.
+ * - json_parse_extended also accepts null, empty strings and scalar array
+ *   members.
  * - Escapes are validated but not decoded.
  * - A key may not appear twice in the same object. Note that because escapes
  *   are not decoded, duplicate keys may go undetected.
@@ -1019,6 +1020,12 @@ json_parse_string(struct json_token **tok, struct json_parse_ctx *pctx,
 	if ((*tok)->type != TOK_QUOTE)
 		goto fail;
 	(*tok)++;
+	if ((*tok)->type == TOK_QUOTE &&
+	    (pctx->flags & JSON_PARSE_EXTENDED)) {
+		(*tok)++;
+		str = xstrdup("");
+		return (json_create_node(parent, NODE_STRING, key, str));
+	}
 	if ((*tok)->type != TOK_VALUE)
 		goto fail;
 
@@ -1301,6 +1308,18 @@ json_add_string(struct json_node *parent, const char *key, const char *value)
 	return (node);
 }
 
+/* Add a boolean to an object or array node. */
+struct json_node *
+json_add_boolean(struct json_node *parent, const char *key, int value)
+{
+	struct json_node	*node;
+
+	value = (value != 0);
+	node = json_create_node(parent, NODE_BOOLEAN, key, &value);
+	json_insert(parent, node);
+	return (node);
+}
+
 /* Replace the field key of an object node with a new node of type. */
 static struct json_node *
 json_set(struct json_node *parent, const char *key, enum json_node_type type)
@@ -1315,6 +1334,19 @@ json_set(struct json_node *parent, const char *key, enum json_node_type type)
 	node = json_create_node(parent, type, key, NULL);
 	json_insert(parent, node);
 	return (node);
+}
+
+/* Take a node out of its parent and free it. */
+void
+json_remove(struct json_node *node)
+{
+	struct json_node	*parent = node->parent;
+
+	if (parent->type == NODE_OBJECT)
+		RB_REMOVE(json_fields, &parent->fields, node);
+	else
+		TAILQ_REMOVE(&parent->members, node, aentry);
+	json_destroy_node(node);
 }
 
 /* Set a string field of an object node, adding it if missing. */
