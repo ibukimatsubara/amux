@@ -24,6 +24,10 @@ struct Issue {
     updated_at: String,
     #[serde(default)]
     node_id: String,
+    #[serde(default)]
+    labels: Vec<String>,
+    #[serde(default)]
+    assignees: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,6 +42,16 @@ struct PullRequest {
     issues: Vec<u64>,
     #[serde(default)]
     node_id: String,
+    #[serde(default)]
+    labels: Vec<String>,
+    #[serde(default)]
+    assignees: Vec<String>,
+    #[serde(default)]
+    reviewers: Vec<String>,
+    #[serde(default)]
+    ci: Option<String>,
+    #[serde(default)]
+    conflict: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -157,6 +171,12 @@ struct Card {
     issues: Vec<u64>,
     pending: Option<String>,
     failed: Option<String>,
+    labels: Vec<String>,
+    assignees: Vec<String>,
+    reviewers: Vec<String>,
+    ci: Option<String>,
+    conflict: Option<String>,
+    state: &'static str,
 }
 
 enum SaveOp {
@@ -816,6 +836,12 @@ fn build_cards(data: &RepoData, actions: &BTreeMap<u64, ActionStatus>) -> Vec<Ca
             issues: Vec::new(),
             pending,
             failed,
+            labels: issue.labels.clone(),
+            assignees: issue.assignees.clone(),
+            reviewers: Vec::new(),
+            ci: None,
+            conflict: None,
+            state: "todo",
         });
     }
     for pr in data.prs.values() {
@@ -841,10 +867,34 @@ fn build_cards(data: &RepoData, actions: &BTreeMap<u64, ActionStatus>) -> Vec<Ca
             issues,
             pending,
             failed,
+            labels: pr.labels.clone(),
+            assignees: pr.assignees.clone(),
+            reviewers: pr.reviewers.clone(),
+            ci: pr.ci.clone(),
+            conflict: pr.conflict.clone(),
+            state: task_state(pr, column),
         });
     }
     cards.sort_by_key(|card| card.number);
     cards
+}
+
+fn task_state(pr: &PullRequest, column: &str) -> &'static str {
+    if pr.is_draft {
+        "todo"
+    } else if column == "approved" {
+        if pr.conflict.as_deref() == Some("conflict") || pr.ci.as_deref() == Some("failure") {
+            "action_needed"
+        } else {
+            "merge_waiting"
+        }
+    } else if pr.review_decision.as_deref() == Some("CHANGES_REQUESTED")
+        || pr.ci.as_deref() == Some("failure")
+    {
+        "fix_waiting"
+    } else {
+        "review_waiting"
+    }
 }
 
 fn subscribe(writer: Arc<Mutex<UnixStream>>, state: &Arc<Mutex<State>>) {
@@ -1159,7 +1209,7 @@ fn try_account(
         }
         RestOutcome::NotModified { etag } => {
             note_reachable(state, save_tx, repo, login, etag);
-            return Attempt::Done;
+            return refresh_ci(state, save_tx, agent, api, tokens, login, repo, &token);
         }
         RestOutcome::Changed { etag } => etag,
     };
@@ -1172,9 +1222,50 @@ fn try_account(
     }
     match fetched {
         GqlOutcome::Ok(items) => apply_graphql_update(state, save_tx, repo, login, new_etag, items),
-        GqlOutcome::Offline => set_offline_banner(state, repo),
+        GqlOutcome::Offline => {
+            set_offline_banner(state, repo);
+            return Attempt::Done;
+        }
         GqlOutcome::Failed(reason) => set_failure_banner(state, repo, &reason),
         GqlOutcome::Unauthorized => return Attempt::Unauthorized,
+    }
+    refresh_ci(state, save_tx, agent, api, tokens, login, repo, &token)
+}
+
+// CI が終わっても PR の updatedAt と ETag は変わらないので、毎回まとめて取り直す。
+fn refresh_ci(
+    state: &Arc<Mutex<State>>,
+    save_tx: &Sender<SaveOp>,
+    agent: &ureq::Agent,
+    api: &str,
+    tokens: &mut BTreeMap<String, String>,
+    login: &str,
+    repo: &str,
+    token: &str,
+) -> Attempt {
+    let has_open_prs = {
+        let guard = state.lock().unwrap();
+        guard
+            .repos
+            .get(repo)
+            .map(|data| !data.prs.is_empty())
+            .unwrap_or(false)
+    };
+    if !has_open_prs {
+        return Attempt::Done;
+    }
+
+    let mut fetched = fetch_ci(agent, api, repo, token);
+    if matches!(fetched, CiOutcome::Unauthorized) {
+        if let Some(new_token) = refresh_token(login, tokens) {
+            fetched = fetch_ci(agent, api, repo, &new_token);
+        }
+    }
+    match fetched {
+        CiOutcome::Ok(prs) => apply_ci_update(state, save_tx, repo, prs),
+        CiOutcome::Offline => set_offline_banner(state, repo),
+        CiOutcome::Failed(reason) => set_failure_banner(state, repo, &reason),
+        CiOutcome::Unauthorized => return Attempt::Unauthorized,
     }
     Attempt::Done
 }
@@ -1235,12 +1326,20 @@ query($owner: String!, $name: String!, $since: DateTime, $issueStates: [IssueSta
   repository(owner: $owner, name: $name) {
     issues(first: 100, after: $issuesAfter, filterBy: {since: $since, states: $issueStates}) @include(if: $withIssues) {
       pageInfo { hasNextPage endCursor }
-      nodes { id number title state updatedAt }
+      nodes {
+        id number title state updatedAt
+        labels(first: 20) { nodes { name } }
+        assignees(first: 10) { nodes { login } }
+      }
     }
     pullRequests(first: 100, after: $prsAfter, orderBy: {field: UPDATED_AT, direction: DESC}, states: $prStates) @include(if: $withPrs) {
       pageInfo { hasNextPage endCursor }
       nodes {
         id number title state updatedAt isDraft reviewDecision body
+        labels(first: 20) { nodes { name } }
+        assignees(first: 10) { nodes { login } }
+        reviewRequests(first: 10) { nodes { requestedReviewer { ... on User { login } } } }
+        latestReviews(first: 10) { nodes { author { login } } }
         closingIssuesReferences(first: 50) { nodes { number repository { nameWithOwner } } }
       }
     }
@@ -1291,6 +1390,20 @@ struct GqlIssue {
     title: String,
     state: String,
     updated_at: String,
+    #[serde(default)]
+    labels: GqlNodes<GqlLabel>,
+    #[serde(default)]
+    assignees: GqlNodes<GqlUser>,
+}
+
+#[derive(Deserialize)]
+struct GqlLabel {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct GqlUser {
+    login: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1307,11 +1420,36 @@ struct GqlPullRequest {
     #[serde(default)]
     body: String,
     closing_issues_references: GqlNodes<GqlLinkedIssue>,
+    #[serde(default)]
+    labels: GqlNodes<GqlLabel>,
+    #[serde(default)]
+    assignees: GqlNodes<GqlUser>,
+    #[serde(default)]
+    review_requests: GqlNodes<GqlReviewRequest>,
+    #[serde(default)]
+    latest_reviews: GqlNodes<GqlReview>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GqlReviewRequest {
+    requested_reviewer: Option<GqlUser>,
+}
+
+#[derive(Deserialize)]
+struct GqlReview {
+    author: Option<GqlUser>,
 }
 
 #[derive(Deserialize)]
 struct GqlNodes<T> {
     nodes: Vec<T>,
+}
+
+impl<T> Default for GqlNodes<T> {
+    fn default() -> Self {
+        GqlNodes { nodes: Vec::new() }
+    }
 }
 
 #[derive(Deserialize)]
@@ -1454,6 +1592,214 @@ fn fetch_page(
         .ok_or_else(|| GqlOutcome::Failed("repo が返りませんでした".to_string()))
 }
 
+const CI_QUERY: &str = r#"
+query($owner: String!, $name: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(states: OPEN, first: 100, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number
+        mergeable
+        commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+      }
+    }
+  }
+}
+"#;
+
+#[derive(Deserialize)]
+struct CiResponse {
+    data: Option<CiData>,
+    #[serde(default)]
+    errors: Vec<Value>,
+}
+
+#[derive(Deserialize)]
+struct CiData {
+    repository: Option<CiRepo>,
+}
+
+#[derive(Deserialize)]
+struct CiRepo {
+    #[serde(default, rename = "pullRequests")]
+    pull_requests: Option<GqlPage<CiPullRequest>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CiPullRequest {
+    number: u64,
+    mergeable: Option<String>,
+    #[serde(default)]
+    commits: Option<CiCommits>,
+}
+
+#[derive(Deserialize)]
+struct CiCommits {
+    #[serde(default)]
+    nodes: Vec<CiCommitNode>,
+}
+
+#[derive(Deserialize)]
+struct CiCommitNode {
+    #[serde(default)]
+    commit: Option<CiCommit>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CiCommit {
+    #[serde(default)]
+    status_check_rollup: Option<CiRollup>,
+}
+
+#[derive(Deserialize)]
+struct CiRollup {
+    state: Option<String>,
+}
+
+enum CiOutcome {
+    Ok(Vec<CiPullRequest>),
+    Unauthorized,
+    Offline,
+    Failed(String),
+}
+
+fn fetch_ci(agent: &ureq::Agent, api: &str, repo: &str, token: &str) -> CiOutcome {
+    let (owner, name) = match repo.split_once('/') {
+        Some(parts) => parts,
+        None => return CiOutcome::Failed(format!("repo 名が不正です: {repo}")),
+    };
+    let url = format!("{}/graphql", api.trim_end_matches('/'));
+    let mut after: Option<String> = None;
+    let mut prs = Vec::new();
+    loop {
+        let payload = json!({
+            "query": CI_QUERY,
+            "variables": {"owner": owner, "name": name, "after": after},
+        });
+        let body = serde_json::to_string(&payload).expect("ci request serializes");
+        let response = match agent
+            .post(&url)
+            .set("Accept", "application/vnd.github+json")
+            .set("Authorization", &format!("Bearer {token}"))
+            .set("Content-Type", "application/json")
+            .set("User-Agent", "amux-github/0.1")
+            .send_string(&body)
+        {
+            Ok(response) => response,
+            Err(ureq::Error::Status(401, _)) => return CiOutcome::Unauthorized,
+            Err(ureq::Error::Status(code, _)) => {
+                return CiOutcome::Failed(format!("HTTP {code}"))
+            }
+            Err(ureq::Error::Transport(_)) => return CiOutcome::Offline,
+        };
+        let text = match response.into_string() {
+            Ok(text) => text,
+            Err(_) => return CiOutcome::Failed("応答を読めませんでした".to_string()),
+        };
+        let response = match serde_json::from_str::<CiResponse>(&text) {
+            Ok(response) => response,
+            Err(_) => return CiOutcome::Failed("応答の形が違います".to_string()),
+        };
+        if !response.errors.is_empty() {
+            return CiOutcome::Failed("GraphQL のエラー".to_string());
+        }
+        let page = match response
+            .data
+            .and_then(|data| data.repository)
+            .and_then(|repo| repo.pull_requests)
+        {
+            Some(page) => page,
+            None => return CiOutcome::Failed("PR が返りませんでした".to_string()),
+        };
+        prs.extend(page.nodes);
+        if !page.page_info.has_next_page {
+            break;
+        }
+        match page.page_info.end_cursor {
+            Some(cursor) => after = Some(cursor),
+            None => break,
+        }
+    }
+    CiOutcome::Ok(prs)
+}
+
+fn apply_ci_update(
+    state: &Arc<Mutex<State>>,
+    save_tx: &Sender<SaveOp>,
+    repo: &str,
+    fetched: Vec<CiPullRequest>,
+) {
+    let mut data = {
+        let guard = state.lock().unwrap();
+        match guard.repos.get(repo) {
+            Some(data) => data.clone(),
+            None => return,
+        }
+    };
+    let mut changed = false;
+    for pr in fetched {
+        let ci = ci_state(pr.commits.as_ref());
+        let conflict = conflict_state(pr.mergeable.as_deref());
+        if let Some(current) = data.prs.get_mut(&pr.number) {
+            if current.ci != ci {
+                current.ci = ci;
+                changed = true;
+            }
+            if current.conflict != conflict {
+                current.conflict = conflict;
+                changed = true;
+            }
+        }
+    }
+    if !changed {
+        return;
+    }
+    let actions = {
+        let guard = state.lock().unwrap();
+        guard.actions.get(repo).cloned().unwrap_or_default()
+    };
+    data.refresh_cards(&actions);
+
+    let snapshot = data.clone();
+    let _ = save_tx.send(SaveOp::Repo(repo.to_string(), snapshot));
+    let mut guard = state.lock().unwrap();
+    let current = guard.actions.get(repo).cloned().unwrap_or_default();
+    if current != actions {
+        data.refresh_cards(&current);
+    }
+    guard.repos.insert(repo.to_string(), data);
+    publish_repo(&mut guard, repo);
+}
+
+fn ci_state(commits: Option<&CiCommits>) -> Option<String> {
+    let state = commits?
+        .nodes
+        .first()?
+        .commit
+        .as_ref()?
+        .status_check_rollup
+        .as_ref()?
+        .state
+        .as_deref()?;
+    match state {
+        "SUCCESS" => Some("success".to_string()),
+        "FAILURE" | "ERROR" => Some("failure".to_string()),
+        "PENDING" | "EXPECTED" => Some("pending".to_string()),
+        _ => None,
+    }
+}
+
+fn conflict_state(mergeable: Option<&str>) -> Option<String> {
+    match mergeable {
+        Some("MERGEABLE") => Some("none".to_string()),
+        Some("CONFLICTING") => Some("conflict".to_string()),
+        Some("UNKNOWN") => Some("unknown".to_string()),
+        _ => None,
+    }
+}
+
 fn apply_graphql_update(
     state: &Arc<Mutex<State>>,
     save_tx: &Sender<SaveOp>,
@@ -1486,6 +1832,8 @@ fn apply_graphql_update(
                     state: issue.state,
                     updated_at: issue.updated_at,
                     node_id: issue.id,
+                    labels: label_names(&issue.labels),
+                    assignees: user_logins(&issue.assignees),
                 },
             );
         } else {
@@ -1505,6 +1853,15 @@ fn apply_graphql_update(
         if pr.state == "OPEN" {
             // 本文は紐づけを読むためだけに使い、持たない。
             let issues = linked_issues(repo, &pr.body, &pr.closing_issues_references.nodes);
+            // CI と競合は別の問い合わせで取るので、PR が更新されても前の値を残す。
+            let (ci, conflict) = data
+                .prs
+                .get(&pr.number)
+                .map(|previous| (previous.ci.clone(), previous.conflict.clone()))
+                .unwrap_or((None, None));
+            let labels = label_names(&pr.labels);
+            let assignees = user_logins(&pr.assignees);
+            let reviewers = reviewers(&pr);
             data.prs.insert(
                 pr.number,
                 PullRequest {
@@ -1516,6 +1873,11 @@ fn apply_graphql_update(
                     review_decision: pr.review_decision,
                     issues,
                     node_id: pr.id,
+                    labels,
+                    assignees,
+                    reviewers,
+                    ci,
+                    conflict,
                 },
             );
         } else {
@@ -1545,6 +1907,42 @@ fn apply_graphql_update(
     }
     guard.repos.insert(repo.to_string(), data);
     publish_repo(&mut guard, repo);
+}
+
+fn label_names(labels: &GqlNodes<GqlLabel>) -> Vec<String> {
+    labels.nodes.iter().map(|label| label.name.clone()).collect()
+}
+
+fn user_logins(users: &GqlNodes<GqlUser>) -> Vec<String> {
+    users
+        .nodes
+        .iter()
+        .filter_map(|user| user.login.clone())
+        .collect()
+}
+
+// レビュー依頼の人を先に、次にレビューした人を、同じ人は1回だけ並べる。
+fn reviewers(pr: &GqlPullRequest) -> Vec<String> {
+    let requested = pr
+        .review_requests
+        .nodes
+        .iter()
+        .filter_map(|request| request.requested_reviewer.as_ref())
+        .filter_map(|user| user.login.as_ref());
+    let reviewed = pr
+        .latest_reviews
+        .nodes
+        .iter()
+        .filter_map(|review| review.author.as_ref())
+        .filter_map(|user| user.login.as_ref());
+    let mut seen = BTreeSet::new();
+    let mut logins = Vec::new();
+    for login in requested.chain(reviewed) {
+        if seen.insert(login.clone()) {
+            logins.push(login.clone());
+        }
+    }
+    logins
 }
 
 fn advance_cursor(current: &mut Option<String>, updated_at: &str) {
