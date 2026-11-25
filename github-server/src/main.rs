@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(60);
 // 保存する RepoData の形を変えたら上げる。古いデータは中身を取り直す。
-const REPO_DATA_VERSION: u64 = 1;
+const REPO_DATA_VERSION: u64 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Issue {
@@ -30,6 +30,10 @@ struct Issue {
     labels: Vec<String>,
     #[serde(default)]
     assignees: Vec<String>,
+    #[serde(default)]
+    author: Option<String>,
+    #[serde(default)]
+    author_trusted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -54,6 +58,18 @@ struct PullRequest {
     ci: Option<String>,
     #[serde(default)]
     conflict: Option<String>,
+    #[serde(default)]
+    author: Option<String>,
+    #[serde(default)]
+    author_trusted: bool,
+    #[serde(default)]
+    review_state: Option<String>,
+    #[serde(default)]
+    review_verdict: Option<String>,
+    #[serde(default)]
+    reviewed_at: Option<String>,
+    #[serde(default)]
+    committed_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -180,6 +196,8 @@ struct Card {
     ci: Option<String>,
     conflict: Option<String>,
     state: &'static str,
+    author: Option<String>,
+    author_trusted: bool,
 }
 
 enum SaveOp {
@@ -517,11 +535,17 @@ fn handle_connection(
                 send_json(&writer, &json!({"ok": true}))?;
             }
             Request::List { project } => {
-                let (banner, cards) = {
+                let (login, banner, cards) = {
                     let guard = state.lock().unwrap();
                     cards_snapshot(&guard, &project)
                 };
-                let line = cards_line(r#""ok":true"#, &project, banner.as_deref(), cards.as_deref());
+                let line = cards_line(
+                    r#""ok":true"#,
+                    &project,
+                    login.as_deref(),
+                    banner.as_deref(),
+                    cards.as_deref(),
+                );
                 send_line(&writer, &line)?;
             }
             Request::Sync { project } => {
@@ -588,23 +612,39 @@ fn handle_connection(
     }
 }
 
-fn cards_snapshot(state: &State, project: &str) -> (Option<String>, Option<Arc<String>>) {
+fn cards_snapshot(
+    state: &State,
+    project: &str,
+) -> (Option<String>, Option<String>, Option<Arc<String>>) {
     state
         .projects
         .get(project)
         .and_then(|project| project.repo.as_ref())
         .and_then(|repo| state.repos.get(repo))
-        .map(|data| (data.banner.clone(), data.cards_json.clone()))
-        .unwrap_or((None, None))
+        .map(|data| {
+            (
+                data.account.clone(),
+                data.banner.clone(),
+                data.cards_json.clone(),
+            )
+        })
+        .unwrap_or((None, None, None))
 }
 
 // list の応答（head は "ok":true）と cards の通知（head は "event":"cards"）の1行。
-fn cards_line(head: &str, project: &str, banner: Option<&str>, cards: Option<&String>) -> String {
+fn cards_line(
+    head: &str,
+    project: &str,
+    login: Option<&str>,
+    banner: Option<&str>,
+    cards: Option<&String>,
+) -> String {
     let project = serde_json::to_string(project).expect("string serializes");
+    let login = serde_json::to_string(&login).expect("string serializes");
     let banner = serde_json::to_string(&banner).expect("string serializes");
     let loaded = cards.is_some();
     let cards = cards.map(String::as_str).unwrap_or("[]");
-    format!("{{{head},\"project\":{project},\"banner\":{banner},\"loaded\":{loaded},\"cards\":{cards}}}\n")
+    format!("{{{head},\"project\":{project},\"login\":{login},\"banner\":{banner},\"loaded\":{loaded},\"cards\":{cards}}}\n")
 }
 
 fn refresh_cards_for_repo(state: &mut State, repo: &str) {
@@ -852,6 +892,8 @@ fn build_cards(data: &RepoData, actions: &BTreeMap<u64, ActionStatus>) -> Vec<Ca
             ci: None,
             conflict: None,
             state: "todo",
+            author: issue.author.clone(),
+            author_trusted: issue.author_trusted,
         });
     }
     for pr in data.prs.values() {
@@ -881,6 +923,8 @@ fn build_cards(data: &RepoData, actions: &BTreeMap<u64, ActionStatus>) -> Vec<Ca
             ci: pr.ci.clone(),
             conflict: pr.conflict.clone(),
             state: task_state(pr, column),
+            author: pr.author.clone(),
+            author_trusted: pr.author_trusted,
         });
     }
     cards.sort_by_key(|card| card.number);
@@ -890,19 +934,57 @@ fn build_cards(data: &RepoData, actions: &BTreeMap<u64, ActionStatus>) -> Vec<Ca
 fn task_state(pr: &PullRequest, column: &str) -> &'static str {
     if pr.is_draft {
         "todo"
+    } else if pr.ci.as_deref() == Some("failure") {
+        if column == "approved" {
+            "action_needed"
+        } else {
+            "fix_waiting"
+        }
     } else if column == "approved" {
-        if pr.conflict.as_deref() == Some("conflict") || pr.ci.as_deref() == Some("failure") {
+        if pr.conflict.as_deref() == Some("conflict") {
             "action_needed"
         } else {
             "merge_waiting"
         }
-    } else if pr.review_decision.as_deref() == Some("CHANGES_REQUESTED")
-        || pr.ci.as_deref() == Some("failure")
-    {
+    } else if let Some(verdict) = effective_verdict(pr) {
+        verdict
+    } else if pr.review_decision.as_deref() == Some("CHANGES_REQUESTED") {
         "fix_waiting"
     } else {
         "review_waiting"
     }
+}
+
+// レビューより後にコミットがあれば、そのレビューは今のコードを見ていない。
+fn effective_verdict(pr: &PullRequest) -> Option<&'static str> {
+    let reviewed_at = pr.reviewed_at.as_deref()?;
+    if reviewed_at <= pr.committed_at.as_deref().unwrap_or("") {
+        return None;
+    }
+    match pr.review_state.as_deref()? {
+        "CHANGES_REQUESTED" => Some("fix_waiting"),
+        "APPROVED" => Some("merge_waiting"),
+        "COMMENTED" => Some(match pr.review_verdict.as_deref() {
+            Some("fix_waiting") => "fix_waiting",
+            Some("merge_waiting") => "merge_waiting",
+            _ => "decision",
+        }),
+        _ => None,
+    }
+}
+
+// 本文の行にある最後の判定を読む。無ければ判断待ち。
+fn verdict_from_body(body: &str) -> Option<&'static str> {
+    let mut verdict = None;
+    for line in body.lines() {
+        verdict = match line.trim() {
+            "判定: 修正待ち" => Some("fix_waiting"),
+            "判定: 判断待ち" => Some("decision"),
+            "判定: マージ待ち" => Some("merge_waiting"),
+            _ => verdict,
+        };
+    }
+    verdict
 }
 
 fn subscribe(writer: Arc<Mutex<UnixStream>>, state: &Arc<Mutex<State>>) {
@@ -918,8 +1000,14 @@ fn subscribe(writer: Arc<Mutex<UnixStream>>, state: &Arc<Mutex<State>>) {
     let mut guard = state.lock().unwrap();
     let projects: Vec<String> = guard.projects.keys().cloned().collect();
     for project in projects {
-        let (banner, cards) = cards_snapshot(&guard, &project);
-        let line = cards_line(EVENT_HEAD, &project, banner.as_deref(), cards.as_deref());
+        let (login, banner, cards) = cards_snapshot(&guard, &project);
+        let line = cards_line(
+            EVENT_HEAD,
+            &project,
+            login.as_deref(),
+            banner.as_deref(),
+            cards.as_deref(),
+        );
         let _ = tx.send(Arc::new(line));
     }
     guard.subscribers.push(tx);
@@ -931,8 +1019,14 @@ fn publish_project(state: &mut State, project: &str) {
     if state.subscribers.is_empty() {
         return;
     }
-    let (banner, cards) = cards_snapshot(state, project);
-    let line = Arc::new(cards_line(EVENT_HEAD, project, banner.as_deref(), cards.as_deref()));
+    let (login, banner, cards) = cards_snapshot(state, project);
+    let line = Arc::new(cards_line(
+        EVENT_HEAD,
+        project,
+        login.as_deref(),
+        banner.as_deref(),
+        cards.as_deref(),
+    ));
     state
         .subscribers
         .retain(|subscriber| subscriber.send(Arc::clone(&line)).is_ok());
@@ -1336,6 +1430,8 @@ query($owner: String!, $name: String!, $since: DateTime, $issueStates: [IssueSta
       pageInfo { hasNextPage endCursor }
       nodes {
         id number title state updatedAt
+        author { login }
+        authorAssociation
         labels(first: 20) { nodes { name } }
         assignees(first: 10) { nodes { login } }
       }
@@ -1344,10 +1440,14 @@ query($owner: String!, $name: String!, $since: DateTime, $issueStates: [IssueSta
       pageInfo { hasNextPage endCursor }
       nodes {
         id number title state updatedAt isDraft reviewDecision body
+        author { login }
+        authorAssociation
         labels(first: 20) { nodes { name } }
         assignees(first: 10) { nodes { login } }
         reviewRequests(first: 10) { nodes { requestedReviewer { ... on User { login } } } }
         latestReviews(first: 10) { nodes { author { login } } }
+        reviews(last: 1) { nodes { state body submittedAt } }
+        commits(last: 1) { nodes { commit { committedDate } } }
         closingIssuesReferences(first: 50) { nodes { number repository { nameWithOwner } } }
       }
     }
@@ -1399,6 +1499,10 @@ struct GqlIssue {
     state: String,
     updated_at: String,
     #[serde(default)]
+    author: Option<GqlUser>,
+    #[serde(default)]
+    author_association: Option<String>,
+    #[serde(default)]
     labels: GqlNodes<GqlLabel>,
     #[serde(default)]
     assignees: GqlNodes<GqlUser>,
@@ -1427,6 +1531,10 @@ struct GqlPullRequest {
     review_decision: Option<String>,
     #[serde(default)]
     body: String,
+    #[serde(default)]
+    author: Option<GqlUser>,
+    #[serde(default)]
+    author_association: Option<String>,
     closing_issues_references: GqlNodes<GqlLinkedIssue>,
     #[serde(default)]
     labels: GqlNodes<GqlLabel>,
@@ -1436,6 +1544,29 @@ struct GqlPullRequest {
     review_requests: GqlNodes<GqlReviewRequest>,
     #[serde(default)]
     latest_reviews: GqlNodes<GqlReview>,
+    #[serde(default)]
+    reviews: GqlNodes<GqlReview>,
+    #[serde(default)]
+    commits: GqlPrCommits,
+}
+
+#[derive(Default, Deserialize)]
+struct GqlPrCommits {
+    #[serde(default)]
+    nodes: Vec<GqlPrCommitNode>,
+}
+
+#[derive(Deserialize)]
+struct GqlPrCommitNode {
+    #[serde(default)]
+    commit: Option<GqlPrCommit>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GqlPrCommit {
+    #[serde(default)]
+    committed_date: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1445,8 +1576,16 @@ struct GqlReviewRequest {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct GqlReview {
+    #[serde(default)]
     author: Option<GqlUser>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    submitted_at: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1850,6 +1989,8 @@ fn apply_graphql_update(
                     node_id: issue.id,
                     labels: label_names(&issue.labels),
                     assignees: user_logins(&issue.assignees),
+                    author: author_login(issue.author.as_ref()),
+                    author_trusted: author_trusted(issue.author_association.as_deref()),
                 },
             );
         } else {
@@ -1878,6 +2019,20 @@ fn apply_graphql_update(
             let labels = label_names(&pr.labels);
             let assignees = user_logins(&pr.assignees);
             let reviewers = reviewers(&pr);
+            let author = author_login(pr.author.as_ref());
+            let author_trusted = author_trusted(pr.author_association.as_deref());
+            let latest_review = pr.reviews.nodes.last();
+            let review_state = latest_review.and_then(|review| review.state.clone());
+            let review_verdict = latest_review
+                .and_then(|review| verdict_from_body(&review.body))
+                .map(str::to_string);
+            let reviewed_at = latest_review.and_then(|review| review.submitted_at.clone());
+            let committed_at = pr
+                .commits
+                .nodes
+                .last()
+                .and_then(|node| node.commit.as_ref())
+                .and_then(|commit| commit.committed_date.clone());
             data.prs.insert(
                 pr.number,
                 PullRequest {
@@ -1894,6 +2049,12 @@ fn apply_graphql_update(
                     reviewers,
                     ci,
                     conflict,
+                    author,
+                    author_trusted,
+                    review_state,
+                    review_verdict,
+                    reviewed_at,
+                    committed_at,
                 },
             );
         } else {
@@ -1936,6 +2097,14 @@ fn user_logins(users: &GqlNodes<GqlUser>) -> Vec<String> {
         .iter()
         .filter_map(|user| user.login.clone())
         .collect()
+}
+
+fn author_login(author: Option<&GqlUser>) -> Option<String> {
+    author.and_then(|author| author.login.clone())
+}
+
+fn author_trusted(association: Option<&str>) -> bool {
+    matches!(association, Some("OWNER" | "MEMBER" | "COLLABORATOR"))
 }
 
 // レビュー依頼の人を先に、次にレビューした人を、同じ人は1回だけ並べる。
