@@ -30,12 +30,11 @@ const struct cmd_entry cmd_reload_settings_entry = {
 };
 
 static enum cmd_retval
-cmd_reload_settings_exec(__unused struct cmd *self,
-    __unused struct cmdq_item *item)
+cmd_reload_settings_exec(__unused struct cmd *self, struct cmdq_item *item)
 {
 	struct client	*c;
 
-	todo_reload_settings();
+	todo_reload_settings(cmdq_get_client(item));
 	schedule_reload_settings();
 	recalculate_sizes();
 	TAILQ_FOREACH(c, &clients, entry) {

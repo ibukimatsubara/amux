@@ -208,6 +208,8 @@ static const char *todo_role_terminal[TODO_ROLE_COUNT] = {
 };
 
 static char *todo_role_colour[TODO_ROLE_COUNT];
+/* Set while drawing on the selection background. */
+static int todo_on_selection;
 
 /* The state marks and words, in the order of the card state menu. */
 static const struct todo_state_info {
@@ -465,7 +467,7 @@ static void	todo_add_rule(struct evbuffer *, u_int);
 static void	todo_add_separator(struct evbuffer *);
 static void	todo_theme_defaults(void);
 static void	todo_theme_parse(struct json_node *);
-static void	todo_theme_load(struct json_node *);
+static void	todo_theme_load(struct client *, struct json_node *);
 static void	todo_bind_keys(void);
 static void	todo_unbind_keys(void);
 static enum cmd_retval cmd_todo_exec(struct cmd *, struct cmdq_item *);
@@ -1616,7 +1618,7 @@ todo_get(struct client *c, struct session *s)
 	if (width != 0 && c != NULL && todo_ops_card(c, &card, &t, &gc))
 		todo_add_ops(buffer, c, width);
 	else if (width != 0) {
-		todo_column_widths(width, columns);
+		todo_column_widths(width - (TODO_COLUMNS - 1), columns);
 		if (c != NULL) {
 			column = c->todo_column;
 			row = c->todo_row;
@@ -1646,8 +1648,10 @@ todo_get(struct client *c, struct session *s)
 			if (selected)
 				evbuffer_add_printf(buffer, "#[bg=%s]",
 				    todo_colour(TODO_ROLE_SELECTION_BG));
+			todo_on_selection = selected;
 			todo_add_fg(buffer, TODO_ROLE_TEXT_DIM);
 			todo_add_heading(buffer, headings[i], columns[i]);
+			todo_on_selection = 0;
 			todo_add_fg(buffer, TODO_ROLE_TEXT);
 			if (selected)
 				evbuffer_add(buffer, "#[bg=default]",
@@ -1695,8 +1699,10 @@ todo_get(struct client *c, struct session *s)
 						    "#[bg=%s]",
 						    todo_colour(
 						    TODO_ROLE_SELECTION_BG));
+					todo_on_selection = selected;
 					todo_add_column_line(buffer, s,
 					    items, i, j, k, columns[j]);
+					todo_on_selection = 0;
 					if (selected)
 						evbuffer_add(buffer,
 						    "#[bg=default]",
@@ -2701,9 +2707,17 @@ todo_settings_read(void)
 static const char *
 todo_colour(enum todo_colour_role role)
 {
+	const char	*colour;
+
 	if (role >= TODO_ROLE_COUNT || todo_role_colour[role] == NULL)
 		return ("default");
-	return (todo_role_colour[role]);
+	colour = todo_role_colour[role];
+	/* Text the same colour as the selection would vanish into it. */
+	if (todo_on_selection && role != TODO_ROLE_SELECTION_BG &&
+	    todo_role_colour[TODO_ROLE_SELECTION_BG] != NULL &&
+	    strcmp(colour, todo_role_colour[TODO_ROLE_SELECTION_BG]) == 0)
+		colour = todo_colour(TODO_ROLE_TEXT);
+	return (colour);
 }
 
 /* Put every role back to the built-in terminal theme. */
@@ -2765,7 +2779,7 @@ todo_read_file(const char *path)
  * terminal; a theme that cannot be read falls back and is reported once.
  */
 static void
-todo_theme_load(struct json_node *root)
+todo_theme_load(struct client *c, struct json_node *root)
 {
 	const char		*home = find_home();
 	const char		*name;
@@ -2780,14 +2794,14 @@ todo_theme_load(struct json_node *root)
 	input = todo_read_file(path);
 	free(path);
 	if (input == NULL) {
-		status_message_set(NULL, -1, 1, 0, 0,
+		status_message_set(c, -1, 1, 0, 0,
 		    "theme not found: %s", name);
 		return;
 	}
 	theme = json_parse(input, NULL);
 	free(input);
 	if (theme == NULL) {
-		status_message_set(NULL, -1, 1, 0, 0,
+		status_message_set(c, -1, 1, 0, 0,
 		    "theme not readable: %s", name);
 		return;
 	}
@@ -2846,9 +2860,12 @@ todo_bind_keys(void)
 	}
 }
 
-/* Reload settings.json, removing the previous TODO keys and binding new ones. */
+/*
+ * Reload settings.json, removing the previous TODO keys and binding new ones.
+ * A problem with the theme is shown to c, when there is one.
+ */
 void
-todo_reload_settings(void)
+todo_reload_settings(struct client *c)
 {
 	struct json_node	*root;
 	char			*input;
@@ -2860,7 +2877,7 @@ todo_reload_settings(void)
 		root = json_parse(input, NULL);
 		if (root != NULL) {
 			todo_settings_parse(root);
-			todo_theme_load(root);
+			todo_theme_load(c, root);
 			json_destroy_node(root);
 		}
 		free(input);
@@ -4529,7 +4546,7 @@ void
 todo_start(void)
 {
 	evtimer_set(&todo_retry, todo_retry_callback, NULL);
-	todo_reload_settings();
+	todo_reload_settings(NULL);
 	todo_spawn_server();
 	todo_connect();
 	events_add_sink("client-session-changed", todo_session_changed, NULL);

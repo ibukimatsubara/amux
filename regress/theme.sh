@@ -207,12 +207,17 @@ screen | grep -q '[┌┐└┘]' && fail "the board still draws boxes"
 # The project row shows numbered tabs; the current one has a background and
 # an underline, and no reverse video anywhere.
 screen | grep -q " 1 proj " || fail "the project row has no numbered tab"
-esc_line " 1 proj " | grep -q '\[[0-9;]*4[;m]' || fail "the current project is not underlined"
+esc_line " 1 proj " | grep -Eq '\[([0-9]+;)*4(;[0-9]+)*m' || fail "the current project is not underlined"
 esc | grep -q '\[[0-9;]*;7m\|\[7m\|\[7;' && fail "reverse video is still used"
 
 # The selected card has a background colour on its line.
 esc_line "fix the bug" | grep -Eq '\[([0-9;]*;)?(4[0-7]|10[0-7]|48;[25];[0-9;]+)m' ||
 	fail "the selected card has no background colour"
+
+# The selected column heading and card stay readable: no dim text in the
+# colour of the selection background (in terminal both are colour8).
+esc | grep -q "$(printf '\033')\[90m$(printf '\033')\[100m" &&
+	fail "dim text is drawn on a background of the same colour"
 
 # The agent pane has a header with the AI state mark, the agent and the title.
 keys Enter
