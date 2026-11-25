@@ -270,4 +270,33 @@ wait_for '[ "$(windows)" -eq 2 ]' "the PR's window did not close"
 $INNER list-windows -t proj -F '#{@card_kind} #{@card_id}' |
 	grep -q "todo $ID" || fail "the TODO's window was closed"
 
+# Space shows the new status on the right without waiting for amux-todo.
+keys h h
+wait_for '[ "$(shown)" = "todo $ID" ]' "h did not go back to the TODO's window"
+keys j
+wait_for 'right | grep -q "second todo"' "j did not show the second TODO"
+keys Space
+wait_for 'right | grep -q "作業中"' "Space did not update the details"
+
+# While amux-todo is away, a GitHub update does not close a TODO's window.
+kill "$TODO_PID"
+wait "$TODO_PID" 2>/dev/null
+TODO_PID=
+cards "$(issue 7 "Later")"
+wait_for 'screen | grep -q "Later"' "the new GitHub card is not shown"
+sleep 0.2
+$INNER list-windows -t proj -F '#{@card_kind} #{@card_id}' |
+	grep -q "todo $ID" || fail "the TODO's window closed while amux-todo was away"
+$TEST_AMUX_TODO serve &
+TODO_PID=$!
+wait_for 'screen | grep -q "first todo"' "the TODOs did not come back"
+
+# When Claude Code exits, the right side shows the selected card again.
+keys k Enter
+wait_for '[ "$(shown)" = "todo $ID" ]' "Enter did not enter the TODO's window"
+kill "$(current '#{pane_pid}')"
+wait_for '[ -z "$(current '"'"'#{pane_pid}'"'"')" ]' \
+	"the right side does not show the details after claude exited"
+right | grep -q "first todo" || fail "the details are not the selected TODO's"
+
 exit 0
