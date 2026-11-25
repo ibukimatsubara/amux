@@ -253,6 +253,16 @@ for t in github-dark:31,42,58 tokyo-night:40,52,87 catppuccin-mocha:69,71,90 \
 done
 [ "$($INNER show-messages | grep -c "theme not")" -eq 0 ] ||
 	fail "a built-in theme is reported as missing"
+# A theme file with a built-in theme's name overrides only the roles it names.
+mkdir -p "$HOME/.config/amux/themes"
+printf '{"colors": {"selection_bg": "#00ff00"}}\n' >"$HOME/.config/amux/themes/nord.json"
+printf '{"theme": "nord"}\n' >"$HOME/.config/amux/settings.json"
+$INNER reload-settings || fail "reload-settings failed"
+wait_for 'esc_line "fix the bug" | grep -q "48;2;0;255;0"' \
+	"a theme file does not override the built-in theme of its name"
+esc_line "fix the bug" | grep -q "38;2;236;239;244" ||
+	fail "the roles a theme file leaves out do not keep the built-in theme's"
+rm "$HOME/.config/amux/themes/nord.json"
 printf '{"theme": "terminal"}\n' >"$HOME/.config/amux/settings.json"
 $INNER reload-settings || fail "reload-settings failed"
 wait_for '! esc_line "fix the bug" | grep -q "48;2;"' \

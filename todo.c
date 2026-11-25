@@ -1205,7 +1205,9 @@ todo_add_ci(struct evbuffer *line, struct github_card *card)
 		todo_add_fg(line, TODO_ROLE_TEXT);
 	} else if (card->ci != NULL && strcmp(card->ci, "pending") == 0) {
 		todo_add_spinner(line);
+		todo_add_fg(line, TODO_ROLE_ACTIVE);
 		evbuffer_add(line, "CI", 2);
+		todo_add_fg(line, TODO_ROLE_TEXT);
 	} else {
 		todo_add_fg(line, TODO_ROLE_IDLE);
 		evbuffer_add(line, "CI", 2);
@@ -1393,8 +1395,10 @@ todo_add_github_line(struct evbuffer *line, struct github_card *card,
 			if (EVBUFFER_LENGTH(line) != 0)
 				evbuffer_add(line, " ", 1);
 			todo_add_spinner(line);
+			todo_add_fg(line, TODO_ROLE_ACTIVE);
 			evbuffer_add(line, action->pending,
 			    strlen(action->pending));
+			todo_add_fg(line, TODO_ROLE_TEXT);
 		} else if (card->failed != NULL) {
 			if (EVBUFFER_LENGTH(line) != 0)
 				evbuffer_add(line, " ", 1);
