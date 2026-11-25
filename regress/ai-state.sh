@@ -4,7 +4,8 @@
 # @ai_state on its window, and the TODO card shows 作業中, 確認待ち and 返答済み
 # on the line under its title.
 # A Stop while background work (a subagent, a background shell) still runs
-# keeps 作業中; the Stop after the work is done shows 返答済み.
+# keeps 作業中; the Stop after the work is done shows 返答済み. A Notification
+# only shows 確認待ち for a permission prompt, not for idle prompts.
 # The window stays after a reply and the state goes away with the window.
 
 PATH=/bin:/usr/bin
@@ -39,7 +40,7 @@ TODO_PID=
 cat >"$DIR/bin/claude" <<'EOF'
 #!/bin/sh
 exec python3 -c '
-import json, os, subprocess, sys
+import json, os, re, subprocess, sys
 args = sys.argv[1:]
 settings = args[args.index("--settings") + 1]
 if os.path.exists(settings):
@@ -47,11 +48,14 @@ if os.path.exists(settings):
 hooks = json.loads(settings)["hooks"]
 task = {"id": "a1", "type": "subagent", "status": "running",
     "description": "edit tmux.h", "agent_type": "general-purpose"}
+cron = {"id": "c1", "type": "cron", "status": "pending",
+    "description": "wake up"}
 events = {
     "prompt": ("UserPromptSubmit", {}),
-    "notify": ("Notification", {}),
+    "notify": ("Notification", {"notification_type": "permission_prompt"}),
+    "idle": ("Notification", {"notification_type": "idle_prompt"}),
     "stopbg": ("Stop", {"background_tasks": [task], "session_crons": []}),
-    "stop": ("Stop", {"background_tasks": [], "session_crons": []}),
+    "stop": ("Stop", {"background_tasks": [], "session_crons": [cron]}),
 }
 for line in sys.stdin:
     word = line.strip()
@@ -61,8 +65,14 @@ for line in sys.stdin:
     data = dict(data, hook_event_name=name)
     payload = json.dumps(data, separators=(",", ":")).encode()
     for group in hooks.get(name, []):
+        matcher = group.get("matcher")
+        if matcher and not re.search(matcher,
+                data.get("notification_type", "")):
+            continue
         for h in group["hooks"]:
             subprocess.run(h["command"], shell=True, input=payload)
+    with open(os.path.join(os.environ["HOME"], "claude-events"), "a") as f:
+        f.write(word + "\n")
 ' "$@"
 EOF
 chmod +x "$DIR/bin/claude"
@@ -133,11 +143,12 @@ card | grep -q -e 作業中 -e 確認待ち -e 返答済み && fail "a state bef
 keys Enter
 wait_for '[ "$(claude_windows)" -eq 1 ]' "no claude window"
 
-for step in "prompt 作業中 working" "notify 確認待ち waiting" \
-    "stopbg 作業中 working" "stop 返答済み replied"; do
+for step in "prompt 作業中 working" "stopbg 作業中 working" \
+    "idle 作業中 working" "notify 確認待ち waiting" "stop 返答済み replied"; do
 	set -- $step
 	keys -l "$1"
 	keys Enter
+	wait_for "grep -qx $1 \"\$HOME/claude-events\"" "claude did not get $1"
 	wait_for "card | grep -q $2" "$1 does not show $2"
 	[ "$($INNER display -p -t proj '#{@ai_state}')" = "$3" ] ||
 		fail "@ai_state is not $3 after $1"

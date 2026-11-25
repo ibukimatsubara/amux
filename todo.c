@@ -3944,7 +3944,8 @@ todo_claude_settings(const char *amux)
 	    "{\"hooks\":{"
 	    "\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\","
 	    "\"command\":\"%s\"}]}],"
-	    "\"Notification\":[{\"hooks\":[{\"type\":\"command\","
+	    "\"Notification\":[{\"matcher\":\"permission_prompt\","
+	    "\"hooks\":[{\"type\":\"command\","
 	    "\"command\":\"%s\"}]}],"
 	    "\"Stop\":[{\"hooks\":[{\"type\":\"command\","
 	    "\"command\":\"%s\"}]}]}}", working, waiting, stop);
