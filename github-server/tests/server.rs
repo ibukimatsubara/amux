@@ -1185,3 +1185,97 @@ fn cards_carry_the_pr_head_and_the_issue_comment_count() {
     assert_eq!(card(&r, 1).unwrap()["comments"], 3, "{r}");
     assert_eq!(card(&r, 10).unwrap()["head"], "abc123", "{r}");
 }
+
+// ---------- 同じ HOME の複数の amux サーバー（#55） ----------
+
+fn wait_exit(child: &mut Child, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "{what}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn still_running(child: &mut Child) -> bool {
+    thread::sleep(Duration::from_millis(300));
+    child.try_wait().unwrap().is_none()
+}
+
+#[test]
+fn another_connection_leaving_keeps_our_projects() {
+    let mut s = setup(&[("me", "tok")], &["tok"]);
+    s.gh.with(|f| f.issues = vec![issue(1, "OPEN", T1)]);
+    s.conn.sync();
+    s.conn.wait_until("issue 1", |r| r["cards"].is_array() && card(r, 1).is_some());
+
+    let mut other = s.server.connect();
+    let r = other.call(json!({"op": "set_projects", "projects": []}));
+    assert_eq!(r["ok"], true, "{r}");
+    drop(other);
+
+    s.gh.with(|f| f.issues = vec![issue(1, "OPEN", T1), issue(2, "OPEN", T2)]);
+    s.gh.touch();
+    s.conn.sync();
+    s.conn.wait_until("issue 2 after the other connection left", |r| {
+        r["cards"].is_array() && card(r, 2).is_some()
+    });
+}
+
+#[test]
+fn a_project_held_by_two_connections_stays_when_one_leaves() {
+    let mut s = setup(&[("me", "tok")], &["tok"]);
+    let mut other = s.server.connect();
+    let project = s.dir.join("project");
+    let r = other.call(json!({"op": "set_projects", "projects": [{"id": "p", "dir": project}]}));
+    assert_eq!(r["ok"], true, "{r}");
+    let r = s.conn.call(json!({"op": "set_projects", "projects": []}));
+    assert_eq!(r["ok"], true, "{r}");
+
+    s.gh.with(|f| f.issues = vec![issue(1, "OPEN", T1)]);
+    s.conn.sync();
+    s.conn.wait_until("issue 1 while the other connection holds p", |r| {
+        r["cards"].is_array() && card(r, 1).is_some()
+    });
+}
+
+#[test]
+fn serve_ends_when_the_last_subscriber_leaves() {
+    let mut s = setup(&[("me", "tok")], &["tok"]);
+    let mut a = s.server.connect();
+    a.send(json!({"op": "subscribe"}));
+    let mut b = s.server.connect();
+    b.send(json!({"op": "subscribe"}));
+
+    drop(s.conn);
+    assert!(still_running(&mut s.server.child), "a connection without subscribe ended it");
+    drop(a);
+    assert!(still_running(&mut s.server.child), "it ended while a subscriber remained");
+    drop(b);
+    wait_exit(&mut s.server.child, "it kept running after the last subscriber left");
+}
+
+#[test]
+fn a_second_serve_leaves_the_first_one_listening() {
+    let s = setup(&[("me", "tok")], &["tok"]);
+    let mut second = Command::new(env!("CARGO_BIN_EXE_amux-github"))
+        .arg("serve")
+        .env("AMUX_GITHUB_SOCKET", &s.server.socket)
+        .env("AMUX_GITHUB_DB", s.dir.join("github.db"))
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = second.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() > deadline {
+            let _ = second.kill();
+            let _ = second.wait();
+            panic!("the second serve kept running");
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert!(!status.success());
+    let mut c = s.server.connect();
+    c.list();
+}
