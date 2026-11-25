@@ -200,6 +200,7 @@ dist_tmux_SOURCES = \
 	prompt.c \
 	regsub.c \
 	resize.c \
+	schedule.c \
 	screen-redraw.c \
 	screen-write.c \
 	screen.c \

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(60);
 // 保存する RepoData の形を変えたら上げる。古いデータは中身を取り直す。
-const REPO_DATA_VERSION: u64 = 3;
+const REPO_DATA_VERSION: u64 = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Issue {
@@ -34,6 +34,8 @@ struct Issue {
     author: Option<String>,
     #[serde(default)]
     author_trusted: bool,
+    #[serde(default)]
+    comments: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -199,6 +201,8 @@ struct Card {
     state: &'static str,
     author: Option<String>,
     author_trusted: bool,
+    head: Option<String>,
+    comments: Option<u64>,
 }
 
 enum SaveOp {
@@ -895,6 +899,8 @@ fn build_cards(data: &RepoData, actions: &BTreeMap<u64, ActionStatus>) -> Vec<Ca
             state: "todo",
             author: issue.author.clone(),
             author_trusted: issue.author_trusted,
+            head: None,
+            comments: Some(issue.comments),
         });
     }
     for pr in data.prs.values() {
@@ -926,6 +932,8 @@ fn build_cards(data: &RepoData, actions: &BTreeMap<u64, ActionStatus>) -> Vec<Ca
             state: task_state(pr, column),
             author: pr.author.clone(),
             author_trusted: pr.author_trusted,
+            head: pr.head_oid.clone(),
+            comments: None,
         });
     }
     cards.sort_by_key(|card| card.number);
@@ -1447,6 +1455,7 @@ query($owner: String!, $name: String!, $since: DateTime, $issueStates: [IssueSta
         authorAssociation
         labels(first: 20) { nodes { name } }
         assignees(first: 10) { nodes { login } }
+        comments { totalCount }
       }
     }
     pullRequests(first: 100, after: $prsAfter, orderBy: {field: UPDATED_AT, direction: DESC}, states: $prStates) @include(if: $withPrs) {
@@ -1519,6 +1528,21 @@ struct GqlIssue {
     labels: GqlNodes<GqlLabel>,
     #[serde(default)]
     assignees: GqlNodes<GqlUser>,
+    #[serde(default)]
+    comments: GqlComments,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GqlComments {
+    #[serde(default)]
+    total_count: u64,
+}
+
+impl Default for GqlComments {
+    fn default() -> Self {
+        GqlComments { total_count: 0 }
+    }
 }
 
 #[derive(Deserialize)]
@@ -1991,6 +2015,7 @@ fn apply_graphql_update(
                     assignees: user_logins(&issue.assignees),
                     author: author_login(issue.author.as_ref()),
                     author_trusted: author_trusted(issue.author_association.as_deref()),
+                    comments: issue.comments.total_count,
                 },
             );
         } else {

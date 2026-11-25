@@ -301,6 +301,104 @@ json_find_string(struct json_node *jn, const char *key, const char **out,
 	return (0);
 }
 
+/* Read four hex digits of a \u escape. */
+static int
+json_hex4(const char *cp, u_int *value)
+{
+	u_int	i, digit;
+
+	*value = 0;
+	for (i = 0; i < 4; i++) {
+		if (cp[i] >= '0' && cp[i] <= '9')
+			digit = cp[i] - '0';
+		else if (cp[i] >= 'a' && cp[i] <= 'f')
+			digit = cp[i] - 'a' + 10;
+		else if (cp[i] >= 'A' && cp[i] <= 'F')
+			digit = cp[i] - 'A' + 10;
+		else
+			return (-1);
+		*value = (*value << 4) | digit;
+	}
+	return (0);
+}
+
+static char *
+json_put_utf8(char *p, u_int c)
+{
+	if (c < 0x80)
+		*p++ = c;
+	else if (c < 0x800) {
+		*p++ = 0xc0 | (c >> 6);
+		*p++ = 0x80 | (c & 0x3f);
+	} else if (c < 0x10000) {
+		*p++ = 0xe0 | (c >> 12);
+		*p++ = 0x80 | ((c >> 6) & 0x3f);
+		*p++ = 0x80 | (c & 0x3f);
+	} else {
+		*p++ = 0xf0 | (c >> 18);
+		*p++ = 0x80 | ((c >> 12) & 0x3f);
+		*p++ = 0x80 | ((c >> 6) & 0x3f);
+		*p++ = 0x80 | (c & 0x3f);
+	}
+	return (p);
+}
+
+/* Decode the escapes json_parse leaves in a string. Caller frees. */
+char *
+json_decode_string(const char *value)
+{
+	const char	*cp;
+	char		*out, *p;
+	u_int		 c, low;
+
+	p = out = xmalloc(strlen(value) + 1);
+	for (cp = value; *cp != '\0'; cp++) {
+		if (*cp != '\\' || cp[1] == '\0') {
+			*p++ = *cp;
+			continue;
+		}
+		cp++;
+		switch (*cp) {
+		case 'b':
+			*p++ = '\b';
+			break;
+		case 'f':
+			*p++ = '\f';
+			break;
+		case 'n':
+			*p++ = '\n';
+			break;
+		case 'r':
+			*p++ = '\r';
+			break;
+		case 't':
+			*p++ = '\t';
+			break;
+		case 'u':
+			if (json_hex4(cp + 1, &c) != 0)
+				break;
+			cp += 4;
+			if (c >= 0xd800 && c <= 0xdbff &&
+			    cp[1] == '\\' && cp[2] == 'u' &&
+			    json_hex4(cp + 3, &low) == 0 &&
+			    low >= 0xdc00 && low <= 0xdfff) {
+				c = 0x10000 + ((c - 0xd800) << 10) +
+				    (low - 0xdc00);
+				cp += 6;
+			} else if (c >= 0xd800 && c <= 0xdfff)
+				c = 0xfffd;
+			if (c != 0)
+				p = json_put_utf8(p, c);
+			break;
+		default:
+			*p++ = *cp;
+			break;
+		}
+	}
+	*p = '\0';
+	return (out);
+}
+
 /* Returns the number value from a given key in an object node. */
 int
 json_find_number(struct json_node *jn, const char *key, int64_t *out,

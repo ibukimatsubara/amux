@@ -32,12 +32,16 @@ struct github_card_item {
 	u_int			 nassignees;
 	char			**reviewers;
 	u_int			 nreviewers;
+	char			*author;
+	int			 author_trusted;
 	char			*ci;
 	char			*conflict;
 	char			*state;
 	char			*action;
 	char			*pending;
 	char			*failed;
+	char			*head;
+	int64_t			 comments;
 
 	TAILQ_ENTRY(github_card_item) entry;
 };
@@ -45,7 +49,9 @@ TAILQ_HEAD(github_card_items, github_card_item);
 
 struct github_project {
 	int64_t			 project_id;
+	char			*login;
 	char			*banner;
+	int			 loaded;
 	struct github_card_items cards;
 
 	RB_ENTRY(github_project) entry;
@@ -72,14 +78,15 @@ static void	github_error_callback(struct bufferevent *, short, void *);
 static void	github_schedule_retry(void);
 static void	github_disconnect(void);
 static void	github_handle_line(const char *);
-static void	github_update(int64_t, const char *, struct json_node *,
-		    int);
+static void	github_update(int64_t, const char *, const char *,
+		    struct json_node *, int);
 static void	github_parse_strings(struct json_node *, const char *,
 		    char ***, u_int *);
+static struct github_card_item *github_find_card_item(
+		    struct github_card_items *, int, int64_t);
 static struct github_project *github_find_project(int64_t);
 static struct github_project *github_session_project(struct session *);
 static char	*github_json_escape(const char *);
-static char	*github_decode(const char *);
 static void printflike(1, 2) github_send(const char *, ...);
 static char	*github_socket_path(void);
 static int	github_probe(const char *);
@@ -143,6 +150,32 @@ github_card_count(struct session *s, u_int column)
 	return (count);
 }
 
+static void
+github_card_fill(struct github_card *out, struct github_card_item *c)
+{
+	out->number = c->number;
+	out->is_pr = c->is_pr;
+	out->issues = c->issues;
+	out->nissues = c->nissues;
+	out->title = c->title;
+	out->labels = c->labels;
+	out->nlabels = c->nlabels;
+	out->assignees = c->assignees;
+	out->nassignees = c->nassignees;
+	out->reviewers = c->reviewers;
+	out->nreviewers = c->nreviewers;
+	out->author = c->author;
+	out->author_trusted = c->author_trusted;
+	out->ci = c->ci;
+	out->conflict = c->conflict;
+	out->state = c->state;
+	out->action = c->action;
+	out->pending = c->pending;
+	out->failed = c->failed;
+	out->head = c->head;
+	out->comments = c->comments;
+}
+
 int
 github_card_at(struct session *s, u_int column, u_int row,
     struct github_card *out)
@@ -158,26 +191,44 @@ github_card_at(struct session *s, u_int column, u_int row,
 			continue;
 		if (i++ != row)
 			continue;
-		out->number = c->number;
-		out->is_pr = c->is_pr;
-		out->issues = c->issues;
-		out->nissues = c->nissues;
-		out->title = c->title;
-		out->labels = c->labels;
-		out->nlabels = c->nlabels;
-		out->assignees = c->assignees;
-		out->nassignees = c->nassignees;
-		out->reviewers = c->reviewers;
-		out->nreviewers = c->nreviewers;
-		out->ci = c->ci;
-		out->conflict = c->conflict;
-		out->state = c->state;
-		out->action = c->action;
-		out->pending = c->pending;
-		out->failed = c->failed;
+		github_card_fill(out, c);
 		return (1);
 	}
 	return (0);
+}
+
+int
+github_card_find(int64_t project_id, int is_pr, int64_t number,
+    struct github_card *out)
+{
+	struct github_project	*p = github_find_project(project_id);
+	struct github_card_item	*c;
+
+	if (p == NULL || (c = github_find_card_item(&p->cards, is_pr,
+	    number)) == NULL)
+		return (0);
+	github_card_fill(out, c);
+	return (1);
+}
+
+const char *
+github_login(int64_t project_id)
+{
+	struct github_project	*p = github_find_project(project_id);
+
+	if (p == NULL)
+		return (NULL);
+	return (p->login);
+}
+
+int
+github_cards_loaded(int64_t project_id)
+{
+	struct github_project	*p = github_find_project(project_id);
+
+	if (p == NULL)
+		return (0);
+	return (p->loaded);
 }
 
 /*
@@ -223,23 +274,6 @@ github_card_exists_project(int64_t project_id, int is_pr, int64_t number)
 	return (github_card_in(p, is_pr, number));
 }
 
-static char *
-github_decode(const char *value)
-{
-	const char	*cp;
-	char		*out, *p;
-
-	p = out = xmalloc(strlen(value) + 1);
-	for (cp = value; *cp != '\0'; cp++) {
-		/* json_parse leaves string escapes in place. */
-		if (*cp == '\\' && cp[1] != '\0')
-			cp++;
-		*p++ = *cp;
-	}
-	*p = '\0';
-	return (out);
-}
-
 static void
 github_free_card(struct github_card_item *c)
 {
@@ -256,12 +290,14 @@ github_free_card(struct github_card_item *c)
 	for (i = 0; i < c->nreviewers; i++)
 		free(c->reviewers[i]);
 	free(c->reviewers);
+	free(c->author);
 	free(c->ci);
 	free(c->conflict);
 	free(c->state);
 	free(c->action);
 	free(c->pending);
 	free(c->failed);
+	free(c->head);
 	free(c);
 }
 
@@ -281,7 +317,7 @@ github_parse_strings(struct json_node *node, const char *key,
 		if (json_get_string(member, &value) != 0)
 			continue;
 		*out = xreallocarray(*out, *count + 1, sizeof **out);
-		(*out)[(*count)++] = github_decode(value);
+		(*out)[(*count)++] = json_decode_string(value);
 	}
 }
 
@@ -363,25 +399,33 @@ github_cards_resort(int64_t project_id)
 }
 
 static void
-github_update(int64_t project_id, const char *banner,
+github_update(int64_t project_id, const char *login, const char *banner,
     struct json_node *members, int loaded)
 {
 	struct github_project	*p;
 	struct github_card_items cards;
 	struct github_card_item	*c, *old;
+	struct github_card	*public;
 	struct json_node	*node, *issues, *issue;
 	const char		*title, *column, *value;
 	int64_t			 number, n;
-	int			 col;
+	u_int			 i, public_count;
+	int			 col, trusted;
 
 	p = github_find_project(project_id);
 	if (p == NULL) {
 		p = xmalloc(sizeof *p);
 		p->project_id = project_id;
+		p->login = NULL;
 		p->banner = NULL;
+		p->loaded = 0;
 		TAILQ_INIT(&p->cards);
 		RB_INSERT(github_projects, &github_projects, p);
 	}
+	free(p->login);
+	p->login = NULL;
+	if (login != NULL)
+		p->login = json_decode_string(login);
 
 	TAILQ_INIT(&cards);
 	for (node = json_array_first(members); node != NULL;
@@ -403,7 +447,7 @@ github_update(int64_t project_id, const char *banner,
 
 		c = xcalloc(1, sizeof *c);
 		c->number = number;
-		c->title = github_decode(title);
+		c->title = json_decode_string(title);
 		c->column = col;
 		if (json_find_string(node, "kind", &value, NULL) == 0 &&
 		    strcmp(value, "pr") == 0)
@@ -431,22 +475,44 @@ github_update(int64_t project_id, const char *banner,
 		    &c->nassignees);
 		github_parse_strings(node, "reviewers", &c->reviewers,
 		    &c->nreviewers);
+		if (json_find_string(node, "author", &value, NULL) == 0)
+			c->author = json_decode_string(value);
+		if (json_find_boolean(node, "author_trusted", &trusted,
+		    NULL) == 0)
+			c->author_trusted = trusted;
 		if (json_find_string(node, "ci", &value, NULL) == 0)
-			c->ci = github_decode(value);
+			c->ci = json_decode_string(value);
 		if (json_find_string(node, "conflict", &value, NULL) == 0)
-			c->conflict = github_decode(value);
+			c->conflict = json_decode_string(value);
 		if (json_find_string(node, "state", &value, NULL) == 0)
-			c->state = github_decode(value);
+			c->state = json_decode_string(value);
 		if (json_find_string(node, "pending", &value, NULL) == 0)
-			c->pending = github_decode(value);
+			c->pending = json_decode_string(value);
 		if (c->pending != NULL) {
 			free(c->action);
 			c->action = xstrdup(c->pending);
 		}
 		if (json_find_string(node, "failed", &value, NULL) == 0)
-			c->failed = github_decode(value);
+			c->failed = json_decode_string(value);
+		if (json_find_string(node, "head", &value, NULL) == 0)
+			c->head = json_decode_string(value);
+		if (json_find_number(node, "comments", &n, NULL) == 0)
+			c->comments = n;
 		TAILQ_INSERT_TAIL(&cards, c, entry);
 	}
+
+	public_count = 0;
+	TAILQ_FOREACH(c, &cards, entry)
+		public_count++;
+	public = xcalloc(public_count == 0 ? 1 : public_count,
+	    sizeof *public);
+	i = 0;
+	TAILQ_FOREACH(c, &cards, entry)
+		github_card_fill(&public[i++], c);
+	/* The previous cards are still in p->cards for schedule to compare. */
+	schedule_cards_changed(project_id, p->login, public, public_count,
+	    loaded);
+	free(public);
 
 	while (!TAILQ_EMPTY(&p->cards)) {
 		c = TAILQ_FIRST(&p->cards);
@@ -458,10 +524,12 @@ github_update(int64_t project_id, const char *banner,
 		TAILQ_REMOVE(&cards, c, entry);
 		TAILQ_INSERT_TAIL(&p->cards, c, entry);
 	}
+	if (loaded)
+		p->loaded = 1;
 	free(p->banner);
 	p->banner = NULL;
 	if (banner != NULL)
-		p->banner = github_decode(banner);
+		p->banner = json_decode_string(banner);
 
 	github_cards_resort(project_id);
 	todo_cards_changed(project_id, loaded);
@@ -471,7 +539,7 @@ static void
 github_handle_line(const char *line)
 {
 	struct json_node	*root, *cards;
-	const char		*event, *project, *banner;
+	const char		*event, *project, *banner, *login;
 	int64_t			 project_id;
 	const char		*errstr;
 	int			 loaded = 1;
@@ -485,9 +553,11 @@ github_handle_line(const char *line)
 		project_id = strtonum(project, 0, LLONG_MAX, &errstr);
 		if (errstr == NULL) {
 			banner = NULL;
+			login = NULL;
 			json_find_string(root, "banner", &banner, NULL);
+			json_find_string(root, "login", &login, NULL);
 			json_find_boolean(root, "loaded", &loaded, NULL);
-			github_update(project_id, banner, cards, loaded);
+			github_update(project_id, login, banner, cards, loaded);
 		}
 	}
 	json_destroy_node(root);

@@ -4444,12 +4444,16 @@ struct github_card {
 	u_int		 nassignees;
 	char		**reviewers;
 	u_int		 nreviewers;
+	char		*author;
+	int		 author_trusted;
 	char		*ci;
 	char		*conflict;
 	char		*state;
 	char		*action;
 	char		*pending;
 	char		*failed;
+	char		*head;
+	int64_t		 comments;
 };
 void		 github_start(void);
 void		 github_stop(void);
@@ -4462,6 +4466,9 @@ int		 github_card_at(struct session *, u_int, u_int,
 		     struct github_card *);
 int		 github_card_exists(struct session *, int, int64_t);
 int		 github_card_exists_project(int64_t, int, int64_t);
+int		 github_card_find(int64_t, int, int64_t, struct github_card *);
+const char	*github_login(int64_t);
+int		 github_cards_loaded(int64_t);
 void		 github_cards_resort(int64_t);
 
 /* amux-dialog.c */
@@ -4474,9 +4481,17 @@ char		*todo_self_path(void);
 char		*todo_sibling_path(const char *);
 void		 todo_reload_settings(void);
 void		 todo_add_project(const char *);
+void		 todo_add(int64_t, const char *);
 void		 todo_cards_changed(int64_t, int);
 void		 todo_ai_state_changed(struct session *);
 struct session	*todo_project_session(int64_t);
+int		 todo_project_id_by_name(const char *, int64_t *);
+int		 todo_project_is_named(int64_t, const char *);
+int64_t		 todo_todo_last_id(int64_t);
+int64_t		 todo_todo_find(int64_t, const char *, int64_t);
+const char	*todo_todo_title(int64_t, int64_t);
+int		 todo_schedule_run(int64_t, int, int64_t, const char *, int,
+		     u_int *);
 int		 todo_github_order(struct session *, const struct github_card *,
 		     int64_t *);
 int		 todo_typing(struct client *);
@@ -4487,11 +4502,25 @@ char		*todo_project_tabs(struct client *, struct session *);
 u_int		 todo_width(struct client *);
 char		*todo_get(struct client *, struct session *);
 
+/* schedule.c */
+void		 schedule_start(void);
+void		 schedule_reload_settings(void);
+void		 schedule_cards_changed(int64_t, const char *,
+		     const struct github_card *, u_int, int);
+void		 schedule_todos_changed(int64_t);
+void		 schedule_ai_state_changed(struct session *, struct window *,
+		     const char *);
+const char	*schedule_card_state(int64_t, int, int64_t);
+const char	*schedule_card_failure(int64_t, int, int64_t);
+const char	*schedule_todo_state(int64_t, int64_t);
+const char	*schedule_todo_failure(int64_t, int64_t);
+
 /* json.c */
 struct json_node	*json_parse(const char *, char **);
 /* Also accepts null and scalar array members. */
 struct json_node	*json_parse_extended(const char *, char **);
 void			 json_destroy_node(struct json_node *);
+char			*json_decode_string(const char *);
 char			*json_to_string(struct json_node *);
 struct json_node	*json_find(struct json_node *, const char *);
 struct json_node	*json_array_first(struct json_node *);
