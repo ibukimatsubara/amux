@@ -20,6 +20,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "tmux.h"
 
@@ -387,8 +388,13 @@ cmd_set_option_exec(struct cmd *self, struct cmdq_item *item)
 out:
 	if (name != NULL && strcmp(name, "@project_id") == 0)
 		github_projects_changed();
-	if (name != NULL && strcmp(name, "@ai_state") == 0)
+	if (name != NULL && strcmp(name, "@ai_state") == 0) {
+		/* The card order needs when the AI state last changed. */
+		if (value != NULL && scope == OPTIONS_TABLE_WINDOW)
+			options_set_string(oo, "@ai_state_at", 0, "%lld",
+			    (long long)time(NULL));
 		github_ai_state_changed(target->s, value);
+	}
 	free(argument);
 	free(expanded);
 	free(name);
