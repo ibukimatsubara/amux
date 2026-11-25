@@ -2194,14 +2194,22 @@ todo_typing(struct client *c)
 	return (todo_project_id(s, &project_id) && !todo_preview_window(w));
 }
 
-/* Whether a client of the session other than this one is typing. */
+/*
+ * Whether a client of the session other than this one is in the card window it
+ * entered. A window opened by hand counts for every client at once, so it is
+ * left to each client's own todo_typing.
+ */
 static int
 todo_others_typing(struct session *s, struct client *except)
 {
 	struct client	*c;
 
+	if (s->curw == NULL)
+		return (0);
 	TAILQ_FOREACH(c, &clients, entry) {
-		if (c != except && c->session == s && todo_typing(c))
+		if (c != except && c->session == s &&
+		    (c->flags & CLIENT_TODO_WINDOW) &&
+		    s->curw->window->id == c->todo_window)
 			return (1);
 	}
 	return (0);

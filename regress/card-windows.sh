@@ -311,9 +311,17 @@ wait_for 'screen | grep -q "More"' "the new GitHub card is not shown"
 sleep 0.2
 [ "$(current '#{window_id}')" = "$MANUAL" ] ||
 	fail "a card update switched away from the window opened by hand"
+# C-] goes back to the board even with another terminal attached.
+$OUTER new-session -d -s other -x 160 -y 16 "$INNER attach -r -t proj" ||
+	exit 1
+wait_for '[ "$($INNER list-clients -t proj | wc -l)" -eq 2 ]' \
+	"the second terminal did not attach"
 keys C-]
 wait_for '[ "$(current '"'"'#{window_id}'"'"')" != "$MANUAL" ]' \
 	"C-] did not go back to the board from the window opened by hand"
+$OUTER kill-session -t other
+wait_for '[ "$($INNER list-clients -t proj | wc -l)" -eq 1 ]' \
+	"the second terminal did not detach"
 $INNER kill-window -t "$MANUAL" || fail "kill-window failed"
 
 # On the board, the paste key does not reach the window on the right; after
@@ -325,6 +333,8 @@ wait_for '[ "$(shown)" = "todo $ID" ]' "the TODO's window is not on the right"
 $INNER set-buffer "pasted" || fail "set-buffer failed"
 keys C-b ]
 typed pasted && fail "the paste key on the board reached the window"
+keys C-b C-b
+typed "$(printf '\002')" && fail "send-prefix on the board reached the window"
 keys Enter
 keys C-b ]
 wait_for 'typed pasted' "the paste key does not reach the entered window"
