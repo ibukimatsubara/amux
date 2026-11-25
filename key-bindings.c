@@ -227,7 +227,7 @@ key_bindings_get_client(struct client *c, struct key_table *table, key_code key)
 
 	bd = key_bindings_get(table, key);
 	if (bd != NULL && (bd->flags & KEY_BINDING_TODO) &&
-	    (c->flags & CLIENT_TODO_WINDOW))
+	    todo_typing(c))
 		return (NULL);
 	return (bd);
 }

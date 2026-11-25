@@ -127,7 +127,8 @@ lines = sys.stdin.read().splitlines()
 head = next(l for l in lines if "TODO" in l and "実装" in l)
 start = head.index("実装")
 card = next(l for l in lines if "longtitle" in l)
-rest = card[start:]
+# The right side may show the selected card; only the board counts.
+rest = card[start:].split("\u2502")[0]
 if re.search("[a-z]", rest):
 	sys.exit("card spills into the next column: %r" % card)
 ' || fail "a long title is not cut at its column"

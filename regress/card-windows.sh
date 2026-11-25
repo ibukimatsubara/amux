@@ -42,7 +42,7 @@ FAKE_PID=
 cat >"$DIR/bin/claude" <<EOF
 #!/bin/sh
 pwd -P >"$HOME/cwd-\$\$"
-stty -echo
+stty -echo -icanon min 1
 exec cat >>"$HOME/in-\$\$"
 EOF
 chmod +x "$DIR/bin/claude"
@@ -182,7 +182,7 @@ wait_for '$INNER has-session -t proj 2>/dev/null' "no proj session"
 
 # The project session has no plain shell: its only window runs no process.
 [ "$(windows)" -eq 1 ] || fail "a new project session has more than one window"
-[ "$(current '#{pane_pid}')" = 0 ] || fail "the project session runs a shell"
+[ -z "$(current '#{pane_pid}')" ] || fail "the project session runs a shell"
 
 $OUTER new-session -d -s outer -x 160 -y 16 "$INNER attach -t proj" || exit 1
 $OUTER set -g status off || exit 1
@@ -211,7 +211,7 @@ keys C-]
 # the details, and other keys do not reach the window.
 keys j
 wait_for 'right | grep -q "second todo"' "j did not show the second TODO"
-[ "$(current '#{pane_pid}')" = 0 ] || fail "the details are not in the empty window"
+[ -z "$(current '#{pane_pid}')" ] || fail "the details are not in the empty window"
 keys k
 wait_for '[ "$(shown)" = "todo $ID" ]' "k did not show the first TODO's window"
 keys -l "xyz"

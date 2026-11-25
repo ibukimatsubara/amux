@@ -993,6 +993,9 @@ format_cb_current_path(struct format_tree *ft)
 	if (wp == NULL)
 		return (NULL);
 
+	/* An empty pane has no process; it stays in the folder it was made in. */
+	if ((wp->flags & PANE_EMPTY) && wp->cwd != NULL)
+		return (xstrdup(wp->cwd));
 	cwd = osdep_get_cwd(wp->fd);
 	if (cwd == NULL)
 		return (NULL);
