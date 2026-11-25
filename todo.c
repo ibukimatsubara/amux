@@ -1846,6 +1846,21 @@ todo_accent(void)
 	return (colour_fromstring(todo_colour(TODO_ROLE_ACCENT)));
 }
 
+/*
+ * Whether the line between the board and the window is in the accent: in the
+ * window, or as the right line of the last column on the board.
+ */
+int
+todo_side_line_accent(struct client *c)
+{
+	int64_t	project_id;
+
+	if (todo_typing(c))
+		return (1);
+	return (todo_project_id(c->session, &project_id) && !todo_ops(c) &&
+	    c->todo_column == TODO_COLUMNS - 1);
+}
+
 /* The header over a card's agent pane: the AI mark, agent and title. */
 char *
 todo_agent_header(struct client *c, struct window_pane *wp, struct session *s)

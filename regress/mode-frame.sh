@@ -293,7 +293,15 @@ wait_for '[ "$(fg_of "$HEAD" 実装)" = "$ACCENT" ]' \
 	fail "the old column left line stays accented after l"
 [ "$(bar_fg "$HEAD" 3)" = "$ACCENT" ] ||
 	fail "the new column right line is not accented after l"
-keys h
+
+# The last column's right line is the line to the agent pane: it is part of
+# the outline when that column is selected.
+keys l l
+wait_for '[ "$(fg_of "$HEAD" 承認済み)" = "$ACCENT" ]' \
+	"the outline does not reach the last column"
+[ "$(bar_fg "$HEAD" 5)" = "$ACCENT" ] ||
+	fail "the last column has no right line in the outline"
+keys h h h
 
 # In the agent pane: the agent pane is outlined, the board is not.
 keys Enter

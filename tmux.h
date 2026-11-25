@@ -4519,6 +4519,7 @@ char		*todo_agent_header(struct client *, struct window_pane *,
 		     struct session *);
 char		*todo_mode_status(struct client *);
 int		 todo_accent(void);
+int		 todo_side_line_accent(struct client *);
 
 /* schedule.c */
 void		 schedule_start(void);
