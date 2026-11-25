@@ -276,6 +276,12 @@ screen | grep -q "^│TODO" || fail "there is no line down the left edge"
 	fail "the line to the agent pane is accented on the board"
 [ "$(char_fg '^─' 4)" = "$ACCENT" ] ||
 	fail "the line over the selected column is not accented"
+
+# The column lines run down to the bottom line, also under the last card.
+EMPTY='^│ +│ +│ +│ +│'
+screen | grep -Eq "$EMPTY" || fail "the column lines stop under the last card"
+[ "$(bar_fg "$EMPTY" 1)" = "$ACCENT" ] ||
+	fail "the outline stops under the last card"
 [ "$(char_fg '^─' 100)" = "$ACCENT" ] &&
 	fail "the line over the other columns is accented"
 

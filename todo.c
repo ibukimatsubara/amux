@@ -1729,6 +1729,11 @@ todo_get(struct client *c, struct session *s)
 			while (line < rows - 1) {
 				evbuffer_add(buffer, "#[nl]",
 				    strlen("#[nl]"));
+				for (j = 0; j < TODO_COLUMNS; j++) {
+					todo_add_separator(buffer, frame &&
+					    (j == column || j == column + 1));
+					todo_pad(buffer, 0, columns[j]);
+				}
 				line++;
 			}
 			evbuffer_add(buffer, "#[nl]", strlen("#[nl]"));
