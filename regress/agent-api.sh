@@ -195,6 +195,8 @@ $AMUX session stop "$SID" --json | check "d['id'] == '$SID'" ||
 	fail "session stop failed"
 wait_for 'grep -q "$(printf "\033")" "$HOME/in-$PID"' "stop did not press Escape"
 $AMUX has-session -t "$SID" 2>/dev/null || fail "stop closed the conversation"
+$AMUX session show "$SID" --json | check "d['ai'] is None" ||
+	fail "the stopped conversation still shows an AI state"
 
 # --- errors ---
 

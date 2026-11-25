@@ -417,6 +417,8 @@ static void	todo_pad(struct evbuffer *, u_int, u_int);
 static void	todo_add_heading(struct evbuffer *, const char *, u_int);
 static char	*todo_json_escape(const char *);
 static void printflike(1, 2) todo_send(const char *, ...);
+static void printflike(2, 3) todo_api_add_text(struct evbuffer *, const char *,
+		    ...);
 static void	todo_send_add(int64_t, const char *);
 static void	todo_send_status(int64_t, enum todo_status);
 static void	todo_send_card_state(int64_t, int, int64_t, const char *);
@@ -5623,12 +5625,24 @@ todo_api_session_stop(struct cmdq_item *item, struct api_call *call)
 {
 	struct winlink		*wl;
 	struct window_pane	*wp;
+	struct options		*oo;
+	struct options_entry	*o;
+	char			*old;
 
 	if ((wl = todo_api_session(item, call)) == NULL)
 		return;
 	wp = wl->window->active;
 	if (wp->fd != -1 && (~wp->flags & PANE_INPUTOFF))
 		bufferevent_write(wp->event, "\033", 1);
+	/* Claude Code runs no hook when interrupted, so clear the state here. */
+	oo = wl->window->options;
+	if ((o = options_get_only(oo, "@ai_state")) != NULL) {
+		old = xstrdup(options_get_string(oo, "@ai_state"));
+		options_remove_or_default(o, NULL, NULL);
+		window_ai_state_changed(oo, wl->session, wl->window, old, NULL,
+		    1);
+		free(old);
+	}
 	todo_api_add_session(call->json, wl, 0);
 	todo_api_add_text(call->text, "@%u", wl->window->id);
 }
