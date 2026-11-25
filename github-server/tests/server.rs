@@ -1089,3 +1089,16 @@ fn cards_say_whether_the_repo_has_been_read() {
     let r = s.conn.wait_until("card", |r| card(r, 1).is_some());
     assert_eq!(r["loaded"], true, "{r}");
 }
+
+#[test]
+fn cards_carry_their_last_update() {
+    let mut s = setup(&[("me", "tok")], &["tok"]);
+    s.gh.with(|f| {
+        f.issues = vec![issue(1, "OPEN", T1)];
+        f.prs = vec![pr(10, "OPEN", false, Value::Null, "", &[], T2)];
+    });
+    s.conn.sync();
+    let r = s.conn.wait_until("2 cards", |r| r["cards"].as_array().unwrap().len() == 2);
+    assert_eq!(card(&r, 1).unwrap()["updated_at"], T1, "{r}");
+    assert_eq!(card(&r, 10).unwrap()["updated_at"], T2, "{r}");
+}
