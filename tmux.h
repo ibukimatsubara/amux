@@ -4543,6 +4543,7 @@ struct json_node	*json_parse_extended(const char *, char **);
 void			 json_destroy_node(struct json_node *);
 char			*json_decode_string(const char *);
 char			*json_to_string(struct json_node *);
+char			*json_to_string_pretty(struct json_node *);
 struct json_node	*json_find(struct json_node *, const char *);
 struct json_node	*json_array_first(struct json_node *);
 struct json_node	*json_array_next(struct json_node *);
@@ -4567,5 +4568,11 @@ struct json_node	*json_add_object(struct json_node *, const char *);
 struct json_node	*json_add_array(struct json_node *, const char *);
 struct json_node	*json_add_string(struct json_node *, const char *,
 			     const char *);
+void			 json_set_string(struct json_node *, const char *,
+			     const char *);
+void			 json_set_number(struct json_node *, const char *,
+			     int64_t);
+void			 json_set_boolean(struct json_node *, const char *,
+			     int);
 
 #endif /* TMUX_H */
