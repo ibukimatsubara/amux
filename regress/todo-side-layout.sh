@@ -141,7 +141,7 @@ import re, sys
 want = sys.argv[1]
 for l in sys.stdin.read().splitlines():
 	if "TODO" in l and "実装" in l:
-		pat = "\x1b\\[(?:[0-9;]*;)?7(?:;[0-9;]*)?m[^\x1b]*" + want
+		pat = "\x1b\\[(?:[0-9;]*;)?(?:4[0-7]|10[0-7]|48;[25];[0-9;]+)m[^\x1b]*" + want
 		sys.exit(0 if re.search(pat, l) else 1)
 sys.exit(1)
 ' "$1"
@@ -169,8 +169,21 @@ wait_list 1 '"title":"task 13","status":"doing"'
 i=0
 until $OUTER capture-pane -ept outer | python3 -c '
 import re, sys
-sys.exit(0 if any(re.search("\x1b\\[(?:[0-9;]*;)?7(?:;[0-9;]*)?m[^\x1b]*task 12", l)
-    for l in sys.stdin.read().splitlines()) else 1)
+# task 12 has a background colour set before it and not reset in between.
+def selected(l):
+    i = l.find("task 12")
+    if i < 0:
+        return False
+    codes = re.findall("\x1b\\[([0-9;]*)m", l[:i])
+    bg = False
+    for c in codes:
+        for p in c.split(";"):
+            if p in ("0", "", "49"):
+                bg = False
+            elif re.fullmatch("4[0-7]|10[0-7]|48", p):
+                bg = True
+    return bg
+sys.exit(0 if any(selected(l) for l in sys.stdin.read().splitlines()) else 1)
 '; do
 	[ "$i" -lt 40 ] || fail "the selected task 12 is not shown after Space"
 	sleep 0.05

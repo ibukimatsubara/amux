@@ -196,7 +196,7 @@ card_windows()
 # The line $2 lines below the first line with $1, on the board only.
 below()
 {
-	screen | sed 's/│.*//' | awk -v want="$1" -v n="$2" '
+	screen | sed 's/│[^│]*$//' | awk -v want="$1" -v n="$2" '
 		found == 0 && index($0, want) { found = NR }
 		found && NR == found + n { print; exit }'
 }

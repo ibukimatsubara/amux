@@ -194,7 +194,7 @@ $TEST_AMUX_TODO set "$D" done >/dev/null || fail "set failed"
 # The board, without the right side.
 board()
 {
-	screen | sed 's/│.*//'
+	screen | sed 's/│[^│]*$//'
 }
 
 # The TODO titles from top to bottom.

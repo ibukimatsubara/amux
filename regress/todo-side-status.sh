@@ -122,7 +122,7 @@ $OUTER new-session -d -s outer -x 120 -y 16 \
 $OUTER set -g status off || exit 1
 
 wait_screen "first task"
-screen | head -3 | grep "TODO" | grep "実装" | grep "レビュー" | \
+screen | head -5 | grep "TODO" | grep "実装" | grep "レビュー" | \
 	grep -q "承認済み" || fail "the four column headings are not shown"
 screen | cut -c1-30 | grep -q "first task" || fail "TODO is not on the left"
 screen | grep -q "other task" && fail "another project's TODO is shown"
