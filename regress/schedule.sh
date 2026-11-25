@@ -196,7 +196,7 @@ card_windows()
 # The line $2 lines below the first line with $1, on the board only.
 below()
 {
-	screen | sed 's/│.*//' | awk -v want="$1" -v n="$2" '
+	screen | sed 's/│[^│]*$//' | awk -v want="$1" -v n="$2" '
 		found == 0 && index($0, want) { found = NR }
 		found && NR == found + n { print; exit }'
 }
@@ -235,11 +235,11 @@ EOF
 # Cards that are there when amux starts do not start a schedule.
 cards "$(gh 10 pr "Old pr" review review_waiting me true "")"
 
-$INNER new-session -d -s main -x 160 -y 30 "exec sleep 100" || exit 1
+$INNER new-session -d -s main -x 170 -y 30 "exec sleep 100" || exit 1
 $INNER set -g status-interval 0 || exit 1
 $INNER project add "$HOME/proj" || fail "project add failed"
 wait_for '$INNER has-session -t proj 2>/dev/null' "no proj session"
-$OUTER new-session -d -s outer -x 160 -y 30 "$INNER attach -t proj" || exit 1
+$OUTER new-session -d -s outer -x 170 -y 30 "$INNER attach -t proj" || exit 1
 $OUTER set -g status off || exit 1
 wait_for 'screen | grep -q "Old pr"' "the cards are not shown"
 sleep 0.5
@@ -328,7 +328,7 @@ prompts | grep -q "^now$" || fail "the time schedule did not decode \\n in its p
 # With no schedules.json, amux writes the six default schedules, all off.
 $INNER kill-server
 rm -f "$HOME/.config/amux/schedules.json"
-$INNER new-session -d -s main -x 160 -y 30 "exec sleep 100" || exit 1
+$INNER new-session -d -s main -x 170 -y 30 "exec sleep 100" || exit 1
 wait_for '[ -f "$HOME/.config/amux/schedules.json" ]' "the default schedules.json was not written"
 python3 - "$HOME/.config/amux/schedules.json" <<'EOF' || fail "the default schedules are not six and all off"
 import json, sys

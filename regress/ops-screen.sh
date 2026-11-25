@@ -207,8 +207,9 @@ selected()
 {
 	$OUTER capture-pane -ept outer | python3 -c '
 import re, sys
-on = "\x1b\\[(?:[0-9;]*;)?7(?:;[0-9;]*)?m"
-off = "\x1b\\[(?:0|27)?m"
+# The selected card has a background colour until it is reset.
+on = "\x1b\\[(?:[0-9;]*;)?(?:4[0-7]|10[0-7]|48;[25];[0-9;]+)m"
+off = "\x1b\\[(?:0|49)?m"
 for m in re.finditer(on + "(.*?)(?:" + off + "|$)", sys.stdin.read(), re.M):
     print(re.sub("\x1b\\[[0-9;]*m", "", m.group(1)))
 '

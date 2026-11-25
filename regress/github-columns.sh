@@ -148,6 +148,10 @@ screen | python3 -c '
 import sys
 lines = sys.stdin.read().splitlines()
 head = next(l for l in lines if "TODO" in l and "実装" in l)
+# Only the board counts: cut each line where the agent pane starts.
+cut = head.rfind("\u2502")
+lines = [l[:cut] for l in lines]
+head = head[:cut]
 cols = [head.index(h) for h in ("TODO", "実装", "レビュー", "承認済み")]
 def col(text):
     for l in lines:
@@ -173,7 +177,7 @@ keys l l l
 $OUTER capture-pane -ept outer | grep "#11" | python3 -c '
 import re, sys
 line = sys.stdin.read()
-sys.exit(0 if re.search("\x1b\\[(?:[0-9;]*;)?7(?:;[0-9;]*)?m[^\x1b]*#11", line) else 1)
+sys.exit(0 if re.search("\x1b\\[(?:[0-9;]*;)?(?:4[0-7]|10[0-7]|48;[25];[0-9;]+)m[^\x1b]*#11", line) else 1)
 ' || fail "the selected GitHub card is not highlighted"
 keys m
 wait_for 'screen | grep -q "マージ"' "m does not open the action menu"

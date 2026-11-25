@@ -4490,7 +4490,7 @@ void		 amux_dialog_open(struct client *, const char *,
 void		 todo_start(void);
 char		*todo_self_path(void);
 char		*todo_sibling_path(const char *);
-void		 todo_reload_settings(void);
+void		 todo_reload_settings(struct client *);
 void		 todo_add_project(const char *);
 void		 todo_add(int64_t, const char *);
 void		 todo_cards_changed(int64_t, int);
@@ -4514,6 +4514,8 @@ char		*todo_project_path(struct client *, const char *);
 char		*todo_project_tabs(struct client *, struct session *);
 u_int		 todo_width(struct client *);
 char		*todo_get(struct client *, struct session *);
+char		*todo_header(void);
+char		*todo_agent_header(struct window_pane *, struct session *);
 
 /* schedule.c */
 void		 schedule_start(void);
