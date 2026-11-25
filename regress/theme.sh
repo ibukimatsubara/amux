@@ -187,10 +187,11 @@ esc()
 	$OUTER capture-pane -ept outer
 }
 
-# The line of the screen, with its escapes, that has $1.
+# The board line of the screen, with its escapes, that has $1 (not the header
+# over the agent pane, which has the card title too).
 esc_line()
 {
-	esc | grep -F -- "$1" | head -1
+	esc | grep -F -- "$1" | grep -v claude | head -1
 }
 
 # Columns are split by thin vertical lines, not boxes.
