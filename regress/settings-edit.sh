@@ -3,7 +3,9 @@
 # The settings screen picks the default agent (#58) and creates and edits
 # schedules (#52): on 表示, Enter on 既定のエージェント moves to the next agent
 # and saves it; on スケジュール, e edits the selected schedule and a adds one,
-# each in $EDITOR, saved to schedules.json when the editor exits.
+# each in $EDITOR, saved to schedules.json when the editor exits. An editor
+# that changes nothing or fails saves nothing, and an edit that loading would
+# discard is not saved and says why.
 
 PATH=/bin:/usr/bin
 TERM=screen
@@ -47,7 +49,7 @@ EOF
 done
 # An editor for one schedule: the existing one gets a new prompt, a new one a
 # name and a prompt.
-cat >"$DIR/bin/edit-schedule" <<'EOF'
+cat >"$DIR/bin/edit-normal" <<'EOF'
 #!/bin/sh
 exec python3 -c '
 import json, sys
@@ -61,7 +63,41 @@ else:
 json.dump(s, open(path, "w"), ensure_ascii=False)
 ' "$1"
 EOF
-chmod +x "$DIR/bin/edit-schedule"
+chmod +x "$DIR/bin/edit-normal"
+cp "$DIR/bin/edit-normal" "$DIR/bin/edit-schedule"
+# An editor that closes without changing the file.
+cat >"$DIR/bin/edit-unchanged" <<'EOF'
+#!/bin/sh
+touch "$HOME/editor-ran"
+EOF
+chmod +x "$DIR/bin/edit-unchanged"
+# An editor that changes the file and then fails.
+cat >"$DIR/bin/edit-fail" <<'EOF'
+#!/bin/sh
+python3 -c '
+import json, sys
+path = sys.argv[1]
+s = json.load(open(path))
+s["prompt"] = "failed"
+json.dump(s, open(path, "w"), ensure_ascii=False)
+' "$1"
+touch "$HOME/editor-ran"
+exit 1
+EOF
+chmod +x "$DIR/bin/edit-fail"
+# An editor that removes the prompt loading needs.
+cat >"$DIR/bin/edit-no-prompt" <<'EOF'
+#!/bin/sh
+python3 -c '
+import json, sys
+path = sys.argv[1]
+s = json.load(open(path))
+s.pop("prompt", None)
+json.dump(s, open(path, "w"), ensure_ascii=False)
+' "$1"
+touch "$HOME/editor-ran"
+EOF
+chmod +x "$DIR/bin/edit-no-prompt"
 EDITOR=$DIR/bin/edit-schedule
 export EDITOR
 PATH=$DIR/bin:$PATH
@@ -84,6 +120,11 @@ cleanup()
 	rm -rf "$DIR"
 }
 trap cleanup 0 1 15
+
+use_editor()
+{
+	cp "$DIR/bin/$1" "$DIR/bin/edit-schedule" || exit 1
+}
 
 wait_for()
 {
@@ -214,5 +255,54 @@ wait_for '[ "$(jq_ "$CONF/schedules.json" "len(j[\"schedules\"])")" = 2 ]' \
 [ "$(jq_ "$CONF/schedules.json" "j[\"schedules\"][1][\"name\"]")" = added ] ||
 	fail "the added schedule is not the one from the editor"
 wait_for 'screen | grep -q "added"' "the added schedule is not listed"
+
+# a with an editor that changes nothing adds nothing.
+use_editor edit-unchanged
+rm -f "$HOME/editor-ran"
+keys a
+wait_for '[ -f "$HOME/editor-ran" ]' "the unchanged editor did not run"
+sleep 0.2
+[ "$(jq_ "$CONF/schedules.json" "len(j[\"schedules\"])")" = 2 ] ||
+	fail "a added a schedule the editor did not change"
+
+# An editor that fails saves nothing, even after changing the file.
+use_editor edit-fail
+rm -f "$HOME/editor-ran"
+keys e
+wait_for 'screen | grep -q "the editor failed"' \
+	"a failed editor did not show a reason"
+[ "$(jq_ "$CONF/schedules.json" "j[\"schedules\"][1][\"prompt\"]")" = new ] ||
+	fail "a failed editor saved its changes"
+path=$(screen | grep -o '/tmp/amux-schedule\.[A-Za-z0-9]*' | tail -1)
+[ -n "$path" ] && [ -f "$path" ] ||
+	fail "the failed editor's edit has no temporary file"
+rm -f "$path"
+
+# An edit loading would discard (no prompt) is not saved; the reason and the
+# kept temporary file are shown.
+use_editor edit-no-prompt
+rm -f "$HOME/editor-ran"
+keys e
+wait_for 'screen | grep -q "no prompt"' \
+	"an edit with no prompt did not show a reason"
+[ "$(jq_ "$CONF/schedules.json" "j[\"schedules\"][1][\"prompt\"]")" = new ] ||
+	fail "an edit with no prompt was saved"
+path=$(screen | grep -o '/tmp/amux-schedule\.[A-Za-z0-9]*' | tail -1)
+[ -n "$path" ] && [ -f "$path" ] ||
+	fail "the edit that was not saved has no temporary file"
+rm -f "$path"
+
+# With no schedules, a on the left category still adds one.
+cat >"$CONF/schedules.json" <<'EOF'
+{"schedules": []}
+EOF
+$INNER reload-settings || fail "reload-settings failed"
+wait_for '! screen | grep -q "夜の点検"' "the empty schedules.json is not shown"
+use_editor edit-normal
+keys h a
+wait_for '[ "$(jq_ "$CONF/schedules.json" "len(j[\"schedules\"])")" = 1 ]' \
+	"a did not add a schedule when there were none"
+[ "$(jq_ "$CONF/schedules.json" "j[\"schedules\"][0][\"name\"]")" = added ] ||
+	fail "the schedule added from an empty file is not the one from the editor"
 
 exit 0

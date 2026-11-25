@@ -5706,16 +5706,19 @@ todo_settings_next_agent(void)
 }
 
 /*
- * A schedule being edited in $EDITOR: the temporary file, the place of the
- * schedule it replaces, and whether it is a new schedule to add on the end.
+ * A schedule being edited in $EDITOR: the temporary file the editor opens,
+ * its original contents (to tell an edit from an unchanged file), the place of
+ * the schedule it replaces, and whether it is a new schedule to add.
  */
 struct todo_schedule_edit {
-	char	*path;
-	u_int	 index;
-	int	 add;
+	struct client	*c;
+	char		*path;
+	char		*text;
+	u_int		 index;
+	int		 add;
 };
 
-/* Write text to a temporary file for the editor; NULL on failure. */
+/* Write text to a temporary file; NULL on failure. */
 static char *
 todo_schedule_temp(const char *text)
 {
@@ -5739,36 +5742,6 @@ todo_schedule_temp(const char *text)
 	return (path);
 }
 
-/* Read back the edited schedule and save or add it, then show the result. */
-static enum cmd_retval
-todo_schedule_edit_done(__unused struct cmdq_item *item, void *data)
-{
-	struct todo_schedule_edit	*ed = data;
-	char				*json, *error = NULL;
-	int				 ok;
-
-	json = todo_read_file(ed->path);
-	unlink(ed->path);
-	if (json == NULL)
-		todo_settings_message(
-		    "the edited schedule is not readable");
-	else {
-		if (ed->add)
-			ok = schedule_add_json(json, &error);
-		else
-			ok = schedule_set_json(ed->index, json, &error);
-		if (!ok)
-			todo_settings_message(error == NULL ?
-			    "the schedule was not saved" : error);
-		free(error);
-		free(json);
-	}
-	free(ed->path);
-	free(ed);
-	todo_redraw_clients();
-	return (CMD_RETURN_NORMAL);
-}
-
 /* The JSON of the skeleton added schedules start from. */
 static const char todo_schedule_template[] =
 "{\n"
@@ -5780,64 +5753,138 @@ static const char todo_schedule_template[] =
 "}\n";
 
 /*
- * Edit one schedule, or add a new one, in $EDITOR in a popup. The save runs
- * after the editor exits, as display-popup waits for its pane.
+ * Save or add the edited schedule. The temporary file stays while a save
+ * fails, so the edit is not lost and its path can be shown.
+ */
+static void
+todo_schedule_edit_done(char *buf, __unused size_t len, void *data)
+{
+	struct todo_schedule_edit	*ed = data;
+	char				*json, *error = NULL, *message;
+	int				 ok, changed;
+
+	json = todo_read_file(ed->path);
+	if (buf == NULL) {
+		changed = (json != NULL &&
+		    strcmp(json, ed->text) != 0);
+		if (changed) {
+			xasprintf(&message, "the editor failed; the schedule "
+			    "was not saved; the edited schedule is in %s",
+			    ed->path);
+			todo_settings_message(message);
+			free(message);
+		} else {
+			unlink(ed->path);
+			todo_settings_message(
+			    "the editor failed; the schedule was not saved");
+		}
+		goto out;
+	}
+	if (json == NULL) {
+		xasprintf(&message,
+		    "the edited schedule is not readable; it is in %s",
+		    ed->path);
+		todo_settings_message(message);
+		free(message);
+		goto out;
+	}
+	if (strcmp(json, ed->text) == 0) {
+		unlink(ed->path);
+		goto out;
+	}
+	if (ed->add)
+		ok = schedule_add_json(json, &error);
+	else
+		ok = schedule_set_json(ed->index, json, &error);
+	if (ok != 0) {
+		xasprintf(&message, "%s; the edited schedule is in %s",
+		    error == NULL ? "the schedule was not saved" : error,
+		    ed->path);
+		todo_settings_message(message);
+		free(message);
+	} else
+		unlink(ed->path);
+	free(error);
+
+out:
+	free(json);
+	free(ed->path);
+	free(ed->text);
+	free(ed);
+	todo_redraw_clients();
+}
+
+/* Open $EDITOR on one schedule, or a new one, after the key has returned. */
+static enum cmd_retval
+todo_schedule_edit_start(__unused struct cmdq_item *item, void *data)
+{
+	struct todo_schedule_edit	*ed = data;
+	struct client			*c = ed->c;
+	const char			*editor;
+	char				*command, *editor_arg, *path_arg;
+
+	if ((c->flags & CLIENT_DEAD) || c->session == NULL) {
+		free(ed);
+		server_client_unref(c);
+		return (CMD_RETURN_NORMAL);
+	}
+	if (ed->add)
+		ed->text = xstrdup(todo_schedule_template);
+	else if ((ed->text = schedule_get_json(ed->index)) == NULL) {
+		todo_settings_message("the schedule is not readable");
+		goto fail;
+	}
+	if ((ed->path = todo_schedule_temp(ed->text)) == NULL) {
+		todo_settings_message("a temporary file could not be made");
+		goto fail;
+	}
+	if ((editor = getenv("EDITOR")) == NULL || *editor == '\0')
+		editor = "vi";
+	/*
+	 * Edit our temporary file, not the one spawn_editor makes: the extra
+	 * path spawn_editor appends is only the shell's $2.
+	 */
+	path_arg = args_escape(ed->path);
+	editor_arg = args_escape(editor);
+	xasprintf(&command, "sh -c 'eval \"$1 \\\"$0\\\"\"' %s %s",
+	    path_arg, editor_arg);
+	free(path_arg);
+	free(editor_arg);
+	if (spawn_editor(c, ed->text, strlen(ed->text), command,
+	    todo_schedule_edit_done, ed) == NULL) {
+		free(command);
+		unlink(ed->path);
+		todo_settings_message("the editor could not be opened");
+		goto fail;
+	}
+	free(command);
+	ed->c = NULL;
+	server_client_unref(c);
+	return (CMD_RETURN_NORMAL);
+
+fail:
+	free(ed->path);
+	free(ed->text);
+	free(ed);
+	server_client_unref(c);
+	return (CMD_RETURN_NORMAL);
+}
+
+/*
+ * Edit one schedule, or add a new one, in $EDITOR on a later queue turn, so
+ * the key returns before schedules.json is read or a file is written.
  */
 static void
 todo_schedule_edit(struct client *c, u_int index, int add)
 {
 	struct todo_schedule_edit	*ed;
-	struct args_value		*values;
-	struct cmd_parse_result		*pr;
-	const char			*editor;
-	const char			*argv[7];
-	char				*command, *path, *text;
 
-	if (add)
-		text = xstrdup(todo_schedule_template);
-	else if ((text = schedule_get_json(index)) == NULL) {
-		todo_settings_message("the schedule is not readable");
-		return;
-	}
-	path = todo_schedule_temp(text);
-	free(text);
-	if (path == NULL) {
-		todo_settings_message("a temporary file could not be made");
-		return;
-	}
-
-	if ((editor = getenv("EDITOR")) == NULL || *editor == '\0')
-		editor = "vi";
-	xasprintf(&command, "%s %s", editor, path);
-
-	argv[0] = "display-popup";
-	argv[1] = "-E";
-	argv[2] = "-w";
-	argv[3] = "90%";
-	argv[4] = "-h";
-	argv[5] = "90%";
-	argv[6] = command;
-	values = args_from_vector(7, (char **)argv);
-	pr = cmd_parse_from_arguments(values, 7, NULL);
-	args_free_values(values, 7);
-	free(values);
-	if (pr->status != CMD_PARSE_SUCCESS) {
-		free(pr->error);
-		free(command);
-		unlink(path);
-		free(path);
-		todo_settings_message("the editor could not be opened");
-		return;
-	}
-	cmdq_append(c, cmdq_get_command(pr->cmdlist, NULL));
-	cmd_list_free(pr->cmdlist);
-
-	ed = xmalloc(sizeof *ed);
-	ed->path = path;
+	ed = xcalloc(1, sizeof *ed);
+	ed->c = c;
 	ed->index = index;
 	ed->add = add;
-	cmdq_append(c, cmdq_get_callback(todo_schedule_edit_done, ed));
-	free(command);
+	c->references++;
+	cmdq_append(c, cmdq_get_callback(todo_schedule_edit_start, ed));
 }
 
 /* Move the selected project along the project row; amux-todo follows. */
@@ -5995,7 +6042,10 @@ todo_settings_key(struct client *c, key_code key)
 	if (key == '\033') {
 		c->todo_mode = TODO_MODE_BOARD;
 		todo_show_card(c);
-	} else if (!c->todo_settings_right) {
+	} else if (c->todo_settings_category == TODO_SETTINGS_SCHEDULES &&
+	    key == 'a')
+		todo_schedule_edit(c, 0, 1);
+	else if (!c->todo_settings_right) {
 		if (todo_is_action_key(TODO_ACTION_DOWN, key)) {
 			c->todo_settings_category = (c->todo_settings_category +
 			    1) % TODO_SETTINGS_COUNT;
@@ -6038,9 +6088,6 @@ todo_settings_key(struct client *c, key_code key)
 	else if (c->todo_settings_category == TODO_SETTINGS_SCHEDULES &&
 	    key == 'e')
 		todo_schedule_edit(c, rows[row].index, 0);
-	else if (c->todo_settings_category == TODO_SETTINGS_SCHEDULES &&
-	    key == 'a')
-		todo_schedule_edit(c, 0, 1);
 	else
 		handled = 0;
 	todo_settings_free(rows, n);
