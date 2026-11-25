@@ -4342,6 +4342,7 @@ __dead void printflike(1, 2) fatalx(const char *, ...);
 #define MENU_NOMOUSE 0x1
 #define MENU_TAB 0x2
 #define MENU_STAYOPEN 0x4
+#define MENU_FILTER 0x8
 struct menu	*menu_create(const char *);
 void		 menu_add_items(struct menu *, const struct menu_item *,
 		    struct cmdq_item *, struct client *,
@@ -4351,6 +4352,8 @@ void		 menu_add_item(struct menu *, const struct menu_item *,
 		    struct cmd_find_state *);
 void		 menu_free(struct menu *);
 void		 menu_get_size(struct menu *, enum box_lines, u_int *, u_int *);
+void		 menu_get_filter_size(struct menu *, enum box_lines, u_int *,
+		    u_int *);
 int		 menu_display(struct menu *, int, int, struct cmdq_item *,
 		    u_int, u_int, struct client *, enum box_lines, const char *,
 		    const char *, const char *, struct cmd_find_state *,
@@ -4440,6 +4443,10 @@ const char	*github_banner(struct session *);
 u_int		 github_card_count(struct session *, u_int);
 int		 github_card_at(struct session *, u_int, u_int,
 		     struct github_card *);
+
+/* amux-dialog.c */
+void		 amux_dialog_open(struct client *, const char *,
+		    char **, u_int, menu_choice_cb, void *);
 
 /* todo.c */
 void		 todo_start(void);

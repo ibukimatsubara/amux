@@ -1,7 +1,7 @@
 #!/bin/sh
 
-# With no registered project, amux opens the project picker on start. The
-# picker lists the repos from agent history and ~/Code, filters them as you
+# With no registered project, amux opens the project picker on start, as a
+# dialog in the middle of the window. The picker lists the repos from agent history and ~/Code, filters them as you
 # type (j and a type into the filter instead of driving the TODO side), and
 # Enter registers the folder, opens its session and moves the client there.
 # P opens the picker again; choosing a registered project only moves. A
@@ -33,7 +33,9 @@ DIR=$(cd "$DIR" && pwd -P)
 TMUX_TMPDIR=$DIR
 HOME=$DIR/home
 export TMUX_TMPDIR HOME
-for r in alpha beta gamma; do
+# The long name makes a row wider than the window beside the TODO side, so
+# the dialog has to shorten its rows to keep its right border on screen.
+for r in alpha beta gamma a-repository-with-a-name-long-enough-to-be-cut; do
 	mkdir -p "$HOME/Code/$r/.git"
 done
 mkdir -p "$HOME/.claude/projects/-x"
@@ -77,7 +79,8 @@ wait_for()
 
 wait_screen()
 {
-	wait_for 'screen | grep -q -- "$1"' "screen does not show: $1"
+	pat=$1
+	wait_for 'screen | grep -q -- "$pat"' "screen does not show: $1"
 }
 
 keys()
@@ -86,9 +89,27 @@ keys()
 	sleep 0.2
 }
 
-mode()
+TITLE="プロジェクトを開く"
+
+shown()
 {
-	$INNER display -p '#{pane_mode}'
+	screen | grep -q "$TITLE"
+}
+
+# The dialog's bottom border is as far from the window's right edge as its
+# left side is from the window's left edge (the TODO side is on the left).
+centred()
+{
+	screen | /usr/bin/python3 -c '
+import sys
+w = int(sys.argv[1])
+rows = sys.stdin.read().split("\n")
+for r in rows:
+    if "\u2514" in r and "\u2518" in r:
+        left = r.index("\u2514") - (240 - w)
+        right = 239 - r.rindex("\u2518")
+        sys.exit(0 if left > 0 and abs(left - right) <= 2 else 1)
+sys.exit(1)' "$($INNER display -p '#{window_width}')"
 }
 
 client_session()
@@ -105,16 +126,17 @@ $OUTER new-session -d -s outer -x 240 -y 30 "$INNER new-session -s main" ||
 	exit 1
 $OUTER set -g status off || exit 1
 
-wait_for '[ "$(mode)" = "project-mode" ]' "no picker on the first start"
+wait_for shown "no picker on the first start"
 wait_screen "beta"
 wait_screen "alpha"
 screen | grep -n "beta" | head -1 | cut -d: -f1 >"$DIR/b"
 screen | grep -n "alpha" | head -1 | cut -d: -f1 >"$DIR/a"
 [ "$(cat "$DIR/b")" -lt "$(cat "$DIR/a")" ] ||
 	fail "the repo from history is not above the ~/Code one"
+centred || fail "the picker is not in the middle of the window"
 
 keys -l "ja"
-[ "$(mode)" = "project-mode" ] || fail "typing left the picker"
+shown || fail "typing left the picker"
 screen | grep -q "ja" || fail "j and a did not go into the filter"
 keys BSpace BSpace
 keys -l "gam"
@@ -124,11 +146,11 @@ wait_for '[ "$(client_session)" = "gamma" ]' "client did not move to gamma"
 [ -n "$($INNER show -v -t gamma @project_id)" ] || fail "gamma has no @project_id"
 [ "$($INNER display -p -t gamma '#{pane_current_path}')" = "$HOME/Code/gamma" ] ||
 	fail "gamma session does not start in its folder"
-[ "$(mode)" = "" ] || fail "picker still open in gamma"
+shown && fail "picker still open in gamma"
 
 $INNER switch-client -t main || exit 1
 keys P
-wait_for '[ "$(mode)" = "project-mode" ]' "P did not open the picker"
+wait_for shown "P did not open the picker"
 keys -l "gam"
 keys Enter
 wait_for '[ "$(client_session)" = "gamma" ]' "client did not move back to gamma"
@@ -136,7 +158,7 @@ wait_for '[ "$(client_session)" = "gamma" ]' "client did not move back to gamma"
 
 $INNER new-session -d -s alpha "exec sleep 100" || exit 1
 keys P
-wait_for '[ "$(mode)" = "project-mode" ]' "P did not open the picker"
+wait_for shown "P did not open the picker"
 keys -l "alpha"
 keys Enter
 wait_for '[ "$(client_session)" = "alpha-2" ]' "no alpha-2 session for alpha"

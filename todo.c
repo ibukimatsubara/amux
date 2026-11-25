@@ -4,6 +4,7 @@
 
 #include <sys/types.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 
 #include <errno.h>
@@ -97,6 +98,7 @@ TAILQ_HEAD(todo_items, todo);
 struct todo_project {
 	int64_t			 project_id;
 	char			*name;
+	char			*dir;
 	struct todo_items	 todos;
 
 	RB_ENTRY(todo_project)	 entry;
@@ -121,6 +123,40 @@ static int			 todo_fd = -1;
 
 static char			**todo_pending_projects;
 static u_int			  todo_pending_project_count;
+
+/* A project folder the amux-todo server suggests for the picker. */
+struct todo_candidate {
+	char			*dir;
+	char			*name;
+	int			 history;
+};
+static struct todo_candidate	*todo_candidates;
+static u_int			 todo_candidate_count;
+
+enum todo_choice_type {
+	TODO_CHOICE_PROJECT,
+	TODO_CHOICE_HISTORY,
+	TODO_CHOICE_CODE
+};
+struct todo_choice {
+	enum todo_choice_type	 type;
+	char			*name;
+	char			*dir;
+};
+
+/* The folders behind the rows of an open picker, by row. */
+struct todo_picker_data {
+	struct client		 *c;
+	char			**dirs;
+	u_int			  n;
+};
+
+/* The client to move once the project chosen in the picker has a session. */
+static struct client		*todo_switch_client;
+static char			*todo_switch_dir;
+
+static int			 todo_picker_done;
+static struct events_sink	*todo_picker_sink;
 
 struct todo_add_data {
 	int64_t			 project_id;
@@ -166,7 +202,19 @@ static void	todo_flush_projects(void);
 static void	todo_spawn_server(void);
 static char	*todo_server_path(void);
 static void	todo_project_update(struct json_node *);
-static void	todo_ensure_session(int64_t, const char *, const char *);
+static struct session *todo_ensure_session(int64_t, const char *,
+		    const char *);
+static struct todo_project *todo_find_project_dir(const char *);
+static void	todo_candidates_update(struct json_node *);
+static struct todo_choice *todo_choices(u_int *);
+static void	todo_choose_project(struct client *, const char *);
+static void	todo_open_picker(struct client *);
+static void	todo_picker_callback(struct menu *, u_int, key_code, void *);
+static int	todo_has_projects(void);
+static int	todo_open_first_picker(void);
+static void	todo_picker_client_callback(const char *,
+		    struct event_payload *, void *);
+static void	todo_first_picker(void);
 static struct session *todo_find_project_session(int64_t);
 static void	todo_move(struct client *, int, int);
 static void	todo_cycle(struct client *);
@@ -180,10 +228,7 @@ static void	todo_back(struct client *);
 static void	todo_menu(struct client *);
 static void	todo_action(struct client *, const char *);
 static void	todo_prompt_add(struct client *);
-static void	todo_prompt_project(struct client *);
 static enum prompt_result todo_add_callback(struct client *, void *,
-		    const char *, enum prompt_key_result);
-static enum prompt_result todo_project_callback(struct client *, void *,
 		    const char *, enum prompt_key_result);
 static void	todo_add_free(void *);
 static void	todo_settings_defaults(void);
@@ -239,6 +284,7 @@ todo_clear(void)
 			free(t);
 		}
 		free(p->name);
+		free(p->dir);
 		free(p);
 	}
 }
@@ -775,25 +821,40 @@ todo_find_project_session(int64_t project_id)
 	return (NULL);
 }
 
-static void
+static struct todo_project *
+todo_find_project_dir(const char *dir)
+{
+	struct todo_project	*p;
+
+	RB_FOREACH(p, todo_projects, &todo_projects) {
+		if (p->dir != NULL && strcmp(p->dir, dir) == 0)
+			return (p);
+	}
+	return (NULL);
+}
+
+static struct session *
 todo_ensure_session(int64_t project_id, const char *name, const char *dir)
 {
 	struct session		*s;
 	struct options		*oo;
 	struct environ		*env;
 	struct spawn_context	 sc = { 0 };
-	char			*cause = NULL, *sname;
+	char			*cause = NULL, *base, *sname;
+	u_int			 n;
 
 	if (project_id < 1 || *name == '\0' || *dir == '\0')
-		return;
-	if (todo_find_project_session(project_id) != NULL)
-		return;
-	if ((sname = clean_name(name, 0)) == NULL)
-		return;
-	if (session_find(sname) != NULL) {
+		return (NULL);
+	if ((s = todo_find_project_session(project_id)) != NULL)
+		return (s);
+	if ((base = clean_name(name, 0)) == NULL)
+		return (NULL);
+	sname = xstrdup(base);
+	for (n = 2; session_find(sname) != NULL; n++) {
 		free(sname);
-		return;
+		xasprintf(&sname, "%s-%u", base, n);
 	}
+	free(base);
 
 	oo = options_create(global_s_options);
 	env = environ_create();
@@ -807,16 +868,19 @@ todo_ensure_session(int64_t project_id, const char *name, const char *dir)
 	if (spawn_window(&sc, &cause) == NULL) {
 		session_destroy(s, 0, __func__);
 		free(cause);
-		return;
+		return (NULL);
 	}
 	events_fire_session("session-created", s);
 	server_redraw_session_group(s);
+	return (s);
 }
 
 static void
 todo_project_update(struct json_node *project)
 {
 	struct todo_project	*p;
+	struct session		*s;
+	struct client		*c;
 	const char		*name, *dir;
 	char			*name_copy, *dir_copy;
 	int64_t			 id;
@@ -833,14 +897,268 @@ todo_project_update(struct json_node *project)
 		p = xmalloc(sizeof *p);
 		p->project_id = id;
 		p->name = NULL;
+		p->dir = NULL;
 		TAILQ_INIT(&p->todos);
 		RB_INSERT(todo_projects, &todo_projects, p);
 	}
 	free(p->name);
 	p->name = name_copy;
+	free(p->dir);
+	p->dir = dir_copy;
 
-	todo_ensure_session(id, p->name, dir_copy);
-	free(dir_copy);
+	s = todo_ensure_session(id, p->name, p->dir);
+	if (s == NULL || todo_switch_dir == NULL ||
+	    strcmp(todo_switch_dir, p->dir) != 0)
+		return;
+	TAILQ_FOREACH(c, &clients, entry) {
+		if (c == todo_switch_client && (~c->flags & CLIENT_DEAD))
+			server_client_set_session(c, s);
+	}
+	todo_switch_client = NULL;
+	free(todo_switch_dir);
+	todo_switch_dir = NULL;
+}
+
+static void
+todo_candidates_update(struct json_node *array)
+{
+	struct json_node	*node;
+	struct todo_candidate	*tc;
+	const char		*dir, *name;
+	int			 history;
+	u_int			 i;
+
+	for (i = 0; i < todo_candidate_count; i++) {
+		free(todo_candidates[i].dir);
+		free(todo_candidates[i].name);
+	}
+	free(todo_candidates);
+	todo_candidates = NULL;
+	todo_candidate_count = 0;
+
+	for (node = json_array_first(array); node != NULL;
+	    node = json_array_next(node)) {
+		if (json_find_string(node, "dir", &dir, NULL) != 0 ||
+		    json_find_string(node, "name", &name, NULL) != 0 ||
+		    json_find_boolean(node, "history", &history, NULL) != 0)
+			continue;
+		todo_candidates = xreallocarray(todo_candidates,
+		    todo_candidate_count + 1, sizeof *todo_candidates);
+		tc = &todo_candidates[todo_candidate_count++];
+		tc->dir = todo_string_decode(dir);
+		tc->name = todo_string_decode(name);
+		tc->history = history;
+	}
+}
+
+/*
+ * The picker rows: registered projects, then the candidates that are not
+ * registered, in the order the amux-todo server sent them (history first).
+ */
+static struct todo_choice *
+todo_choices(u_int *count)
+{
+	struct todo_choice	*list = NULL, *tch;
+	struct todo_project	*p;
+	struct todo_candidate	*tc;
+	u_int			 n = 0, i;
+
+	RB_FOREACH(p, todo_projects, &todo_projects) {
+		if (p->name == NULL || p->dir == NULL)
+			continue;
+		list = xreallocarray(list, n + 1, sizeof *list);
+		tch = &list[n++];
+		tch->type = TODO_CHOICE_PROJECT;
+		tch->name = xstrdup(p->name);
+		tch->dir = xstrdup(p->dir);
+	}
+	for (i = 0; i < todo_candidate_count; i++) {
+		tc = &todo_candidates[i];
+		if (todo_find_project_dir(tc->dir) != NULL)
+			continue;
+		list = xreallocarray(list, n + 1, sizeof *list);
+		tch = &list[n++];
+		if (tc->history)
+			tch->type = TODO_CHOICE_HISTORY;
+		else
+			tch->type = TODO_CHOICE_CODE;
+		tch->name = xstrdup(tc->name);
+		tch->dir = xstrdup(tc->dir);
+	}
+	*count = n;
+	return (list);
+}
+
+/*
+ * Move the client to the project in dir, registering it first if needed. A
+ * new project's session only exists once the server replies.
+ */
+static void
+todo_choose_project(struct client *c, const char *dir)
+{
+	struct todo_project	*p;
+	struct session		*s;
+
+	if ((p = todo_find_project_dir(dir)) != NULL) {
+		s = todo_ensure_session(p->project_id, p->name, p->dir);
+		if (s != NULL)
+			server_client_set_session(c, s);
+		return;
+	}
+	todo_switch_client = c;
+	free(todo_switch_dir);
+	todo_switch_dir = xstrdup(dir);
+	todo_add_project(dir);
+}
+
+static char *
+todo_short_dir(const char *dir)
+{
+	const char	*home = find_home();
+	size_t		 len;
+	char		*out;
+
+	if (home != NULL) {
+		len = strlen(home);
+		if (strncmp(dir, home, len) == 0 &&
+		    (dir[len] == '/' || dir[len] == '\0')) {
+			xasprintf(&out, "~%s", dir + len);
+			return (out);
+		}
+	}
+	return (xstrdup(dir));
+}
+
+static void
+todo_picker_callback(__unused struct menu *menu, u_int idx,
+    __unused key_code key, void *data)
+{
+	struct todo_picker_data	*pd = data;
+	u_int			 i;
+
+	if (idx != UINT_MAX && (~pd->c->flags & CLIENT_DEAD))
+		todo_choose_project(pd->c, pd->dirs[idx]);
+	server_client_unref(pd->c);
+	for (i = 0; i < pd->n; i++)
+		free(pd->dirs[i]);
+	free(pd->dirs);
+	free(pd);
+}
+
+/*
+ * Open the picker from the projects and candidates already here, so it never
+ * waits for the disk or the amux-todo server.
+ */
+static void
+todo_open_picker(struct client *c)
+{
+	struct todo_picker_data	 *pd;
+	struct todo_choice	 *list;
+	const char		 *label;
+	char			**rows, **dirs;
+	u_int			  n, i, w, nw = 0, dw = 0;
+
+	list = todo_choices(&n);
+	rows = xcalloc(n == 0 ? 1 : n, sizeof *rows);
+	dirs = xcalloc(n == 0 ? 1 : n, sizeof *dirs);
+	for (i = 0; i < n; i++) {
+		dirs[i] = todo_short_dir(list[i].dir);
+		if ((w = utf8_cstrwidth(list[i].name)) > nw)
+			nw = w;
+		if ((w = utf8_cstrwidth(dirs[i])) > dw)
+			dw = w;
+	}
+	for (i = 0; i < n; i++) {
+		switch (list[i].type) {
+		case TODO_CHOICE_PROJECT:
+			label = "登録済み";
+			break;
+		case TODO_CHOICE_HISTORY:
+			label = "おすすめ";
+			break;
+		default:
+			label = "~/Code";
+			break;
+		}
+		xasprintf(&rows[i], "%s%*s%s%*s%s", list[i].name,
+		    (int)(nw + 2 - utf8_cstrwidth(list[i].name)), "", dirs[i],
+		    (int)(dw + 2 - utf8_cstrwidth(dirs[i])), "", label);
+		free(dirs[i]);
+		dirs[i] = list[i].dir;
+		free(list[i].name);
+	}
+	free(list);
+
+	pd = xmalloc(sizeof *pd);
+	pd->c = c;
+	c->references++;
+	pd->dirs = dirs;
+	pd->n = n;
+	amux_dialog_open(c, "プロジェクトを開く", rows, n, todo_picker_callback,
+	    pd);
+	for (i = 0; i < n; i++)
+		free(rows[i]);
+	free(rows);
+}
+
+static int
+todo_has_projects(void)
+{
+	struct todo_project	*p;
+
+	RB_FOREACH(p, todo_projects, &todo_projects) {
+		if (p->dir != NULL)
+			return (1);
+	}
+	return (0);
+}
+
+/*
+ * Open the picker for a client on a session amux made without a project, if
+ * there is one. Sessions nobody is attached to are skipped so a detached amux
+ * sharing the amux-todo server does not take the picker.
+ */
+static int
+todo_open_first_picker(void)
+{
+	struct client	*c;
+	int64_t		 id;
+
+	TAILQ_FOREACH(c, &clients, entry) {
+		if (c->session == NULL || (c->flags & CLIENT_DEAD) ||
+		    todo_project_id(c->session, &id))
+			continue;
+		todo_open_picker(c);
+		return (1);
+	}
+	return (0);
+}
+
+static void
+todo_picker_client_callback(__unused const char *name,
+    __unused struct event_payload *ep, __unused void *data)
+{
+	if (todo_has_projects() || todo_open_first_picker()) {
+		events_remove_sink(todo_picker_sink);
+		todo_picker_sink = NULL;
+	}
+}
+
+/*
+ * With no project registered when the first candidates arrive, open the
+ * picker once. They can arrive before the first client is attached; a project
+ * added before then means the picker is not needed.
+ */
+static void
+todo_first_picker(void)
+{
+	if (todo_picker_done)
+		return;
+	todo_picker_done = 1;
+	if (!todo_has_projects() && !todo_open_first_picker()) {
+		todo_picker_sink = events_add_sink("client-session-changed",
+		    todo_picker_client_callback, NULL);
+	}
 }
 
 static void
@@ -858,6 +1176,7 @@ todo_update(int64_t project_id, struct json_node *todos)
 		p = xmalloc(sizeof *p);
 		p->project_id = project_id;
 		p->name = NULL;
+		p->dir = NULL;
 		TAILQ_INIT(&p->todos);
 		RB_INSERT(todo_projects, &todo_projects, p);
 	}
@@ -909,6 +1228,10 @@ todo_handle_line(const char *line)
 			    node = json_array_next(node))
 				todo_project_update(node);
 			todo_redraw(0, 1);
+		} else if (strcmp(event, "candidates") == 0 &&
+		    json_find_array(root, "candidates", &array, NULL) == 0) {
+			todo_candidates_update(array);
+			todo_first_picker();
 		}
 	} else if (json_find_object(root, "project", &project, NULL) == 0) {
 		todo_project_update(project);
@@ -1250,21 +1573,25 @@ todo_send_add_project(const char *dir)
 char *
 todo_project_path(struct client *c, const char *dir)
 {
-	char	 resolved[PATH_MAX];
-	char	*path;
+	struct stat	 sb;
+	char		 resolved[PATH_MAX];
+	char		*path;
 
 	if (dir == NULL || *dir == '\0')
 		return (NULL);
 	if (*dir == '/')
 		path = xstrdup(dir);
-	else {
+	else if (strcmp(dir, "~") == 0 || strncmp(dir, "~/", 2) == 0)
+		xasprintf(&path, "%s%s", find_home(), dir + 1);
+	else
 		xasprintf(&path, "%s/%s", server_client_get_cwd(c, NULL), dir);
-	}
-	if (realpath(path, resolved) != NULL) {
+	if (realpath(path, resolved) == NULL ||
+	    stat(resolved, &sb) != 0 || !S_ISDIR(sb.st_mode)) {
 		free(path);
-		return (xstrdup(resolved));
+		return (NULL);
 	}
-	return (path);
+	free(path);
+	return (xstrdup(resolved));
 }
 
 static void
@@ -1629,30 +1956,6 @@ todo_action(struct client *c, const char *action)
 	github_action(project_id, card.number, action);
 }
 
-static enum prompt_result
-todo_project_callback(struct client *c, __unused void *data, const char *s,
-    __unused enum prompt_key_result key)
-{
-	char	*path;
-
-	if (s == NULL || *s == '\0' || (c->flags & CLIENT_DEAD))
-		return (PROMPT_CLOSE);
-	if ((path = todo_project_path(c, s)) != NULL) {
-		todo_add_project(path);
-		free(path);
-	}
-	return (PROMPT_CLOSE);
-}
-
-static void
-todo_prompt_project(struct client *c)
-{
-	if (c == NULL || c->session == NULL)
-		return;
-	status_prompt_set(c, NULL, "Folder: ", NULL, todo_project_callback,
-	    NULL, NULL, 0, PROMPT_TYPE_COMMAND);
-}
-
 static enum cmd_retval
 cmd_todo_exec(struct cmd *self, struct cmdq_item *item)
 {
@@ -1676,7 +1979,7 @@ cmd_todo_exec(struct cmd *self, struct cmdq_item *item)
 	else if (strcmp(action, "add") == 0)
 		todo_prompt_add(c);
 	else if (strcmp(action, "project") == 0)
-		todo_prompt_project(c);
+		todo_open_picker(c);
 	else if (strcmp(action, "cycle") == 0)
 		todo_cycle(c);
 	else if (strcmp(action, "open") == 0)
