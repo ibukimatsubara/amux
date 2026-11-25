@@ -176,7 +176,7 @@ wait_for '[ -S "$SOCKET" ] && [ -S "$AMUX_GITHUB_SOCKET" ]' "servers did not sta
 cat >"$DIR/bin/claude" <<EOF
 #!/bin/sh
 printf '%s\n' "\$@" >"$HOME/args-\$\$"
-[ "\$1" = crash ] && exit 1
+printf '%s\n' "\$@" | grep -qx crash && exit 1
 stty -echo -icanon min 1
 exec cat >>"$HOME/in-\$\$"
 EOF
@@ -223,6 +223,10 @@ cat >"$HOME/.config/amux/schedules.json" <<'EOF'
  {"name": "落ちる", "enabled": true, "projects": ["proj"],
   "trigger": {"github": "pr_review_waiting"}, "when": {"labels": ["crash"]},
   "marks": "reviewing", "prompt": "crash"},
+ {"name": "コメントで", "enabled": true, "projects": ["proj"],
+  "trigger": {"github": "issue_commented"}, "prompt": "on comment"},
+ {"name": "条件なし", "enabled": true, "projects": ["proj"],
+  "trigger": {"github": "pr_ci_failed"}, "prompt": "nowhen"},
  {"name": "動いていない", "enabled": false, "projects": ["proj"],
   "trigger": {"github": "pr_review_waiting"}, "prompt": "never"}
 ]}
@@ -245,15 +249,17 @@ sleep 0.5
 # in a new conversation of its card, which shows レビュー中 at once.
 cards "$(gh 10 pr "Old pr" review review_waiting me true ""),$(gh 11 pr "New pr" review review_waiting me true "")"
 wait_for 'prompts | grep -q "^review it$"' "the review schedule did not start Claude Code with its prompt"
+prompts | grep -q "PR #11" || fail "the prompt does not say which PR it is for"
 [ "$(card_windows pr 11)" -eq 1 ] || fail "the review did not open a conversation on the PR"
 wait_for 'below "#11" 2 | grep -q "○レビュー中"' "the PR does not show レビュー中"
 prompts | grep -q "^never$" && fail "a disabled schedule ran"
 
 # A PR by an untrusted author does not start it.
-cards "$(gh 10 pr "Old pr" review review_waiting me true ""),$(gh 11 pr "New pr" review review_waiting me true ""),$(gh 12 pr "Outside pr" review review_waiting stranger false "")"
+cards "$(gh 10 pr "Old pr" review review_waiting me true ""),$(gh 11 pr "New pr" review review_waiting me true ""),$(gh 12 pr "Outside pr" review review_waiting stranger false "" | sed 's/"assignees"/"ci":"failure","assignees"/')"
 wait_for 'screen | grep -q "Outside pr"' "the outside PR is not shown"
 sleep 0.5
 [ "$(card_windows pr 12)" -eq 0 ] || fail "an untrusted PR started a schedule"
+prompts | grep -q "^nowhen$" && fail "a schedule without when ran on an untrusted PR"
 
 # The verdict 修正待ち replaces レビュー中 and starts the fix schedule.
 cards "$(gh 10 pr "Old pr" review review_waiting me true ""),$(gh 11 pr "New pr" review fix_waiting me true "")"
@@ -279,6 +285,15 @@ W=$($INNER list-windows -t proj -F '#{window_id} #{@card_kind} #{@card_id}' | aw
 $INNER set -w -t "$W" @ai_state replied || exit 1
 wait_for 'prompts | grep -q "^after reply$"' "the hook schedule did not start"
 [ "$(card_windows issue 20)" -eq 2 ] || fail "the hook schedule did not open a conversation on the card"
+# The conversation the hook schedule opened replying does not start it again.
+W2=$($INNER list-windows -t proj -F '#{window_id} #{@card_kind} #{@card_id}' | awk '$2 == "issue" && $3 == 20 { w = $1 } END { print w }')
+$INNER set -w -t "$W2" @ai_state replied || exit 1
+sleep 0.5
+[ "$(card_windows issue 20)" -eq 2 ] || fail "the hook schedule started itself again"
+
+# A new comment on the Issue starts the comment schedule.
+cards "$(gh 10 pr "Old pr" review review_waiting me true ""),$(gh 20 issue "New issue" implementation todo me true '"me"' | sed 's/"assignees"/"comments":1,"assignees"/')"
+wait_for 'prompts | grep -q "^on comment$"' "a new comment did not start the comment schedule"
 
 # A schedule whose Claude Code fails shows it on the card and gives the state back.
 cards "$(gh 10 pr "Old pr" review review_waiting me true ""),$(gh 20 issue "New issue" implementation todo me true '"me"'),$(gh 30 pr "Crash pr" review review_waiting me true "" | sed 's/"assignees"/"labels":["crash"],"assignees"/')"
@@ -286,16 +301,29 @@ wait_for 'prompts | grep -q "^crash$"' "the failing schedule did not start"
 wait_for 'below "#30" 2 | grep -q "!レビュー失敗"' "the failure is not shown on the card"
 below "#30" 2 | grep -q "レビュー待ち" || fail "the state did not go back to レビュー待ち"
 
+# A new push after the failure starts it again.
+cards "$(gh 10 pr "Old pr" review review_waiting me true ""),$(gh 20 issue "New issue" implementation todo me true '"me"'),$(gh 30 pr "Crash pr" review review_waiting me true "" | sed 's/"assignees"/"labels":["crash"],"head":"b","assignees"/')"
+wait_for '[ "$(prompts | grep -cx crash)" -ge 2 ]' "a push after the failure did not start the schedule again"
+
+# A review that ends without a verdict is a failure too.
+cards "$(gh 10 pr "Old pr" review review_waiting me true ""),$(gh 40 pr "Quiet pr" review review_waiting me true "")"
+wait_for '[ "$(card_windows pr 40)" -eq 1 ]' "the review of PR 40 did not start"
+W4=$($INNER list-windows -t proj -F '#{window_id} #{@card_kind} #{@card_id}' | awk '$2 == "pr" && $3 == 40 { print $1; exit }')
+$INNER set -w -t "$W4" @ai_state replied || exit 1
+$INNER kill-window -t "$W4" || exit 1
+wait_for 'below "#40" 2 | grep -q "!レビュー失敗"' "a review without a verdict is not a failure"
+
 # A time schedule makes a TODO card for each run and opens it there.
 cat >"$HOME/.config/amux/schedules.json" <<'EOF'
 {"schedules": [
  {"name": "毎回の点検", "enabled": true, "projects": ["proj"],
-  "trigger": {"every": "2s"}, "prompt": "check now"}
+  "trigger": {"every": "2s"}, "prompt": "\u30c1\u30a7\u30c3\u30af\nnow"}
 ]}
 EOF
 $INNER reload-settings || fail "reload-settings failed"
 wait_for 'screen | grep -q "毎回の点検"' "the time schedule did not make a TODO card"
-wait_for 'prompts | grep -q "^check now$"' "the time schedule did not start Claude Code"
+wait_for 'prompts | grep -q "^チェック$"' "the time schedule did not decode \\u in its prompt"
+prompts | grep -q "^now$" || fail "the time schedule did not decode \\n in its prompt"
 
 # With no schedules.json, amux writes the six default schedules, all off.
 $INNER kill-server

@@ -1168,3 +1168,20 @@ fn the_verdict_line_of_the_latest_review_sets_the_task_state() {
     assert_eq!(state(20), "action_needed", "a conflict wins over マージ待ち: {r}");
     assert_eq!(card(&r, 10).unwrap()["column"], "review", "{r}");
 }
+
+#[test]
+fn cards_carry_the_pr_head_and_the_issue_comment_count() {
+    let mut s = setup(&[("me", "tok")], &["tok"]);
+    s.gh.with(|f| {
+        let mut i = issue(1, "OPEN", T1);
+        i["comments"] = json!({"totalCount": 3});
+        f.issues = vec![i];
+        let mut p = pr(10, "OPEN", false, Value::Null, "", &[], T1);
+        p["headRefOid"] = json!("abc123");
+        f.prs = vec![p];
+    });
+    s.conn.sync();
+    let r = s.conn.wait_until("2 cards", |r| r["cards"].as_array().unwrap().len() == 2);
+    assert_eq!(card(&r, 1).unwrap()["comments"], 3, "{r}");
+    assert_eq!(card(&r, 10).unwrap()["head"], "abc123", "{r}");
+}
