@@ -748,3 +748,43 @@ fn candidates_are_sent_even_with_no_history() {
     let ev = recv_candidates(&mut sub);
     assert_eq!(ev["candidates"].as_array().unwrap().len(), 0, "{ev}");
 }
+
+// A git repo inside a git repo under ~/Code is still found at depth two, and
+// only the session line of Codex and Pi files names the folder.
+#[test]
+fn candidates_take_nested_repos_and_only_session_lines() {
+    let env = Env::new("cand-nested");
+    let home = env.home.clone();
+    let parent = repo(&home.join("Code/workspace"));
+    let child = repo(&home.join("Code/workspace/app"));
+    let other = repo(&home.join("other/elsewhere"));
+
+    let f = home.join(".codex/sessions/2026/11/20/rollout-nocwd.jsonl");
+    write(
+        &f,
+        &format!(
+            "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"n\"}}}}\n{{\"type\":\"turn_context\",\"payload\":{{\"cwd\":{}}}}}\n",
+            json!(other)
+        ),
+    );
+    let f = home.join(".pi/agent/sessions/--x--/nocwd.jsonl");
+    write(
+        &f,
+        &format!(
+            "{{\"type\":\"session\",\"version\":3,\"id\":\"n\"}}\n{{\"type\":\"custom\",\"cwd\":{}}}\n",
+            json!(other)
+        ),
+    );
+
+    let server = env.start();
+    let mut sub = server.connect();
+    sub.send(&json!({"op": "subscribe"}));
+    let ev = recv_candidates(&mut sub);
+    let dirs: Vec<&str> = ev["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["dir"].as_str().unwrap())
+        .collect();
+    assert_eq!(dirs, vec![parent.as_str(), child.as_str()], "{ev}");
+}
