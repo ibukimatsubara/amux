@@ -80,7 +80,7 @@ check()
 	python3 -c '
 import json, sys
 d = json.load(sys.stdin)
-if not eval(sys.argv[1]):
+if not eval("(" + sys.argv[1] + ")"):
     print(json.dumps(d, ensure_ascii=False), file=sys.stderr)
     sys.exit(1)
 ' "$1"
@@ -204,7 +204,8 @@ check "d['error'] == 'session_not_found' and d['exitCode'] == 3" \
     <"$DIR/err.json" || fail "a missing conversation is not session_not_found"
 $AMUX session start --project nope --about issue:7 --message-stdin --json \
     </dev/null >"$DIR/err.json"
-[ $? -eq 2 ] || [ $? -eq 3 ] || fail "a bad session start did not fail"
+rc=$?
+[ $rc -eq 2 ] || [ $rc -eq 3 ] || fail "a bad session start did not fail"
 check "d['error'] in ('missing_argument', 'project_not_found')" \
     <"$DIR/err.json" || fail "a bad session start has no error code"
 $AMUX session bogus --json >"$DIR/err.json"
