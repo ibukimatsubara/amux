@@ -109,6 +109,7 @@ $TEST_AMUX_TODO add 1 "fix the bug" >/dev/null || fail "add failed"
 $INNER new-session -d -s proj -c "$HOME/proj" -x 120 -y 12 "exec sleep 100" ||
 	exit 1
 $INNER set -t proj @project_id 1 || exit 1
+$INNER set -w -t proj @card_view 1 || exit 1
 $INNER set -g status-interval 0 || exit 1
 $OUTER new-session -d -s outer -x 120 -y 12 "$INNER attach -t proj" || exit 1
 $OUTER set -g status off || exit 1

@@ -299,4 +299,76 @@ wait_for '[ -z "$(current '"'"'#{pane_pid}'"'"')" ]' \
 	"the right side does not show the details after claude exited"
 right | grep -q "first todo" || fail "the details are not the selected TODO's"
 
+# A window opened by hand in the project is not a card's: it takes every key,
+# the board's too, and stays when the cards change.
+$INNER new-window -t proj "$DIR/bin/claude" || fail "new-window failed"
+wait_for '[ -n "$(current '"'"'#{pane_pid}'"'"')" ]' "the window did not open"
+MANUAL=$(current '#{window_id}')
+keys -l "hjkl"
+wait_for 'typed hjkl' "keys do not reach a window opened by hand"
+cards "$(issue 7 "Later"),$(issue 8 "More")"
+wait_for 'screen | grep -q "More"' "the new GitHub card is not shown"
+sleep 0.2
+[ "$(current '#{window_id}')" = "$MANUAL" ] ||
+	fail "a card update switched away from the window opened by hand"
+keys C-]
+wait_for '[ "$(current '"'"'#{window_id}'"'"')" != "$MANUAL" ]' \
+	"C-] did not go back to the board from the window opened by hand"
+$INNER kill-window -t "$MANUAL" || fail "kill-window failed"
+
+# On the board, the paste key does not reach the window on the right; after
+# Enter it does.
+keys Enter
+wait_for '[ "$(shown)" = "todo $ID" ]' "Enter did not open the TODO's window"
+keys C-]
+wait_for '[ "$(shown)" = "todo $ID" ]' "the TODO's window is not on the right"
+$INNER set-buffer "pasted" || fail "set-buffer failed"
+keys C-b ]
+typed pasted && fail "the paste key on the board reached the window"
+keys Enter
+keys C-b ]
+wait_for 'typed pasted' "the paste key does not reach the entered window"
+keys C-]
+
+# Another terminal attaching, even read-only, keeps the window being typed in
+# on the right; the card leaving the board closes it only once the keys come
+# back.
+keys l
+wait_for 'right | grep -q "Later"' "the Issue's details are not shown"
+keys Enter
+wait_for '[ "$(shown)" = "issue 7" ]' "Enter did not open the Issue's window"
+$OUTER new-session -d -s other -x 160 -y 16 "$INNER attach -r -t proj" ||
+	exit 1
+wait_for '[ "$($INNER list-clients -t proj | wc -l)" -eq 2 ]' \
+	"the second terminal did not attach"
+sleep 0.2
+[ "$(shown)" = "issue 7" ] || fail "attaching another terminal switched the window"
+keys -l "still"
+wait_for 'typed still' "keys do not reach claude after another terminal attached"
+cards ""
+wait_for '! screen | grep -q "Later"' "the Issue is still on the board"
+sleep 0.2
+[ "$(shown)" = "issue 7" ] || fail "the window being typed in was closed"
+keys C-]
+wait_for '! $INNER list-windows -t proj -F "#{@card_kind}" | grep -q issue' \
+	"the Issue's window did not close after C-]"
+$OUTER kill-session -t other
+
+# A narrow terminal still shows a PR's number, state and linked Issue under a
+# long title.
+LONG="A very long title"
+for i in 1 2 3 4 5 6 7 8; do
+	LONG="$LONG that goes on 長いタイトルが続く"
+done
+cards "$(pr 20 "$LONG" review "5")"
+keys h h h l l
+wait_for 'right | grep -q "PR #20"' "the PR's details are not shown"
+$OUTER resize-window -t outer -x 80 -y 12 || fail "resize-window failed"
+wait_for '[ "$(current '"'"'#{pane_width}'"'"')" -lt 40 ]' "the side did not narrow"
+sleep 0.2
+right | grep -q "PR #20" || fail "the PR's number is not shown after a resize"
+right | grep -q "A very" || fail "the start of the title is not shown"
+right | grep -q "レビュー" || fail "the PR's state is not shown"
+right | grep -q "#5" || fail "the PR's linked Issue is not shown"
+
 exit 0

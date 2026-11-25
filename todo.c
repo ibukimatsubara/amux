@@ -249,14 +249,16 @@ static struct winlink *todo_card_window(struct session *, struct todo_card *,
 static struct winlink *todo_view_window(struct session *, struct client *);
 static void	todo_draw_view(struct winlink *, struct todo_card *,
 		    struct todo *, struct github_card *, u_int);
+static void	todo_show_card(struct client *);
 static void	todo_show(struct client *);
 static int	todo_card_exists(struct session *, struct todo_card *);
+static int	todo_others_typing(struct session *, struct client *);
 static void	todo_close_gone(struct session *);
 static void	todo_close_project(int64_t);
 static void	todo_session_changed(const char *, struct event_payload *,
 		    void *);
 static void	todo_reshow_callback(int, short, void *);
-static void	todo_window_unlinked(const char *, struct event_payload *,
+static void	todo_reshow_soon(const char *, struct event_payload *,
 		    void *);
 static char	*todo_amux_path(void);
 static char	*todo_hook_command(const char *, const char *);
@@ -1906,6 +1908,40 @@ todo_view_window(struct session *s, struct client *c)
 	return (wl);
 }
 
+/*
+ * Write text from the given row, cut to width cells and at most rows lines, and
+ * return the rows used. Positions each line itself so nothing scrolls.
+ */
+static u_int
+todo_view_text(struct evbuffer *buffer, u_int row, const char *text,
+    u_int width, u_int rows)
+{
+	struct utf8_data	*ud, *loop;
+	u_int			 used = 0, n = 1;
+
+	if (rows == 0)
+		return (0);
+	evbuffer_add_printf(buffer, "\033[%u;1H", row + 1);
+	ud = utf8_fromcstr(text);
+	for (loop = ud; loop->size != 0; loop++) {
+		if (used + loop->width > width) {
+			if (n == rows)
+				break;
+			evbuffer_add_printf(buffer, "\033[%u;1H", row + n + 1);
+			n++;
+			used = 0;
+		}
+		evbuffer_add(buffer, loop->data, loop->size);
+		used += loop->width;
+	}
+	free(ud);
+	return (n);
+}
+
+/*
+ * Draw a card's details to fit the pane: the title gets the rows the other
+ * lines leave, so the number, state and linked Issues stay on screen.
+ */
 static void
 todo_draw_view(struct winlink *wl, struct todo_card *card, struct todo *t,
     struct github_card *gc, u_int column)
@@ -1913,14 +1949,15 @@ todo_draw_view(struct winlink *wl, struct todo_card *card, struct todo *t,
 	struct window_pane	*wp = wl->window->active;
 	struct evbuffer		*buffer;
 	const char		*state;
-	u_int			 i;
+	char			*line, *action, *issues, *tmp;
+	u_int			 i, row = 0, width = wp->sx, others;
 
 	buffer = evbuffer_new();
 	if (buffer == NULL)
 		fatalx("out of memory");
 	evbuffer_add_printf(buffer, "\033[H\033[2J");
 	if (card == NULL)
-		evbuffer_add_printf(buffer, "カードがありません\n");
+		todo_view_text(buffer, 0, "カードがありません", width, 1);
 	else if (card->kind == TODO_CARD_TODO) {
 		switch (t->status) {
 		case TODO_STATUS_DOING:
@@ -1933,34 +1970,51 @@ todo_draw_view(struct winlink *wl, struct todo_card *card, struct todo *t,
 			state = "未着手";
 			break;
 		}
-		evbuffer_add_printf(buffer, "TODO\n%s\n状態: %s\n", t->title,
-		    state);
+		others = 2;
+		row += todo_view_text(buffer, row, "TODO", width, 1);
+		row += todo_view_text(buffer, row, t->title, width,
+		    wp->sy > others ? wp->sy - others : 1);
+		xasprintf(&line, "状態: %s", state);
+		todo_view_text(buffer, row, line, width, 1);
+		free(line);
 	} else {
-		evbuffer_add_printf(buffer, "%s #%lld\n%s\n",
-		    gc->is_pr ? "PR" : "Issue", (long long)gc->number,
-		    gc->title);
+		xasprintf(&line, "%s #%lld", gc->is_pr ? "PR" : "Issue",
+		    (long long)gc->number);
+		row += todo_view_text(buffer, row, line, width, 1);
+		free(line);
+		others = (gc->is_pr && gc->nissues != 0) ? 3 : 2;
+		row += todo_view_text(buffer, row, gc->title, width,
+		    wp->sy > others ? wp->sy - others : 1);
+
 		if (column == 1)
 			state = "実装";
 		else if (column == 2)
 			state = "レビュー";
 		else
 			state = "承認済み";
-		evbuffer_add_printf(buffer, "状態: %s", state);
-		if (gc->needs_fix)
-			evbuffer_add_printf(buffer, " 修正待ち");
 		if (gc->pending != NULL)
-			evbuffer_add_printf(buffer, " 操作中");
+			xasprintf(&action, " 操作中");
 		else if (gc->failed != NULL)
-			evbuffer_add_printf(buffer, " 失敗: %s", gc->failed);
-		evbuffer_add_printf(buffer, "\n");
-		if (gc->is_pr && gc->nissues != 0) {
-			evbuffer_add_printf(buffer, "紐づく Issue: ");
+			xasprintf(&action, " 失敗: %s", gc->failed);
+		else
+			action = xstrdup("");
+		xasprintf(&line, "状態: %s%s%s", state,
+		    gc->needs_fix ? " 修正待ち" : "", action);
+		free(action);
+		row += todo_view_text(buffer, row, line, width, 1);
+		free(line);
+
+		if (others == 3) {
+			issues = xstrdup("紐づく Issue: ");
 			for (i = 0; i < gc->nissues; i++) {
-				evbuffer_add_printf(buffer, "%s#%lld",
+				xasprintf(&tmp, "%s%s#%lld", issues,
 				    i == 0 ? "" : ", ",
 				    (long long)gc->issues[i]);
+				free(issues);
+				issues = tmp;
 			}
-			evbuffer_add_printf(buffer, "\n");
+			todo_view_text(buffer, row, issues, width, 1);
+			free(issues);
 		}
 	}
 	input_parse_buffer(wp, EVBUFFER_DATA(buffer), EVBUFFER_LENGTH(buffer));
@@ -1972,7 +2026,7 @@ todo_draw_view(struct winlink *wl, struct todo_card *card, struct todo *t,
  * at what amux already holds; the keys stay on the board.
  */
 static void
-todo_show(struct client *c)
+todo_show_card(struct client *c)
 {
 	struct session		*s = c->session;
 	struct winlink		*wl;
@@ -1982,7 +2036,8 @@ todo_show(struct client *c)
 	int64_t			 project_id;
 	int			 found;
 
-	if (s == NULL || !todo_project_id(s, &project_id) || todo_typing(c))
+	if (s == NULL || !todo_project_id(s, &project_id) ||
+	    todo_others_typing(s, c))
 		return;
 	found = todo_selected_card(c, &card, &t, &gc);
 	wl = found ? todo_card_window(s, &card, &gc) : NULL;
@@ -1997,6 +2052,14 @@ todo_show(struct client *c)
 		recalculate_sizes();
 		server_redraw_session(s);
 	}
+}
+
+/* Show the selected card unless the client's keys are in a window. */
+static void
+todo_show(struct client *c)
+{
+	if (!todo_typing(c))
+		todo_show_card(c);
 }
 
 static int
@@ -2021,8 +2084,8 @@ todo_card_exists(struct session *s, struct todo_card *card)
 }
 
 /*
- * Close the windows of cards that left the board. A window someone is typing
- * in stays until the keys come back to the board.
+ * Close the windows of cards that left the board. A window a client entered
+ * stays until that client's keys come back to the board.
  */
 static void
 todo_close_gone(struct session *s)
@@ -2041,7 +2104,7 @@ todo_close_gone(struct session *s)
 		    todo_card_exists(s, &card))
 			continue;
 		TAILQ_FOREACH(c, &clients, entry) {
-			if (c->session == s && todo_typing(c) &&
+			if (c->session == s && (c->flags & CLIENT_TODO_WINDOW) &&
 			    c->todo_window == wl->window->id)
 				break;
 		}
@@ -2070,14 +2133,46 @@ todo_close_project(int64_t project_id)
 	}
 }
 
-/* Whether the keys are in the card window the client entered. */
+/* Whether the window is the board's preview: a card's window or details. */
+static int
+todo_preview_window(struct window *w)
+{
+	struct todo_card	card;
+
+	return (options_get_only(w->options, "@card_view") != NULL ||
+	    todo_window_card(w, &card));
+}
+
+/*
+ * Whether the keys are in a window: the card window the client entered, or a
+ * window opened by hand in a project, which is not the board's.
+ */
 int
 todo_typing(struct client *c)
 {
 	struct session	*s = c->session;
+	struct window	*w;
+	int64_t		 project_id;
 
-	return ((c->flags & CLIENT_TODO_WINDOW) && s != NULL &&
-	    s->curw != NULL && s->curw->window->id == c->todo_window);
+	if (s == NULL || s->curw == NULL)
+		return (0);
+	w = s->curw->window;
+	if ((c->flags & CLIENT_TODO_WINDOW) && w->id == c->todo_window)
+		return (1);
+	return (todo_project_id(s, &project_id) && !todo_preview_window(w));
+}
+
+/* Whether a client of the session other than this one is typing. */
+static int
+todo_others_typing(struct session *s, struct client *except)
+{
+	struct client	*c;
+
+	TAILQ_FOREACH(c, &clients, entry) {
+		if (c != except && c->session == s && todo_typing(c))
+			return (1);
+	}
+	return (0);
 }
 
 /* Whether the client is on the board, which only shows the window. */
@@ -2113,10 +2208,11 @@ todo_reshow_callback(__unused int fd, __unused short events,
 
 /*
  * A closed window makes tmux pick another one, which may not be the selected
- * card's. Fires before the winlink is removed, so show the card afterwards.
+ * card's. Fires before the winlink is removed, so show the card afterwards. A
+ * resized window gets the details drawn again to fit.
  */
 static void
-todo_window_unlinked(__unused const char *name,
+todo_reshow_soon(__unused const char *name,
     __unused struct event_payload *ep, __unused void *data)
 {
 	struct timeval	tv = { 0 };
@@ -2271,7 +2367,7 @@ todo_back(struct client *c)
 {
 	c->flags &= ~CLIENT_TODO_WINDOW;
 	todo_close_gone(c->session);
-	todo_show(c);
+	todo_show_card(c);
 }
 
 static enum prompt_result
@@ -2438,5 +2534,6 @@ todo_start(void)
 	todo_connect();
 	events_add_sink("client-session-changed", todo_session_changed, NULL);
 	evtimer_set(&todo_reshow_timer, todo_reshow_callback, NULL);
-	events_add_sink("window-unlinked", todo_window_unlinked, NULL);
+	events_add_sink("window-unlinked", todo_reshow_soon, NULL);
+	events_add_sink("window-resized", todo_reshow_soon, NULL);
 }
