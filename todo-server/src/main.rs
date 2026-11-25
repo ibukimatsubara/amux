@@ -62,6 +62,87 @@ struct Project {
     dir: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum CardKind {
+    Issue,
+    Pr,
+}
+
+impl CardKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            CardKind::Issue => "issue",
+            CardKind::Pr => "pr",
+        }
+    }
+
+    fn from_db(value: &str) -> CardKind {
+        match value {
+            "issue" => CardKind::Issue,
+            "pr" => CardKind::Pr,
+            other => panic!("unknown card kind in database: {other}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CardStateValue {
+    Todo,
+    Implementing,
+    Done,
+    ReviewWaiting,
+    Reviewing,
+    FixWaiting,
+    Fixing,
+    Decision,
+    MergeWaiting,
+    ActionNeeded,
+}
+
+impl CardStateValue {
+    fn as_str(self) -> &'static str {
+        match self {
+            CardStateValue::Todo => "todo",
+            CardStateValue::Implementing => "implementing",
+            CardStateValue::Done => "done",
+            CardStateValue::ReviewWaiting => "review_waiting",
+            CardStateValue::Reviewing => "reviewing",
+            CardStateValue::FixWaiting => "fix_waiting",
+            CardStateValue::Fixing => "fixing",
+            CardStateValue::Decision => "decision",
+            CardStateValue::MergeWaiting => "merge_waiting",
+            CardStateValue::ActionNeeded => "action_needed",
+        }
+    }
+
+    fn from_db(value: &str) -> CardStateValue {
+        match value {
+            "todo" => CardStateValue::Todo,
+            "implementing" => CardStateValue::Implementing,
+            "done" => CardStateValue::Done,
+            "review_waiting" => CardStateValue::ReviewWaiting,
+            "reviewing" => CardStateValue::Reviewing,
+            "fix_waiting" => CardStateValue::FixWaiting,
+            "fixing" => CardStateValue::Fixing,
+            "decision" => CardStateValue::Decision,
+            "merge_waiting" => CardStateValue::MergeWaiting,
+            "action_needed" => CardStateValue::ActionNeeded,
+            other => panic!("unknown card state in database: {other}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct CardState {
+    #[serde(skip)]
+    project_id: i64,
+    kind: CardKind,
+    number: i64,
+    state: CardStateValue,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request {
@@ -70,6 +151,13 @@ enum Request {
     SetStatus { id: i64, status: Status },
     AddProject { dir: String },
     ListProjects,
+    SetCardState {
+        project_id: i64,
+        kind: CardKind,
+        number: i64,
+        state: Option<CardStateValue>,
+    },
+    ListCardStates { project_id: i64 },
     Subscribe,
 }
 
@@ -78,6 +166,12 @@ enum Change {
     Todo(Todo),
     Project(Project),
     Candidates(Arc<Vec<Candidate>>),
+    CardState {
+        project_id: i64,
+        kind: CardKind,
+        number: i64,
+        state: Option<CardStateValue>,
+    },
 }
 
 #[derive(Serialize)]
@@ -116,6 +210,12 @@ struct ProjectsEvent<'a> {
     projects: Vec<&'a Project>,
 }
 
+#[derive(Serialize)]
+struct CardStatesResponse<'a> {
+    ok: bool,
+    states: &'a [CardState],
+}
+
 // Serialize a project's todos directly, without copying them into a new Vec.
 struct ProjectTodos<'a> {
     todos: &'a BTreeMap<i64, Todo>,
@@ -142,6 +242,31 @@ struct TodosEvent<'a> {
     todos: ProjectTodos<'a>,
 }
 
+struct ProjectCardStates<'a> {
+    states: &'a BTreeMap<(i64, CardKind, i64), CardState>,
+    project_id: i64,
+}
+
+impl Serialize for ProjectCardStates<'_> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.collect_seq(
+            self.states
+                .values()
+                .filter(|state| state.project_id == self.project_id),
+        )
+    }
+}
+
+#[derive(Serialize)]
+struct CardStatesEvent<'a> {
+    event: &'static str,
+    project_id: i64,
+    states: ProjectCardStates<'a>,
+}
+
 #[derive(Serialize)]
 struct CandidatesEvent<'a> {
     event: &'static str,
@@ -153,6 +278,7 @@ struct State {
     next_todo_id: i64,
     projects: BTreeMap<i64, Project>,
     next_project_id: i64,
+    card_states: BTreeMap<(i64, CardKind, i64), CardState>,
     subscribers: Vec<Sender<Change>>,
     candidates: Option<Arc<Vec<Candidate>>>,
 }
@@ -328,10 +454,18 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
             id INTEGER PRIMARY KEY,
             name TEXT NOT NULL,
             dir TEXT NOT NULL UNIQUE
+        );
+        CREATE TABLE IF NOT EXISTS card_states (
+            project_id INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            number INTEGER NOT NULL,
+            state TEXT NOT NULL,
+            PRIMARY KEY (project_id, kind, number)
         )",
     )?;
     let (todos, next_todo_id) = load(&conn)?;
     let (projects, next_project_id) = load_projects(&conn)?;
+    let card_states = load_card_states(&conn)?;
 
     let (save_tx, save_rx) = mpsc::channel();
     thread::spawn(move || saver(conn, save_rx));
@@ -341,6 +475,7 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
         next_todo_id,
         projects,
         next_project_id,
+        card_states,
         subscribers: Vec::new(),
         candidates: None,
     }));
@@ -421,6 +556,31 @@ fn load_projects(conn: &Connection) -> rusqlite::Result<(BTreeMap<i64, Project>,
     Ok((projects, max_project_id + 1))
 }
 
+fn load_card_states(
+    conn: &Connection,
+) -> rusqlite::Result<BTreeMap<(i64, CardKind, i64), CardState>> {
+    let mut states = BTreeMap::new();
+    let mut stmt = conn.prepare("SELECT project_id, kind, number, state FROM card_states")?;
+    let rows = stmt.query_map([], |row| {
+        let kind: String = row.get(1)?;
+        let state: String = row.get(3)?;
+        Ok(CardState {
+            project_id: row.get(0)?,
+            kind: CardKind::from_db(&kind),
+            number: row.get(2)?,
+            state: CardStateValue::from_db(&state),
+        })
+    })?;
+    for row in rows {
+        let card_state = row?;
+        states.insert(
+            (card_state.project_id, card_state.kind, card_state.number),
+            card_state,
+        );
+    }
+    Ok(states)
+}
+
 fn saver(mut conn: Connection, rx: Receiver<Change>) {
     let mut pending: Vec<Change> = Vec::new();
     loop {
@@ -466,6 +626,29 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
                 )?;
             }
             Change::Candidates(_) => {}
+            Change::CardState {
+                project_id,
+                kind,
+                number,
+                state,
+            } => match state {
+                Some(state) => {
+                    tx.execute(
+                        "INSERT INTO card_states (project_id, kind, number, state)
+                         VALUES (?1, ?2, ?3, ?4)
+                         ON CONFLICT(project_id, kind, number) DO UPDATE SET
+                            state = excluded.state",
+                        params![project_id, kind.as_str(), number, state.as_str()],
+                    )?;
+                }
+                None => {
+                    tx.execute(
+                        "DELETE FROM card_states
+                         WHERE project_id = ?1 AND kind = ?2 AND number = ?3",
+                        params![project_id, kind.as_str(), number],
+                    )?;
+                }
+            },
             Change::Project(project) => {
                 tx.execute(
                     "INSERT INTO projects (id, name, dir)
@@ -576,6 +759,35 @@ fn handle_connection(
                     },
                 )?;
             }
+            Request::ListCardStates { project_id } => {
+                if project_id < 1 {
+                    let error = format!("project_id {project_id} is out of range");
+                    reply(
+                        &mut writer,
+                        &ErrorResponse {
+                            ok: false,
+                            error: &error,
+                        },
+                    )?;
+                    continue;
+                }
+                let states: Vec<CardState> = {
+                    let guard = state.lock().unwrap();
+                    guard
+                        .card_states
+                        .values()
+                        .filter(|state| state.project_id == project_id)
+                        .cloned()
+                        .collect()
+                };
+                reply(
+                    &mut writer,
+                    &CardStatesResponse {
+                        ok: true,
+                        states: &states,
+                    },
+                )?;
+            }
             Request::SetStatus { id, status } => {
                 let result = {
                     let mut guard = state.lock().unwrap();
@@ -605,6 +817,56 @@ fn handle_connection(
                         &mut writer,
                         &TodoResponse { ok: true, todo: &todo },
                     )?,
+                    Err(error) => reply(
+                        &mut writer,
+                        &ErrorResponse {
+                            ok: false,
+                            error: &error,
+                        },
+                    )?,
+                }
+            }
+            Request::SetCardState {
+                project_id,
+                kind,
+                number,
+                state: new_state,
+            } => {
+                let result = {
+                    let mut guard = state.lock().unwrap();
+                    if project_id < 1 {
+                        Err(format!("project_id {project_id} is out of range"))
+                    } else {
+                        let key = (project_id, kind, number);
+                        match new_state {
+                            Some(value) => {
+                                guard.card_states.insert(
+                                    key,
+                                    CardState {
+                                        project_id,
+                                        kind,
+                                        number,
+                                        state: value,
+                                    },
+                                );
+                            }
+                            None => {
+                                guard.card_states.remove(&key);
+                            }
+                        }
+                        let change = Change::CardState {
+                            project_id,
+                            kind,
+                            number,
+                            state: new_state,
+                        };
+                        publish(&mut guard, &change);
+                        let _ = save_tx.send(change);
+                        Ok(())
+                    }
+                };
+                match result {
+                    Ok(()) => reply(&mut writer, &json!({"ok": true}))?,
                     Err(error) => reply(
                         &mut writer,
                         &ErrorResponse {
@@ -682,13 +944,14 @@ fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) {
     let (tx, rx) = mpsc::channel::<Change>();
     // Keep a snapshot in the subscriber thread so publishing a change only clones
     // the changed item instead of the whole list on the request thread.
-    let (mut local, mut local_projects, found) = {
+    let (mut local, mut local_projects, mut local_card_states, found) = {
         let mut guard = state.lock().unwrap();
         let local = guard.todos.clone();
         let local_projects = guard.projects.clone();
+        let local_card_states = guard.card_states.clone();
         let found = guard.candidates.clone();
         guard.subscribers.push(tx);
-        (local, local_projects, found)
+        (local, local_projects, local_card_states, found)
     };
 
     thread::spawn(move || {
@@ -705,6 +968,15 @@ fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) {
         let project_ids: BTreeSet<i64> = local.values().map(|todo| todo.project_id).collect();
         for project_id in project_ids {
             if send_todos(&mut stream, &local, project_id).is_err() {
+                return;
+            }
+        }
+        let card_project_ids: BTreeSet<i64> = local_card_states
+            .values()
+            .map(|state| state.project_id)
+            .collect();
+        for project_id in card_project_ids {
+            if send_card_states(&mut stream, &local_card_states, project_id).is_err() {
                 return;
             }
         }
@@ -725,6 +997,33 @@ fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) {
                 }
                 Change::Candidates(found) => {
                     if send_candidates(&mut stream, &found).is_err() {
+                        break;
+                    }
+                }
+                Change::CardState {
+                    project_id,
+                    kind,
+                    number,
+                    state,
+                } => {
+                    let key = (project_id, kind, number);
+                    match state {
+                        Some(state) => {
+                            local_card_states.insert(
+                                key,
+                                CardState {
+                                    project_id,
+                                    kind,
+                                    number,
+                                    state,
+                                },
+                            );
+                        }
+                        None => {
+                            local_card_states.remove(&key);
+                        }
+                    }
+                    if send_card_states(&mut stream, &local_card_states, project_id).is_err() {
                         break;
                     }
                 }
@@ -758,6 +1057,19 @@ fn send_candidates(stream: &mut UnixStream, candidates: &[Candidate]) -> io::Res
     let event = CandidatesEvent {
         event: "candidates",
         candidates,
+    };
+    send_json(stream, &event)
+}
+
+fn send_card_states(
+    stream: &mut UnixStream,
+    states: &BTreeMap<(i64, CardKind, i64), CardState>,
+    project_id: i64,
+) -> io::Result<()> {
+    let event = CardStatesEvent {
+        event: "card_states",
+        project_id,
+        states: ProjectCardStates { states, project_id },
     };
     send_json(stream, &event)
 }
