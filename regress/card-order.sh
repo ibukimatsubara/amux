@@ -277,11 +277,11 @@ prs()
 [ "$(prs)" = "first pr second pr" ] || fail "PRs are not by number: $(prs)"
 keys l l j
 wait_for 'right | grep -q "second pr"' "l l j did not select the second PR"
-# From the new conversation row: shell, Approve, マージ, クローズ, then the
-# review states from レビュー待ち.
+# From the new conversation row: the other agents, shell, Approve, マージ,
+# クローズ, then the review states from レビュー待ち.
 keys m
 wait_for 'screen | grep -q "レビュー中"' "m does not offer the review states"
-keys j j j j j j Enter
+keys j j j j j j j j j Enter
 wait_for '[ "$(prs)" = "second pr first pr" ]' "レビュー中 by hand did not move the PR up: $(prs)"
 wait_for 'right | grep -q "first pr"' "the cursor did not stay in place after a change by hand"
 

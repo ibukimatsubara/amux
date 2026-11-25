@@ -159,15 +159,47 @@ static int	todo_project_cmp(struct todo_project *, struct todo_project *);
 RB_HEAD(todo_projects, todo_project);
 RB_GENERATE_STATIC(todo_projects, todo_project, entry, todo_project_cmp);
 
+/* The agents a card can open; "agent" in settings.json picks Enter's. */
+enum todo_agent {
+	TODO_AGENT_CLAUDE,
+	TODO_AGENT_CODEX,
+	TODO_AGENT_PI,
+	TODO_AGENT_DSH_TUI,
+	TODO_AGENT_COUNT
+};
+
+static const char *todo_agent_names[TODO_AGENT_COUNT] = {
+	"claude",
+	"codex",
+	"pi",
+	"dsh-tui"
+};
+
+static const char *todo_agent_start_text[TODO_AGENT_COUNT] = {
+	"Claude Code で始める",
+	"Codex で始める",
+	"Pi で始める",
+	"dsh-tui で始める"
+};
+
+static const char *todo_agent_display_names[TODO_AGENT_COUNT] = {
+	"Claude Code",
+	"Codex",
+	"Pi",
+	"dsh-tui"
+};
+
 /* TODO settings from settings.json. */
 struct todo_settings {
 	key_code	keys[TODO_ACTION_COUNT][TODO_KEYS_MAX];
 	u_int		width_percent;
+	enum todo_agent	agent;
 };
 
 static struct todo_projects	 todo_projects = RB_INITIALIZER(&todo_projects);
 static struct todo_settings	 todo_settings = {
-	.width_percent = TODO_WIDTH_DEFAULT
+	.width_percent = TODO_WIDTH_DEFAULT,
+	.agent = TODO_AGENT_CLAUDE
 };
 static struct bufferevent	*todo_event;
 static struct event		 todo_retry;
@@ -176,9 +208,9 @@ static struct event		 todo_spin_timer;
 static int			 todo_fd = -1;
 
 /*
- * Colour roles a theme can set. A theme file names only the roles it wants to
- * change; the rest keep the built-in terminal theme, which uses only the
- * terminal's own colours.
+ * Colour roles a theme can set. A built-in theme sets them all; a theme file
+ * names only the roles it wants to change, and the rest keep the built-in
+ * theme of the same name, or the default github-dark.
  */
 enum todo_colour_role {
 	TODO_ROLE_TEXT,
@@ -207,18 +239,47 @@ static const char *todo_role_names[TODO_ROLE_COUNT] = {
 	"idle"
 };
 
-static const char *todo_role_terminal[TODO_ROLE_COUNT] = {
-	"default",	/* text */
-	"colour8",	/* text_dim */
-	"colour8",	/* separator */
-	"colour8",	/* selection_bg */
-	"colour6",	/* accent */
-	"colour4",	/* active */
-	"colour3",	/* attention */
-	"colour1",	/* error */
-	"colour2",	/* ok */
-	"colour8"	/* idle */
+/* Built-in themes: text, text_dim, separator, selection_bg, accent, active,
+ * attention, error, ok, idle. terminal uses only the terminal's own colours. */
+static const struct {
+	const char	*name;
+	const char	*colours[TODO_ROLE_COUNT];
+} todo_themes[] = {
+	{ "github-dark", { "#e6edf3", "#7d8590", "#30363d", "#1f2a3a",
+	    "#2f81f7", "#58a6ff", "#d29922", "#f85149", "#3fb950",
+	    "#7d8590" } },
+	{ "tokyo-night", { "#c0caf5", "#565f89", "#292e42", "#283457",
+	    "#7aa2f7", "#7dcfff", "#e0af68", "#f7768e", "#9ece6a",
+	    "#565f89" } },
+	{ "catppuccin-mocha", { "#cdd6f4", "#6c7086", "#313244", "#45475a",
+	    "#cba6f7", "#89b4fa", "#f9e2af", "#f38ba8", "#a6e3a1",
+	    "#6c7086" } },
+	{ "nord", { "#eceff4", "#7b88a1", "#434c5e", "#3b4252",
+	    "#88c0d0", "#81a1c1", "#ebcb8b", "#bf616a", "#a3be8c",
+	    "#7b88a1" } },
+	{ "gruvbox-dark", { "#ebdbb2", "#928374", "#3c3836", "#504945",
+	    "#fe8019", "#83a598", "#fabd2f", "#fb4934", "#b8bb26",
+	    "#928374" } },
+	{ "dracula", { "#f8f8f2", "#6272a4", "#44475a", "#44475a",
+	    "#bd93f9", "#8be9fd", "#f1fa8c", "#ff5555", "#50fa7b",
+	    "#6272a4" } },
+	{ "charcoal", { "#c4c4c4", "#6b6b6b", "#2a2a2a", "#2e2e2e",
+	    "#e0e0e0", "#6cb6ff", "#e5c07b", "#ff6b6b", "#7ee787",
+	    "#6b6b6b" } },
+	{ "solarized-dark", { "#93a1a1", "#586e75", "#0a4352", "#073642",
+	    "#268bd2", "#2aa198", "#b58900", "#dc322f", "#859900",
+	    "#586e75" } },
+	{ "rose-pine", { "#e0def4", "#6e6a86", "#26233a", "#2a2738",
+	    "#ebbcba", "#c4a7e7", "#f6c177", "#eb6f92", "#9ccfd8",
+	    "#6e6a86" } },
+	{ "kanagawa", { "#dcd7ba", "#727169", "#2a2a37", "#2d4f67",
+	    "#7e9cd8", "#7fb4ca", "#e6c384", "#ff5d62", "#98bb6c",
+	    "#727169" } },
+	{ "terminal", { "default", "colour8", "colour8", "colour8",
+	    "colour6", "colour4", "colour3", "colour1", "colour2",
+	    "colour8" } }
 };
+#define TODO_THEME_DEFAULT "github-dark"
 
 static char *todo_role_colour[TODO_ROLE_COUNT];
 /* Set while drawing on the selection background. */
@@ -268,6 +329,7 @@ static const char *todo_column_states[TODO_COLUMNS][6] = {
 enum todo_dialog_type {
 	TODO_DIALOG_NONE,
 	TODO_DIALOG_NEW,
+	TODO_DIALOG_AGENT,
 	TODO_DIALOG_SHELL,
 	TODO_DIALOG_CONVERSATION,
 	TODO_DIALOG_ALL,
@@ -280,6 +342,7 @@ struct todo_dialog_row {
 	char			*session_id;	/* a conversation amux-todo keeps */
 	u_int			 window;	/* or an open window without one */
 	const char		*name;		/* the action or state */
+	enum todo_agent		 agent;	/* or the agent it starts */
 };
 
 /* The card the action dialog was opened on and what its rows do. */
@@ -475,11 +538,15 @@ static char	*todo_uuid(void);
 static void	todo_enter(struct client *, struct winlink *);
 static struct winlink *todo_spawn_card(struct client *, struct cmdq_item *,
 		    struct todo_card *, int);
+static struct winlink *todo_spawn_card_agent(struct client *,
+		    struct cmdq_item *, struct todo_card *, enum todo_agent);
 static struct winlink *todo_spawn_card_common(struct session *,
 		    struct client *, struct cmdq_item *, struct todo_card *, int,
-		    const char *, const char *, int);
+		    enum todo_agent, const char *, const char *, int);
 static void	todo_open(struct client *, struct cmdq_item *);
 static void	todo_new(struct client *, struct cmdq_item *, int);
+static void	todo_new_agent(struct client *, struct cmdq_item *,
+		    enum todo_agent);
 static void	todo_back(struct client *);
 static void	todo_menu(struct client *);
 static void	todo_dialog_open(struct client *, int);
@@ -493,6 +560,10 @@ static void	todo_settings_defaults(void);
 static void	todo_settings_parse(struct json_node *);
 static char	*todo_settings_read(void);
 static char	*todo_read_file(const char *);
+static int	todo_write_file(const char *, const char *);
+static void	todo_make_dir(const char *);
+static void	todo_codex_hooks(struct client *);
+static char	*todo_pi_extension(void);
 static const char *todo_colour(enum todo_colour_role);
 static void	todo_add_fg(struct evbuffer *, enum todo_colour_role);
 static void	todo_add_rule(struct evbuffer *, u_int, u_int, u_int);
@@ -962,7 +1033,7 @@ todo_card_state(struct session *s, int is_pr, int64_t number,
 	return (todo_state_find(fallback));
 }
 
-/* The newest Claude Code of a card, not counting its shells. */
+/* The newest agent window of a card, not counting its shells. */
 static struct winlink *
 todo_card_ai_window(struct session *s, struct todo_card *card,
     const struct github_card *gc)
@@ -987,7 +1058,7 @@ todo_card_ai_window(struct session *s, struct todo_card *card,
 	return (wl);
 }
 
-/* The AI state of a card's newest Claude Code, not counting its shells. */
+/* The AI state of a card's newest agent, not counting its shells. */
 static const char *
 todo_card_ai_state(struct session *s, struct todo_card *card,
     const struct github_card *gc)
@@ -1106,23 +1177,23 @@ todo_add_spinner(struct evbuffer *line)
 	todo_render_spinners++;
 }
 
+/* The AI state: its mark and its word, both in the state's colour. */
 static void
 todo_add_ai_state(struct evbuffer *line, const char *state)
 {
 	if (strcmp(state, "working") == 0) {
 		todo_add_spinner(line);
+		todo_add_fg(line, TODO_ROLE_ACTIVE);
 		evbuffer_add(line, "作業中", strlen("作業中"));
 	} else if (strcmp(state, "waiting") == 0) {
 		todo_add_fg(line, TODO_ROLE_ATTENTION);
-		evbuffer_add(line, "?", 1);
-		todo_add_fg(line, TODO_ROLE_TEXT);
-		evbuffer_add(line, "確認待ち", strlen("確認待ち"));
+		evbuffer_add(line, "?確認待ち", strlen("?確認待ち"));
 	} else if (strcmp(state, "replied") == 0) {
 		todo_add_fg(line, TODO_ROLE_OK);
-		evbuffer_add(line, "✓", strlen("✓"));
-		todo_add_fg(line, TODO_ROLE_TEXT);
-		evbuffer_add(line, "返答済み", strlen("返答済み"));
-	}
+		evbuffer_add(line, "✓返答済み", strlen("✓返答済み"));
+	} else
+		return;
+	todo_add_fg(line, TODO_ROLE_TEXT);
 }
 
 static void
@@ -1168,7 +1239,9 @@ todo_add_ci(struct evbuffer *line, struct github_card *card)
 		todo_add_fg(line, TODO_ROLE_TEXT);
 	} else if (card->ci != NULL && strcmp(card->ci, "pending") == 0) {
 		todo_add_spinner(line);
+		todo_add_fg(line, TODO_ROLE_ACTIVE);
 		evbuffer_add(line, "CI", 2);
+		todo_add_fg(line, TODO_ROLE_TEXT);
 	} else {
 		todo_add_fg(line, TODO_ROLE_IDLE);
 		evbuffer_add(line, "CI", 2);
@@ -1356,8 +1429,10 @@ todo_add_github_line(struct evbuffer *line, struct github_card *card,
 			if (EVBUFFER_LENGTH(line) != 0)
 				evbuffer_add(line, " ", 1);
 			todo_add_spinner(line);
+			todo_add_fg(line, TODO_ROLE_ACTIVE);
 			evbuffer_add(line, action->pending,
 			    strlen(action->pending));
+			todo_add_fg(line, TODO_ROLE_TEXT);
 		} else if (card->failed != NULL) {
 			if (EVBUFFER_LENGTH(line) != 0)
 				evbuffer_add(line, " ", 1);
@@ -1904,7 +1979,7 @@ todo_agent_header(struct client *c, struct window_pane *wp, struct session *s)
 	struct todo_project	*p;
 	struct todo		*t;
 	struct github_card	 gc;
-	const char		*kind, *state, *title = NULL, *mark;
+	const char		*kind, *state, *title = NULL, *mark, *agent;
 	int64_t			 id, project_id;
 	enum todo_colour_role	 role;
 	char			*out;
@@ -1939,6 +2014,9 @@ todo_agent_header(struct client *c, struct window_pane *wp, struct session *s)
 	state = NULL;
 	if (options_get_only(wp->window->options, "@ai_state") != NULL)
 		state = options_get_string(wp->window->options, "@ai_state");
+	agent = "claude";
+	if (options_get_only(wp->window->options, "@card_agent") != NULL)
+		agent = options_get_string(wp->window->options, "@card_agent");
 	mark = "-";
 	role = TODO_ROLE_IDLE;
 	if (state != NULL && strcmp(state, "working") == 0) {
@@ -1960,7 +2038,7 @@ todo_agent_header(struct client *c, struct window_pane *wp, struct session *s)
 	evbuffer_add_printf(buffer, "%s", mark);
 	todo_add_fg(buffer, c != NULL && todo_typing(c) ?
 	    TODO_ROLE_ACCENT : TODO_ROLE_TEXT);
-	evbuffer_add(buffer, " claude  ", strlen(" claude  "));
+	evbuffer_add_printf(buffer, " %s  ", agent);
 	todo_add_escaped(buffer, title);
 	out = xmemdup(EVBUFFER_DATA(buffer), EVBUFFER_LENGTH(buffer));
 	evbuffer_free(buffer);
@@ -2774,6 +2852,7 @@ todo_settings_defaults(void)
 		}
 	}
 	todo_settings.width_percent = TODO_WIDTH_DEFAULT;
+	todo_settings.agent = TODO_AGENT_CLAUDE;
 }
 
 static void
@@ -2812,6 +2891,14 @@ todo_settings_parse(struct json_node *root)
 	if (json_find_number(root, "todo_width_percent", &width, NULL) == 0 &&
 	    width >= 1 && width <= 100)
 		todo_settings.width_percent = (u_int)width;
+	if (json_find_string(root, "agent", &value, NULL) == 0) {
+		for (i = 0; i < TODO_AGENT_COUNT; i++) {
+			if (strcmp(value, todo_agent_names[i]) == 0) {
+				todo_settings.agent = (enum todo_agent)i;
+				break;
+			}
+		}
+	}
 }
 
 static char *
@@ -2868,16 +2955,29 @@ todo_colour(enum todo_colour_role role)
 	return (colour);
 }
 
-/* Put every role back to the built-in terminal theme. */
+/* Set every role from a built-in theme; 0 if there is none by that name. */
+static int
+todo_theme_builtin(const char *name)
+{
+	u_int	i, j;
+
+	for (i = 0; i < nitems(todo_themes); i++) {
+		if (strcmp(todo_themes[i].name, name) != 0)
+			continue;
+		for (j = 0; j < TODO_ROLE_COUNT; j++) {
+			free(todo_role_colour[j]);
+			todo_role_colour[j] = xstrdup(todo_themes[i].colours[j]);
+		}
+		return (1);
+	}
+	return (0);
+}
+
+/* Put every role back to the default built-in theme. */
 static void
 todo_theme_defaults(void)
 {
-	u_int	i;
-
-	for (i = 0; i < TODO_ROLE_COUNT; i++) {
-		free(todo_role_colour[i]);
-		todo_role_colour[i] = xstrdup(todo_role_terminal[i]);
-	}
+	todo_theme_builtin(TODO_THEME_DEFAULT);
 }
 
 /* Override only the roles the theme file names. */
@@ -2922,9 +3022,53 @@ todo_read_file(const char *path)
 	return (input);
 }
 
+static int
+todo_write_file(const char *path, const char *data)
+{
+	FILE	*f;
+	size_t	 len = strlen(data);
+	char	*tmp;
+	int	 error;
+
+	/* Write beside it and rename, so a failed write keeps the old file. */
+	xasprintf(&tmp, "%s.amux", path);
+	if ((f = fopen(tmp, "wb")) == NULL) {
+		free(tmp);
+		return (-1);
+	}
+	error = (fwrite(data, 1, len, f) != len);
+	if (fclose(f) != 0)
+		error = 1;
+	if (!error && rename(tmp, path) != 0)
+		error = 1;
+	if (error)
+		unlink(tmp);
+	free(tmp);
+	return (error ? -1 : 0);
+}
+
+/* Make a directory and its parents, ignoring ones already there. */
+static void
+todo_make_dir(const char *path)
+{
+	char	*copy, *cp;
+
+	copy = xstrdup(path);
+	for (cp = copy + 1; *cp != '\0'; cp++) {
+		if (*cp != '/')
+			continue;
+		*cp = '\0';
+		mkdir(copy, 0700);
+		*cp = '/';
+	}
+	mkdir(copy, 0700);
+	free(copy);
+}
+
 /*
- * Load the theme file settings.json names. Only the roles it names override
- * terminal; a theme that cannot be read falls back and is reported once.
+ * Load the theme settings.json names: a built-in theme, then a theme file of
+ * the same name, whose roles override it. A theme that is neither, or a file
+ * that cannot be read, keeps the default and is reported once.
  */
 static void
 todo_theme_load(struct client *c, struct json_node *root)
@@ -2933,17 +3077,21 @@ todo_theme_load(struct client *c, struct json_node *root)
 	const char		*name;
 	struct json_node	*theme;
 	char			*path, *input;
+	int			 builtin;
 
 	if (home == NULL ||
 	    json_find_string(root, "theme", &name, NULL) != 0 ||
 	    *name == '\0')
 		return;
+	builtin = todo_theme_builtin(name);
 	xasprintf(&path, "%s/.config/amux/themes/%s.json", home, name);
 	input = todo_read_file(path);
 	free(path);
 	if (input == NULL) {
-		status_message_set(c, -1, 1, 0, 0,
-		    "theme not found: %s", name);
+		if (!builtin) {
+			status_message_set(c, -1, 1, 0, 0,
+			    "theme not found: %s", name);
+		}
 		return;
 	}
 	theme = json_parse(input, NULL);
@@ -3970,6 +4118,177 @@ todo_uuid(void)
 	return (out);
 }
 
+/* A Codex hook that only does anything inside an amux card pane. */
+static char *
+todo_codex_hook_command(const char *state)
+{
+	char	*command;
+
+	xasprintf(&command,
+	    "[ -n \"${AMUX_PANE-}\" ] && [ -n \"${AMUX_BIN-}\" ] && "
+	    "\"$AMUX_BIN\" set -w -t \"$AMUX_PANE\" @ai_state %s "
+	    ">/dev/null 2>&1; cat >/dev/null 2>&1; :", state);
+	return (command);
+}
+
+/* Whether a Codex event already holds one of amux's hooks. */
+static int
+todo_codex_hook_found(struct json_node *event)
+{
+	struct json_node	*group, *hooks, *hook;
+	const char		*command;
+
+	for (group = json_array_first(event); group != NULL;
+	    group = json_array_next(group)) {
+		if (json_find_array(group, "hooks", &hooks, NULL) != 0)
+			continue;
+		for (hook = json_array_first(hooks); hook != NULL;
+		    hook = json_array_next(hook)) {
+			if (json_find_string(hook, "command", &command,
+			    NULL) == 0 && strstr(command, "AMUX_PANE") != NULL)
+				return (1);
+		}
+	}
+	return (0);
+}
+
+static void
+todo_codex_hook_add(struct json_node *event, const char *state)
+{
+	struct json_node	*group, *hooks, *hook;
+	char			*command;
+
+	command = todo_codex_hook_command(state);
+	group = json_add_object(event, NULL);
+	hooks = json_add_array(group, "hooks");
+	hook = json_add_object(hooks, NULL);
+	json_add_string(hook, "type", "command");
+	json_add_string(hook, "command", command);
+	free(command);
+}
+
+/*
+ * Add amux's hooks to ~/.codex/hooks.json, keeping the user's own. A file
+ * that cannot be read as JSON is left alone and reported.
+ */
+static void
+todo_codex_hooks(struct client *c)
+{
+	static const struct {
+		const char	*event;
+		const char	*state;
+	} events[] = {
+		{ "UserPromptSubmit", "working" },
+		{ "PermissionRequest", "waiting" },
+		{ "Stop", "replied" }
+	};
+	const char		*home = find_home();
+	struct json_node	*root, *hooks, *event;
+	char			*dir, *path, *input, *output;
+	u_int			 i;
+	int			 changed = 0;
+
+	if (home == NULL)
+		return;
+	xasprintf(&dir, "%s/.codex", home);
+	xasprintf(&path, "%s/hooks.json", dir);
+	input = todo_read_file(path);
+	if (input == NULL) {
+		if (access(path, F_OK) == 0)
+			goto unreadable;
+		todo_make_dir(dir);
+		root = json_parse("{\"hooks\":{}}", NULL);
+	} else {
+		root = json_parse(input, NULL);
+		free(input);
+		if (root == NULL)
+			goto unreadable;
+	}
+	if (json_find_object(root, "hooks", &hooks, NULL) != 0) {
+		if (json_find(root, "hooks") != NULL)
+			goto unreadable_root;
+		hooks = json_add_object(root, "hooks");
+	}
+	for (i = 0; i < nitems(events); i++) {
+		event = json_find(hooks, events[i].event);
+		if (event == NULL)
+			event = json_add_array(hooks, events[i].event);
+		else if (json_get_array(event, &event) != 0)
+			goto unreadable_root;
+		if (todo_codex_hook_found(event))
+			continue;
+		todo_codex_hook_add(event, events[i].state);
+		changed = 1;
+	}
+	if (changed) {
+		output = json_to_string(root);
+		if (todo_write_file(path, output) != 0)
+			log_debug("could not write %s", path);
+		free(output);
+	}
+	json_destroy_node(root);
+	goto out;
+
+unreadable_root:
+	json_destroy_node(root);
+unreadable:
+	if (c != NULL) {
+		status_message_set(c, -1, 1, 0, 0,
+		    "codex hooks not readable: %s", path);
+	}
+out:
+	free(path);
+	free(dir);
+}
+
+/* The Pi extension that reports the agent's state as OSC 7501. */
+static char *
+todo_pi_extension(void)
+{
+	static const char extension[] =
+	    "import type { ExtensionAPI } from "
+	    "\"@earendil-works/pi-coding-agent\";\n"
+	    "\n"
+	    "function report(state: string): void {\n"
+	    "\tprocess.stdout.write(`\\x1b]7501;state=${state}:app=pi"
+	    "\\x1b\\\\`);\n"
+	    "}\n"
+	    "\n"
+	    "export default function (pi: ExtensionAPI) {\n"
+	    "\tlet running = false;\n"
+	    "\tpi.on(\"agent_start\", async () => {\n"
+	    "\t\trunning = true;\n"
+	    "\t\treport(\"working\");\n"
+	    "\t});\n"
+	    "\tpi.on(\"ui_prompt_start\", async () => {\n"
+	    "\t\treport(\"blocked\");\n"
+	    "\t});\n"
+	    "\tpi.on(\"ui_prompt_end\", async () => {\n"
+	    "\t\treport(running ? \"working\" : \"done\");\n"
+	    "\t});\n"
+	    "\tpi.on(\"agent_settled\", async () => {\n"
+	    "\t\trunning = false;\n"
+	    "\t\treport(\"done\");\n"
+	    "\t});\n"
+	    "}\n";
+	const char *home = find_home();
+	char	*dir, *path, *old;
+
+	if (home == NULL)
+		return (NULL);
+	xasprintf(&dir, "%s/.local/state/amux", home);
+	todo_make_dir(dir);
+	xasprintf(&path, "%s/pi-extension.ts", dir);
+	free(dir);
+	old = todo_read_file(path);
+	if (old == NULL || strcmp(old, extension) != 0) {
+		if (todo_write_file(path, extension) != 0)
+			log_debug("could not write %s", path);
+	}
+	free(old);
+	return (path);
+}
+
 /* Give the client's keys to a card's window, and show it. */
 static void
 todo_enter(struct client *c, struct winlink *wl)
@@ -3985,44 +4304,75 @@ todo_enter(struct client *c, struct winlink *wl)
 }
 
 /*
- * A new window for a card: Claude Code, or a shell when told to. Claude Code
+ * A new window for a card: an agent, or a shell when told to. Claude Code
  * starts a new conversation with a session id of its own, or resumes the one
  * given.
  */
 static struct winlink *
 todo_spawn_card_common(struct session *s, struct client *c,
     struct cmdq_item *item, struct todo_card *card, int shell,
-    const char *prompt, const char *resume, int detached)
+    enum todo_agent agent, const char *prompt, const char *resume,
+    int detached)
 {
 	struct spawn_context		 sc = { 0 };
 	struct todo_project		*p;
 	struct environ			*env;
 	struct winlink			*wl;
 	int64_t				 project_id = 0;
-	char				*amux, *settings, *cause = NULL;
-	char				**argv = NULL, *conversation = NULL;
+	char				*amux, *settings, *extension;
+	char				*cause = NULL, **argv = NULL;
+	char				*conversation = NULL;
 	u_int				 argc = 0;
 
 	todo_project_id(s, &project_id);
 	env = environ_create();
+	amux = todo_amux_path();
+	environ_set(env, "AMUX_BIN", 0, "%s", amux);
 	if (!shell) {
-		amux = todo_amux_path();
-		settings = todo_claude_settings(amux, project_id, card);
-		free(amux);
-		if (resume != NULL)
-			conversation = xstrdup(resume);
-		else
-			conversation = todo_uuid();
-		argv = xcalloc(7, sizeof *argv);
-		argv[argc++] = xstrdup("claude");
-		if (prompt != NULL)
-			argv[argc++] = xstrdup(prompt);
-		argv[argc++] = xstrdup(resume != NULL ? "--resume" :
-		    "--session-id");
-		argv[argc++] = xstrdup(conversation);
-		argv[argc++] = xstrdup("--settings");
-		argv[argc++] = settings;
+		switch (agent) {
+		case TODO_AGENT_CLAUDE:
+			settings = todo_claude_settings(amux, project_id, card);
+			if (resume != NULL)
+				conversation = xstrdup(resume);
+			else
+				conversation = todo_uuid();
+			argv = xcalloc(7, sizeof *argv);
+			argv[argc++] = xstrdup("claude");
+			if (prompt != NULL)
+				argv[argc++] = xstrdup(prompt);
+			argv[argc++] = xstrdup(resume != NULL ? "--resume" :
+			    "--session-id");
+			argv[argc++] = xstrdup(conversation);
+			argv[argc++] = xstrdup("--settings");
+			argv[argc++] = settings;
+			break;
+		/* Only schedules give a prompt, and they open Claude Code. */
+		case TODO_AGENT_CODEX:
+			todo_codex_hooks(c);
+			argv = xcalloc(2, sizeof *argv);
+			argv[0] = xstrdup("codex");
+			argc = 1;
+			break;
+		case TODO_AGENT_PI:
+			argv = xcalloc(4, sizeof *argv);
+			argv[0] = xstrdup("pi");
+			if ((extension = todo_pi_extension()) != NULL) {
+				argv[1] = xstrdup("-e");
+				argv[2] = extension;
+				argc = 3;
+			} else
+				argc = 1;
+			break;
+		case TODO_AGENT_DSH_TUI:
+			argv = xcalloc(2, sizeof *argv);
+			argv[0] = xstrdup("dsh-tui");
+			argc = 1;
+			break;
+		case TODO_AGENT_COUNT:
+			break;
+		}
 	}
+	free(amux);
 	sc.item = item;
 	sc.s = s;
 	sc.tc = c;
@@ -4052,10 +4402,14 @@ todo_spawn_card_common(struct session *s, struct client *c,
 	if (shell)
 		options_set_string(wl->window->options, "@card_shell", 0, "1");
 	else {
-		options_set_string(wl->window->options, "@conversation", 0,
-		    "%s", conversation);
-		free(conversation);
-		/* Claude Code: a header with the AI mark, agent and title. */
+		if (agent == TODO_AGENT_CLAUDE) {
+			options_set_string(wl->window->options, "@conversation",
+			    0, "%s", conversation);
+			free(conversation);
+		}
+		options_set_string(wl->window->options, "@card_agent", 0, "%s",
+		    todo_agent_names[agent]);
+		/* An agent: a header with the AI mark, agent and title. */
 		options_set_number(wl->window->options, "pane-border-status",
 		    PANE_STATUS_TOP);
 		options_set_string(wl->window->options, "pane-border-format",
@@ -4077,8 +4431,16 @@ static struct winlink *
 todo_spawn_card(struct client *c, struct cmdq_item *item,
     struct todo_card *card, int shell)
 {
-	return (todo_spawn_card_common(c->session, c, item, card, shell, NULL,
-	    NULL, 0));
+	return (todo_spawn_card_common(c->session, c, item, card, shell,
+	    todo_settings.agent, NULL, NULL, 0));
+}
+
+static struct winlink *
+todo_spawn_card_agent(struct client *c, struct cmdq_item *item,
+    struct todo_card *card, enum todo_agent agent)
+{
+	return (todo_spawn_card_common(c->session, c, item, card, 0, agent,
+	    NULL, NULL, 0));
 }
 
 /* Start a schedule's conversation on a card without switching to it. */
@@ -4094,7 +4456,8 @@ todo_schedule_run(int64_t project_id, int kind, int64_t id,
 		return (0);
 	card.kind = (enum todo_card_kind)kind;
 	card.id = id;
-	wl = todo_spawn_card_common(s, NULL, NULL, &card, 0, prompt, NULL, 1);
+	wl = todo_spawn_card_common(s, NULL, NULL, &card, 0, TODO_AGENT_CLAUDE,
+	    prompt, NULL, 1);
 	if (wl == NULL)
 		return (0);
 	options_set_string(wl->window->options, "@schedule_run", 0, "%d",
@@ -4122,6 +4485,22 @@ todo_open(struct client *c, struct cmdq_item *item)
 		todo_enter(c, wl);
 }
 
+/* Start another conversation for the selected card with one agent. */
+static void
+todo_new_agent(struct client *c, struct cmdq_item *item,
+    enum todo_agent agent)
+{
+	struct winlink		*wl;
+	struct todo_card	 card;
+	struct todo		*t;
+	struct github_card	 gc = { 0 };
+
+	if (!todo_selected_card(c, &card, &t, &gc))
+		return;
+	if ((wl = todo_spawn_card_agent(c, item, &card, agent)) != NULL)
+		todo_enter(c, wl);
+}
+
 /* Start another conversation for the selected card and enter it. */
 static void
 todo_new(struct client *c, struct cmdq_item *item, int shell)
@@ -4133,7 +4512,11 @@ todo_new(struct client *c, struct cmdq_item *item, int shell)
 
 	if (!todo_selected_card(c, &card, &t, &gc))
 		return;
-	if ((wl = todo_spawn_card(c, item, &card, shell)) != NULL)
+	if (shell)
+		wl = todo_spawn_card(c, item, &card, 1);
+	else
+		wl = todo_spawn_card_agent(c, item, &card, todo_settings.agent);
+	if (wl != NULL)
 		todo_enter(c, wl);
 }
 
@@ -4328,15 +4711,26 @@ static char *
 todo_dialog_entry_text(struct todo_dialog_entry *e, u_int width)
 {
 	struct options	*oo = (e->wl != NULL) ? e->wl->window->options : NULL;
-	const char	*title = "Claude Code", *state = "", *value;
+	const char	*title = "Claude Code", *state = "", *value, *agent;
 	char		*ago, *cut, *out;
-	u_int		 used;
+	u_int		 used, i;
 
 	if (e->conv != NULL && e->conv->title != NULL &&
 	    *e->conv->title != '\0')
 		title = e->conv->title;
-	else if (oo != NULL && options_get_only(oo, "@card_shell") != NULL)
-		title = "シェル";
+	else if (oo != NULL) {
+		if (options_get_only(oo, "@card_shell") != NULL)
+			title = "シェル";
+		else if (options_get_only(oo, "@card_agent") != NULL) {
+			agent = options_get_string(oo, "@card_agent");
+			for (i = 0; i < TODO_AGENT_COUNT; i++) {
+				if (strcmp(agent, todo_agent_names[i]) == 0) {
+					title = todo_agent_display_names[i];
+					break;
+				}
+			}
+		}
+	}
 	if (oo != NULL && options_get_only(oo, "@ai_state") != NULL) {
 		value = options_get_string(oo, "@ai_state");
 		if (strcmp(value, "working") == 0)
@@ -4408,8 +4802,8 @@ todo_dialog_conversation(struct client *c, struct cmdq_item *item,
 			return;
 		}
 	}
-	wl = todo_spawn_card_common(s, c, item, card, 0, NULL, row->session_id,
-	    0);
+	wl = todo_spawn_card_common(s, c, item, card, 0, TODO_AGENT_CLAUDE,
+	    NULL, row->session_id, 0);
 	if (wl != NULL)
 		todo_enter(c, wl);
 }
@@ -4440,6 +4834,9 @@ todo_dialog_run(struct cmdq_item *item, void *data)
 			break;
 		case TODO_DIALOG_NEW:
 			todo_new(c, item, 0);
+			break;
+		case TODO_DIALOG_AGENT:
+			todo_new_agent(c, item, row->agent);
 			break;
 		case TODO_DIALOG_SHELL:
 			todo_new(c, item, 1);
@@ -4487,8 +4884,8 @@ todo_dialog_callback(__unused struct menu *menu, u_int idx,
 
 /*
  * Open the action dialog on the selected card: its column and state, a new
- * conversation or shell, its conversations (the newest few, or all), then
- * for an Issue or PR its GitHub actions and its column's states.
+ * conversation or shell, the other agents, its conversations (the newest few,
+ * or all), then for an Issue or PR its GitHub actions and its column's states.
  */
 static void
 todo_dialog_open(struct client *c, int all)
@@ -4534,6 +4931,13 @@ todo_dialog_open(struct client *c, int all)
 	todo_dialog_add_row(&items, &rows, &n, text, TODO_DIALOG_NONE);
 	todo_dialog_add_row(&items, &rows, &n, xstrdup("新しい会話を始める"),
 	    TODO_DIALOG_NEW);
+	for (i = 0; i < TODO_AGENT_COUNT; i++) {
+		if (i == todo_settings.agent)
+			continue;
+		todo_dialog_add_row(&items, &rows, &n,
+		    xstrdup(todo_agent_start_text[i]), TODO_DIALOG_AGENT);
+		rows[n - 1].agent = (enum todo_agent)i;
+	}
 	todo_dialog_add_row(&items, &rows, &n, xstrdup("シェルを開く"),
 	    TODO_DIALOG_SHELL);
 

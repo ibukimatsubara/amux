@@ -62,6 +62,9 @@ static u_int	next_window_pane_id;
 static u_int	next_window_id;
 static u_int	next_active_point;
 
+/* Orders @ai_state changes; the clock cannot separate ones in a second. */
+static long long window_ai_state_counter;
+
 struct window_pane_input_data {
 	struct cmdq_item	*item;
 	u_int			 wp;
@@ -2024,6 +2027,24 @@ window_pane_set_program_status(struct window_pane *wp, char *state, char *name,
 	wp->program_message = message;
 	if (~wp->flags & PANE_DESTROYED)
 		server_client_program_status_changed(wp);
+}
+
+/*
+ * Work that follows a window's @ai_state changing, whether it was set by
+ * set-option or reported by the program itself.
+ */
+void
+window_ai_state_changed(struct options *oo, struct session *s,
+    struct window *w, const char *old_state, const char *state,
+    int window_option)
+{
+	if (state != NULL && window_option &&
+	    (old_state == NULL || strcmp(old_state, state) != 0)) {
+		options_set_string(oo, "@ai_state_at", 0, "%lld",
+		    ++window_ai_state_counter);
+		schedule_ai_state_changed(s, w, state);
+	}
+	github_ai_state_changed(s, state);
 }
 
 /* Clear program status. */

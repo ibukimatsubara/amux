@@ -1173,3 +1173,98 @@ json_to_string(struct json_node *node)
 	evbuffer_free(buffer);
 	return (out);
 }
+
+/* Escape a value for a new string node. */
+static char *
+json_encode(const char *value)
+{
+	struct evbuffer	*buffer;
+	char		*out;
+	const char	*cp;
+	u_char		 c;
+
+	buffer = evbuffer_new();
+	if (buffer == NULL)
+		fatalx("out of memory");
+	for (cp = value; *cp != '\0'; cp++) {
+		c = (u_char)*cp;
+		switch (c) {
+		case '"':
+			evbuffer_add(buffer, "\\\"", 2);
+			break;
+		case '\\':
+			evbuffer_add(buffer, "\\\\", 2);
+			break;
+		case '\b':
+			evbuffer_add(buffer, "\\b", 2);
+			break;
+		case '\f':
+			evbuffer_add(buffer, "\\f", 2);
+			break;
+		case '\n':
+			evbuffer_add(buffer, "\\n", 2);
+			break;
+		case '\r':
+			evbuffer_add(buffer, "\\r", 2);
+			break;
+		case '\t':
+			evbuffer_add(buffer, "\\t", 2);
+			break;
+		default:
+			if (c < 0x20)
+				evbuffer_add_printf(buffer, "\\u%04x", c);
+			else
+				evbuffer_add(buffer, cp, 1);
+			break;
+		}
+	}
+	out = xmemdup(EVBUFFER_DATA(buffer), EVBUFFER_LENGTH(buffer));
+	evbuffer_free(buffer);
+	return (out);
+}
+
+static void
+json_insert(struct json_node *parent, struct json_node *node)
+{
+	if (parent->type == NODE_OBJECT && node->key != NULL)
+		RB_INSERT(json_fields, &parent->fields, node);
+	else if (parent->type == NODE_ARRAY)
+		TAILQ_INSERT_TAIL(&parent->members, node, aentry);
+	else
+		fatalx("json_add: invalid parent");
+}
+
+/* Add an object to an object or array node. */
+struct json_node *
+json_add_object(struct json_node *parent, const char *key)
+{
+	struct json_node	*node;
+
+	node = json_create_node(parent, NODE_OBJECT, key, NULL);
+	json_insert(parent, node);
+	return (node);
+}
+
+/* Add an array to an object or array node. */
+struct json_node *
+json_add_array(struct json_node *parent, const char *key)
+{
+	struct json_node	*node;
+
+	node = json_create_node(parent, NODE_ARRAY, key, NULL);
+	json_insert(parent, node);
+	return (node);
+}
+
+/* Add a string to an object or array node. */
+struct json_node *
+json_add_string(struct json_node *parent, const char *key, const char *value)
+{
+	struct json_node	*node;
+	char			*encoded;
+
+	encoded = json_encode(value);
+	node = json_create_node(parent, NODE_STRING, key, encoded);
+	json_insert(parent, node);
+	return (node);
+}
