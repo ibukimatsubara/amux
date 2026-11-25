@@ -62,6 +62,7 @@ finish_print()
 }
 
 $TMUX new-session -d -s m -x 80 -y 24 'cat' || exit 1
+$TMUX set -g prefix C-b
 p0=$($TMUX display-message -p -t m:0 '#{pane_id}')
 p1=$($TMUX split-window -dP -F '#{pane_id}' -t "$p0" 'cat') || exit 1
 $TMUX2 new-session -d -s out -x 80 -y 24 "$TMUX attach -t m" || exit 1

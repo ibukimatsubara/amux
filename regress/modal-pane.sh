@@ -126,6 +126,7 @@ meta_drag()
 cleanup
 
 check_ok new-session -d -s modal -x 80 -y 24 'cat'
+check_ok set -g prefix C-b
 sleep 1
 p0=$(fmt modal:0 '#{pane_id}')
 check_ok split-window -h -t "$p0" 'cat'

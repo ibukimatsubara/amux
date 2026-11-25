@@ -31,6 +31,7 @@ fail()
 }
 
 $TMUX new-session -d -s main -x 80 -y 24 'cat' || exit 1
+$TMUX set -g prefix C-b
 $TMUX new-session -d -s other -x 80 -y 24 'cat' || exit 1
 $TMUX set -g mouse on || exit 1
 

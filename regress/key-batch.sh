@@ -57,6 +57,7 @@ expect_name()
 }
 
 $INNER new-session -d -s inner -x80 -y24 'exec sleep 100' || exit 1
+$INNER set -g prefix C-b
 $OUTER new-session -d -s outer -x80 -y24 "$INNER attach -t inner" || exit 1
 wait_for_clients 1 $INNER || fail "the client did not attach"
 client=$($INNER list-clients -F '#{client_name}') || exit 1

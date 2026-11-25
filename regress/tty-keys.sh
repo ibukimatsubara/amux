@@ -32,6 +32,7 @@ fail () {
 }
 
 $TMUX2 -f/dev/null new -d || exit 1
+$TMUX2 set -g prefix C-b
 $TMUX -f/dev/null new -d "$TMUX2 attach" || exit 1
 wait_for_clients 1 $TMUX2 || fail "inner client did not attach"
 

@@ -62,6 +62,7 @@ setup()
 	stop
 	rm -f "$GATE" "$READY" "$OUT"
 	$TMUX new-session -d -s s -x 80 -y 24 'cat' || exit 1
+	$TMUX set -g prefix C-b
 	$TMUX set -g default-shell /bin/sh
 	$TMUX set -g mouse on
 	$TMUX new-window -d -t s:1 'cat'

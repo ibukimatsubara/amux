@@ -31,6 +31,7 @@ check() {
 }
 
 $IN new -d -x80 -y23 'exec sleep 1000' || exit 1
+$IN set -g prefix C-b
 $IN set -s escape-time 10 || exit 1
 $IN set -g mode-keys vi || exit 1
 $IN set -g status-keys vi || exit 1

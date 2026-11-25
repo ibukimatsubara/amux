@@ -184,6 +184,7 @@ PERL
 
 $INNER new-session -d -s inner -x 80 -y 24 \
     "CONTROL='$CONTROL' perl '$EMITTER'" || exit 1
+$INNER set -g prefix C-b
 $INNER set-option -g status off || exit 1
 $INNER set-option -g window-size manual || exit 1
 if [ "$MODE" = nosync ]; then
