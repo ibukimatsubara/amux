@@ -60,6 +60,8 @@ struct Project {
     id: i64,
     name: String,
     dir: String,
+    position: i64,
+    archived: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -151,6 +153,8 @@ enum Request {
     SetStatus { id: i64, status: Status },
     AddProject { dir: String },
     ListProjects,
+    SetProjectOrder { project_ids: Vec<i64> },
+    ArchiveProject { project_id: i64 },
     SetCardState {
         project_id: i64,
         kind: CardKind,
@@ -453,7 +457,9 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
         CREATE TABLE IF NOT EXISTS projects (
             id INTEGER PRIMARY KEY,
             name TEXT NOT NULL,
-            dir TEXT NOT NULL UNIQUE
+            dir TEXT NOT NULL UNIQUE,
+            position INTEGER NOT NULL DEFAULT 0,
+            archived INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS card_states (
             project_id INTEGER NOT NULL,
@@ -463,6 +469,7 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
             PRIMARY KEY (project_id, kind, number)
         )",
     )?;
+    add_project_columns(&conn)?;
     let (todos, next_todo_id) = load(&conn)?;
     let (projects, next_project_id) = load_projects(&conn)?;
     let card_states = load_card_states(&conn)?;
@@ -536,15 +543,36 @@ fn load(conn: &Connection) -> rusqlite::Result<(BTreeMap<i64, Todo>, i64)> {
     Ok((todos, max_todo_id + 1))
 }
 
+// A database made before the projects had an order keeps its table, so the
+// columns CREATE TABLE IF NOT EXISTS would not add are added here.
+fn add_project_columns(conn: &Connection) -> rusqlite::Result<()> {
+    let mut stmt = conn.prepare("SELECT name FROM pragma_table_info('projects')")?;
+    let columns: Vec<String> = stmt
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (column, definition) in [
+        ("position", "position INTEGER NOT NULL DEFAULT 0"),
+        ("archived", "archived INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        if !columns.iter().any(|c| c == column) {
+            conn.execute_batch(&format!("ALTER TABLE projects ADD COLUMN {definition}"))?;
+        }
+    }
+    Ok(())
+}
+
 fn load_projects(conn: &Connection) -> rusqlite::Result<(BTreeMap<i64, Project>, i64)> {
     let mut projects = BTreeMap::new();
     let mut max_project_id = 0;
-    let mut stmt = conn.prepare("SELECT id, name, dir FROM projects ORDER BY id")?;
+    let mut stmt =
+        conn.prepare("SELECT id, name, dir, position, archived FROM projects ORDER BY id")?;
     let rows = stmt.query_map([], |row| {
         Ok(Project {
             id: row.get(0)?,
             name: row.get(1)?,
             dir: row.get(2)?,
+            position: row.get(3)?,
+            archived: row.get(4)?,
         })
     })?;
     for row in rows {
@@ -651,12 +679,20 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
             },
             Change::Project(project) => {
                 tx.execute(
-                    "INSERT INTO projects (id, name, dir)
-                     VALUES (?1, ?2, ?3)
+                    "INSERT INTO projects (id, name, dir, position, archived)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
                      ON CONFLICT(id) DO UPDATE SET
                         name = excluded.name,
-                        dir = excluded.dir",
-                    params![project.id, &project.name, &project.dir],
+                        dir = excluded.dir,
+                        position = excluded.position,
+                        archived = excluded.archived",
+                    params![
+                        project.id,
+                        &project.name,
+                        &project.dir,
+                        project.position,
+                        project.archived
+                    ],
                 )?;
             }
         }
@@ -890,24 +926,43 @@ fn handle_connection(
                 }
                 let project = {
                     let mut guard = state.lock().unwrap();
-                    if let Some(project) = guard
+                    let last = guard
+                        .projects
+                        .values()
+                        .map(|project| project.position + 1)
+                        .max()
+                        .unwrap_or(0);
+                    let found = guard
                         .projects
                         .values()
                         .find(|project| project.dir == dir)
-                        .cloned()
-                    {
-                        project
-                    } else {
-                        let project = Project {
-                            id: guard.next_project_id,
-                            name: project_name(&dir),
-                            dir,
-                        };
-                        guard.next_project_id += 1;
-                        guard.projects.insert(project.id, project.clone());
-                        publish(&mut guard, &Change::Project(project.clone()));
-                        let _ = save_tx.send(Change::Project(project.clone()));
-                        project
+                        .map(|project| project.id);
+                    match found {
+                        Some(id) => {
+                            let project = guard.projects.get_mut(&id).unwrap();
+                            if !project.archived {
+                                project.clone()
+                            } else {
+                                project.archived = false;
+                                project.position = last;
+                                let project = project.clone();
+                                changed(&mut guard, &save_tx, &project);
+                                project
+                            }
+                        }
+                        None => {
+                            let project = Project {
+                                id: guard.next_project_id,
+                                name: project_name(&dir),
+                                dir,
+                                position: last,
+                                archived: false,
+                            };
+                            guard.next_project_id += 1;
+                            guard.projects.insert(project.id, project.clone());
+                            changed(&mut guard, &save_tx, &project);
+                            project
+                        }
                     }
                 };
                 reply(
@@ -919,10 +974,11 @@ fn handle_connection(
                 )?;
             }
             Request::ListProjects => {
-                let projects: Vec<Project> = {
+                let mut projects: Vec<Project> = {
                     let guard = state.lock().unwrap();
                     guard.projects.values().cloned().collect()
                 };
+                projects.sort_by_key(|project| (project.position, project.id));
                 reply(
                     &mut writer,
                     &ProjectsResponse {
@@ -930,6 +986,51 @@ fn handle_connection(
                         projects: &projects,
                     },
                 )?;
+            }
+            Request::SetProjectOrder { project_ids } => {
+                {
+                    let mut guard = state.lock().unwrap();
+                    for (position, id) in project_ids.iter().enumerate() {
+                        let Some(project) = guard.projects.get_mut(id) else {
+                            continue;
+                        };
+                        if project.position == position as i64 {
+                            continue;
+                        }
+                        project.position = position as i64;
+                        let project = project.clone();
+                        changed(&mut guard, &save_tx, &project);
+                    }
+                }
+                reply(&mut writer, &json!({"ok": true}))?;
+            }
+            Request::ArchiveProject { project_id } => {
+                let found = {
+                    let mut guard = state.lock().unwrap();
+                    match guard.projects.get_mut(&project_id) {
+                        Some(project) => {
+                            if !project.archived {
+                                project.archived = true;
+                                let project = project.clone();
+                                changed(&mut guard, &save_tx, &project);
+                            }
+                            true
+                        }
+                        None => false,
+                    }
+                };
+                if found {
+                    reply(&mut writer, &json!({"ok": true}))?;
+                } else {
+                    let error = format!("project {project_id} not found");
+                    reply(
+                        &mut writer,
+                        &ErrorResponse {
+                            ok: false,
+                            error: &error,
+                        },
+                    )?;
+                }
             }
             Request::Subscribe => {
                 if let Some(stream) = writer.take() {
@@ -1072,6 +1173,11 @@ fn send_card_states(
         states: ProjectCardStates { states, project_id },
     };
     send_json(stream, &event)
+}
+
+fn changed(state: &mut State, save_tx: &Sender<Change>, project: &Project) {
+    publish(state, &Change::Project(project.clone()));
+    let _ = save_tx.send(Change::Project(project.clone()));
 }
 
 fn publish(state: &mut State, change: &Change) {
