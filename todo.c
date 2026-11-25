@@ -316,8 +316,6 @@ static struct session *todo_find_project_session(int64_t);
 static void	todo_move(struct client *, int, int);
 static void	todo_cycle(struct client *);
 static struct todo *todo_selected(struct client *);
-static int	todo_card_has_window(struct session *, enum todo_card_kind,
-		    int64_t);
 static u_int	todo_card_windows(struct session *, struct todo_card *,
 		    struct github_card *, struct winlink ***);
 static int	todo_window_card(struct window *, struct todo_card *);
@@ -2401,24 +2399,9 @@ todo_window_card(struct window *w, struct todo_card *card)
 	return (errstr == NULL);
 }
 
-static int
-todo_card_has_window(struct session *s, enum todo_card_kind kind, int64_t id)
-{
-	struct winlink		*wl;
-	struct todo_card	 card;
-
-	RB_FOREACH(wl, winlinks, &s->windows) {
-		if (todo_window_card(wl->window, &card) &&
-		    card.kind == kind && card.id == id)
-			return (1);
-	}
-	return (0);
-}
-
 /*
- * The windows of a card, newest first. A PR without its own windows uses those
- * of a linked Issue, the lowest-numbered one if several have windows, because
- * the Issue's card turned into the PR's card.
+ * The windows of a card, newest first. A PR counts the windows of its linked
+ * Issues as its own, because the Issue's card turned into the PR's card.
  */
 static u_int
 todo_card_windows(struct session *s, struct todo_card *card,
@@ -2426,31 +2409,25 @@ todo_card_windows(struct session *s, struct todo_card *card,
 {
 	struct winlink		*wl, **list = NULL, *swap;
 	struct todo_card	 card1;
-	enum todo_card_kind	 kind = card->kind;
-	int64_t			 id = card->id, lowest = 0;
 	u_int			 n = 0, i, j;
 
-	if (kind == TODO_CARD_PR && gc != NULL) {
-		for (i = 0; i < gc->nissues; i++) {
-			if (!todo_card_has_window(s, TODO_CARD_ISSUE,
-			    gc->issues[i]))
+	RB_FOREACH(wl, winlinks, &s->windows) {
+		if (!todo_window_card(wl->window, &card1))
+			continue;
+		if (card1.kind != card->kind || card1.id != card->id) {
+			/* A PR also counts its linked Issues' windows. */
+			if (card->kind != TODO_CARD_PR || gc == NULL ||
+			    card1.kind != TODO_CARD_ISSUE)
 				continue;
-			if (lowest == 0 || gc->issues[i] < lowest)
-				lowest = gc->issues[i];
-		}
-	}
-	for (;;) {
-		RB_FOREACH(wl, winlinks, &s->windows) {
-			if (!todo_window_card(wl->window, &card1) ||
-			    card1.kind != kind || card1.id != id)
+			for (i = 0; i < gc->nissues; i++) {
+				if (gc->issues[i] == card1.id)
+					break;
+			}
+			if (i == gc->nissues)
 				continue;
-			list = xreallocarray(list, n + 1, sizeof *list);
-			list[n++] = wl;
 		}
-		if (n != 0 || kind != TODO_CARD_PR || lowest == 0)
-			break;
-		kind = TODO_CARD_ISSUE;
-		id = lowest;
+		list = xreallocarray(list, n + 1, sizeof *list);
+		list[n++] = wl;
 	}
 	/* Window ids are handed out in creation order and never reused. */
 	for (i = 1; i < n; i++) {
