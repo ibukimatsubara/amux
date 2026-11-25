@@ -288,8 +288,8 @@ $INNER set -w -t "$($INNER list-windows -t proj -F '#{window_id} #{pane_pid}' |
     awk -v p="$A" '$2 == p { print $1 }')" @ai_state replied || exit 1
 
 # Claude Code's conversation changes with /clear and /resume: SessionStart
-# moves the window's @conversation and amux-todo's record to the new id. The
-# first prompt's hook records it without waiting for the request.
+# gives the window the new id at once and records it in amux-todo without
+# keeping the first prompt waiting. The old conversation stays.
 PANE=$($INNER list-panes -t proj -F '#{pane_id} #{pane_pid}' |
     awk -v p="$A" '$2 == p { print $1 }')
 [ -n "$PANE" ] || fail "the conversation's pane is gone"
@@ -302,8 +302,11 @@ title = [h for h in submits if "conversation-title" in h["command"]]
 state = [h for h in submits if "@ai_state" in h["command"]]
 assert title and title[0].get("async") is True, "the title hook waits for the request"
 assert state and not any(h.get("async") for h in state), "the state hook is asynchronous"
-assert any("conversation-session" in h["command"]
-    for g in hooks.get("SessionStart", []) for h in g["hooks"]), "no SessionStart hook"
+sessions = [h for g in hooks.get("SessionStart", []) for h in g["hooks"]]
+set_options = [h for h in sessions if "@conversation" in h["command"]]
+records = [h for h in sessions if "conversation-session" in h["command"]]
+assert set_options and not any(h.get("async") for h in set_options), "the @conversation hook is asynchronous"
+assert records and all(h.get("async") is True for h in records), "the record hook waits for amux-todo"
 ' "$SETTINGS" || fail "the hooks are not as expected"
 
 hook_command()
@@ -320,14 +323,20 @@ sys.exit(1)
 ' "$(arg "$A" --settings)" "$1" "$2"
 }
 
-session_start()
+run_session_hook()
 {
-	cmd=$(hook_command SessionStart conversation-session) ||
-		fail "no SessionStart hook in the settings"
+	cmd=$(hook_command SessionStart "$1") ||
+		fail "no SessionStart hook for $1 in the settings"
 	AMUX=$(current '#{socket_path}') AMUX_BIN=$TEST_TMUX AMUX_PANE=$PANE \
 	    PATH=$(dirname "$TEST_AMUX_TODO"):$PATH sh -c "$cmd" <<EOF
-$1
+$2
 EOF
+}
+
+session_start()
+{
+	run_session_hook @conversation "$1"
+	run_session_hook conversation-session "$1"
 }
 
 conversation_id()
@@ -340,27 +349,38 @@ conversations()
 	todo_call '{"op":"list_conversations","project_id":1}'
 }
 
-SB=00000000-0000-4000-8000-000000000001
-SC=00000000-0000-4000-8000-000000000002
+# A second later, so the new conversation is the newer row in the dialog.
+sleep 1
+SB=00000000-0000-4000-8000-0000000000b1
+SC=00000000-0000-4000-8000-0000000000b2
 session_start "{\"session_id\":\"$SB\",\"hook_event_name\":\"SessionStart\",\"source\":\"clear\"}"
 [ "$(conversation_id)" = "$SB" ] ||
-	fail "/clear did not move the window's conversation"
+	fail "/clear did not change the window's conversation"
+conversations | grep -q "\"session_id\":\"$SA\"" ||
+	fail "/clear lost the conversation it left"
 conversations | grep -q "\"session_id\":\"$SB\"" ||
-	fail "/clear did not move the conversation kept by amux-todo"
+	fail "/clear did not record the new conversation"
 conversations | grep -q "\"title\":\"一覧の列幅を直す\"" ||
-	fail "/clear lost the conversation's title"
-conversations | grep -q "\"session_id\":\"$SA\"" &&
-	fail "/clear kept the old conversation"
+	fail "/clear lost the old conversation's title"
+conversations | grep -q "\"session_id\":\"$SB\",\"title\":null" ||
+	fail "the new conversation was named before its first prompt"
+printf '{"session_id":"%s","hook_event_name":"UserPromptSubmit","prompt":"別の依頼\\n詳しく"}' \
+    "$SB" | $TEST_AMUX_TODO conversation-title 1 todo "$ID" >/dev/null ||
+	fail "conversation-title failed for the new conversation"
+conversations | grep -q "\"session_id\":\"$SB\",\"title\":\"別の依頼\"" ||
+	fail "the new conversation is not named by its first prompt"
 session_start "{\"session_id\":\"$SA\",\"hook_event_name\":\"SessionStart\",\"source\":\"resume\"}"
 [ "$(conversation_id)" = "$SA" ] ||
-	fail "/resume did not move the window's conversation"
+	fail "/resume did not change the window's conversation"
 conversations | grep -q "\"session_id\":\"$SA\"" ||
-	fail "/resume did not move the conversation kept by amux-todo"
-conversations | grep -q "\"session_id\":\"$SB\"" &&
-	fail "/resume kept the conversation it left"
+	fail "/resume lost the resumed conversation"
+conversations | grep -q "\"session_id\":\"$SB\"" ||
+	fail "/resume lost the other conversation"
+conversations | grep -q "\"title\":\"一覧の列幅を直す\"" ||
+	fail "/resume lost the resumed conversation's title"
 session_start "{\"session_id\":\"$SC\",\"hook_event_name\":\"SessionStart\",\"source\":\"compact\"}"
 [ "$(conversation_id)" = "$SA" ] ||
-	fail "a source other than clear and resume moved the conversation"
+	fail "a source other than clear and resume changed the conversation"
 session_start "{\"session_id\":\"$SA\",\"hook_event_name\":\"SessionStart\",\"source\":\"startup\"}"
 [ "$(conversation_id)" = "$SA" ] ||
 	fail "startup changed the window's conversation"
@@ -373,7 +393,7 @@ wait_for 'screen | grep "一覧の列幅を直す" | grep -q "返答済み"' \
 screen | grep -q "詳しく" && fail "the title is more than the first line"
 
 # Enter on the conversation row goes into its open window.
-keys j j j j j Enter
+keys j j j j j j Enter
 wait_for '! dialog && [ "$(pid)" = "$A" ]' "Enter did not go into the conversation"
 keys -l "a-one"
 wait_for 'typed a-one' "keys do not reach the conversation"
@@ -388,7 +408,7 @@ keys m
 wait_for 'screen | grep -q "一覧の列幅を直す"' "the ended conversation is not listed"
 screen | grep "一覧の列幅を直す" | grep -q "返答済み" &&
 	fail "the ended conversation still shows a state"
-keys j j j j j Enter
+keys j j j j j j Enter
 wait_for '[ "$(windows)" -eq 2 ] && [ "$(shown)" = "todo $ID" ]' \
 	"Enter did not resume the ended conversation"
 R=$(pid)
@@ -426,7 +446,7 @@ for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
 	    grep -q '"ok":true' || fail "add_conversation failed"
 done
 keys m
-wait_for 'screen | grep -q "すべての会話（17件）"' "the dialog does not offer all the conversations"
+wait_for 'screen | grep -q "すべての会話（18件）"' "the dialog does not offer all the conversations"
 [ "$(screen | grep -c "old-\\|一覧の列幅を直す")" -eq 5 ] ||
 	fail "the dialog does not list the newest five"
 screen | grep -q "たった今" || fail "the conversation rows do not show how long ago"
@@ -435,8 +455,8 @@ wait_for '[ "$(screen | grep -c "old-")" -ge 6 ]' "the row for all does not list
 
 # More rows than the screen holds: the dialog scrolls, so the selected row is
 # always one on the screen. From the new conversation row: the other agents,
-# the shell, then the 17 conversations.
-keys j j j j j j j j j j j j j j j j j j j j j
+# the shell, then the 18 conversations.
+keys j j j j j j j j j j j j j j j j j j j j j j
 # A taller screen shows more of the list, still within it.
 $OUTER resize-window -t outer -y 40 || exit 1
 wait_for '[ "$(screen | grep -c "old-[0-9]\\|一覧の列幅を直す")" -eq 17 ]' \
@@ -474,7 +494,7 @@ wait_for 'board' "C-] does not go back to the board"
 kill "$N"
 wait_for '[ "$(windows)" -eq 1 ]' "the unprompted conversation did not close"
 keys m
-wait_for 'screen | grep -q "すべての会話（17件）"' \
+wait_for 'screen | grep -q "すべての会話（18件）"' \
 	"the conversation ended before its first prompt is listed"
 keys Escape
 wait_for '! dialog' "Escape did not close the dialog"

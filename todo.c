@@ -4060,16 +4060,16 @@ todo_hook_command(const char *amux, const char *state)
 
 /*
  * Claude Code's hooks: the AI state for the card, the first prompt names
- * the conversation in amux-todo, and SessionStart moves it when /clear or
- * /resume changes the conversation. The hook is told which card it belongs
- * to.
+ * the conversation in amux-todo, and SessionStart replaces the window's
+ * conversation when /clear or /resume starts another one. The hook is told
+ * which card it belongs to.
  */
 static char *
 todo_claude_settings(const char *amux, int64_t project_id,
     const struct todo_card *card)
 {
 	char	*command, *working, *title, *waiting, *replied, *settings;
-	char	*session;
+	char	*session_set, *session_record;
 	char	*path;
 
 	command = todo_hook_command(amux, "working");
@@ -4083,17 +4083,23 @@ todo_claude_settings(const char *amux, int64_t project_id,
 	title = todo_json_escape(command);
 	free(command);
 	path = todo_server_path();
-	xasprintf(&command,
-	    "if [ -n \"${AMUX_PANE-}\" ] && [ -n \"${AMUX_BIN-}\" ]; then "
-	    "old=$(\"$AMUX_BIN\" show-options -wv -t \"$AMUX_PANE\" "
-	    "@conversation 2>/dev/null) || old=; "
-	    "new=$('%s' conversation-session %lld %s %lld \"$old\") || true; "
-	    "[ -z \"$new\" ] || \"$AMUX_BIN\" set -w -t \"$AMUX_PANE\" "
-	    "@conversation \"$new\" >/dev/null 2>&1; fi; :", path,
+	xasprintf(&command, "'%s' conversation-session %lld %s %lld || true", path,
 	    (long long)project_id, todo_card_kind_names[card->kind],
 	    (long long)card->id);
 	free(path);
-	session = todo_json_escape(command);
+	session_record = todo_json_escape(command);
+	free(command);
+	xasprintf(&command,
+	    "if [ -n \"${AMUX_PANE-}\" ] && [ -n \"${AMUX_BIN-}\" ]; then "
+	    "input=$(cat); "
+	    "src=$(printf '%%s\\n' \"$input\" | sed -n "
+	    "'s/.*\"source\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p'); "
+	    "case \"$src\" in startup|clear|resume) "
+	    "new=$(printf '%%s\\n' \"$input\" | sed -n "
+	    "'s/.*\"session_id\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p'); "
+	    "[ -z \"$new\" ] || \"$AMUX_BIN\" set -w -t \"$AMUX_PANE\" "
+	    "@conversation \"$new\" >/dev/null 2>&1;; esac; fi; :");
+	session_set = todo_json_escape(command);
 	free(command);
 	command = todo_hook_command(amux, "waiting");
 	waiting = todo_json_escape(command);
@@ -4108,15 +4114,17 @@ todo_claude_settings(const char *amux, int64_t project_id,
 	    "\"command\":\"%s\"},{\"type\":\"command\","
 	    "\"command\":\"%s\",\"async\":true}]}],"
 	    "\"SessionStart\":[{\"hooks\":[{\"type\":\"command\","
-	    "\"command\":\"%s\"}]}],"
+	    "\"command\":\"%s\"},{\"type\":\"command\","
+	    "\"command\":\"%s\",\"async\":true}]}],"
 	    "\"Notification\":[{\"hooks\":[{\"type\":\"command\","
 	    "\"command\":\"%s\"}]}],"
 	    "\"Stop\":[{\"hooks\":[{\"type\":\"command\","
-	    "\"command\":\"%s\"}]}]}}", working, title, session, waiting,
-	    replied);
+	    "\"command\":\"%s\"}]}]}}", working, title, session_set,
+	    session_record, waiting, replied);
 	free(working);
 	free(title);
-	free(session);
+	free(session_set);
+	free(session_record);
 	free(waiting);
 	free(replied);
 	return (settings);

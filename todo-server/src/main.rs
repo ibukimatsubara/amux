@@ -203,13 +203,6 @@ enum Request {
         session_id: String,
         title: Option<String>,
     },
-    MoveConversation {
-        project_id: i64,
-        kind: ConversationKind,
-        number: i64,
-        previous_session_id: String,
-        session_id: String,
-    },
     ListConversations { project_id: i64 },
     Subscribe,
 }
@@ -228,13 +221,6 @@ enum Change {
     // Published with the whole record; saved as an insert that keeps an
     // existing row and only fills a title the first prompt has not set.
     Conversation(Conversation),
-    // A SessionStart hook's conversation had its id changed. The new record is
-    // None when that id was already kept.
-    ConversationMoved {
-        project_id: i64,
-        previous_session_id: String,
-        conversation: Option<Conversation>,
-    },
 }
 
 #[derive(Serialize)]
@@ -446,11 +432,10 @@ fn main() {
             let kind = args.next().unwrap_or_else(|| usage());
             let number = args.next().unwrap_or_else(|| usage());
             let number: i64 = number.parse().unwrap_or_else(|_| usage());
-            let previous_session_id = args.next().unwrap_or_else(|| usage());
             if project_id < 1 || number < 1 {
                 usage();
             }
-            conversation_session(project_id, &kind, number, &previous_session_id)
+            conversation_session(project_id, &kind, number)
         }
         _ => usage(),
     };
@@ -463,7 +448,7 @@ fn usage() -> ! {
     eprintln!("       amux-todo list <project_id>");
     eprintln!("       amux-todo set <id> <status>");
     eprintln!("       amux-todo conversation-title <project_id> <kind> <number> < hook-input.json");
-    eprintln!("       amux-todo conversation-session <project_id> <kind> <number> <previous_session_id> < hook-input.json");
+    eprintln!("       amux-todo conversation-session <project_id> <kind> <number> < hook-input.json");
     process::exit(2);
 }
 
@@ -490,15 +475,12 @@ fn conversation_title(project_id: i64, kind: &str, number: i64) -> i32 {
     )
 }
 
-// The SessionStart hook of Claude Code: /clear or /resume gives the window a
-// new conversation id, so its long-kept conversation moves to it. The new id
-// is printed for the hook to put on the window; no other source does anything.
-fn conversation_session(
-    project_id: i64,
-    kind: &str,
-    number: i64,
-    previous_session_id: &str,
-) -> i32 {
+// The SessionStart hook of Claude Code: /clear or /resume starts another
+// conversation for the card. Keep the old one and record the new one from now,
+// so its first prompt names it and its time is when it began. The window's
+// @conversation is set by the other SessionStart hook; no other source does
+// anything.
+fn conversation_session(project_id: i64, kind: &str, number: i64) -> i32 {
     let hook: SessionStartHook = match serde_json::from_reader(io::stdin().lock()) {
         Ok(hook) => hook,
         Err(err) => {
@@ -507,21 +489,18 @@ fn conversation_session(
         }
     };
     match hook.source.as_str() {
-        "clear" | "resume" | "startup" => {}
+        "clear" | "resume" => {}
         _ => return 0,
     }
     if hook.session_id.is_empty() {
         return 0;
     }
-    let code = run_client(
-        json!({"op": "move_conversation", "project_id": project_id,
-            "kind": kind, "number": number,
-            "previous_session_id": previous_session_id,
-            "session_id": hook.session_id}),
+    run_client(
+        json!({"op": "add_conversation", "project_id": project_id,
+            "kind": kind, "number": number, "session_id": hook.session_id,
+            "title": null}),
         false,
-    );
-    println!("{}", hook.session_id);
-    code
+    )
 }
 
 fn run_client(request: serde_json::Value, print: bool) -> i32 {
@@ -892,33 +871,6 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
                     ],
                 )?;
             }
-            Change::ConversationMoved {
-                previous_session_id,
-                conversation,
-                ..
-            } => {
-                tx.execute(
-                    "DELETE FROM conversations WHERE session_id = ?1",
-                    params![previous_session_id],
-                )?;
-                if let Some(conversation) = conversation {
-                    tx.execute(
-                        "INSERT INTO conversations
-                            (session_id, project_id, kind, number, title, created_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                         ON CONFLICT(session_id) DO UPDATE SET
-                            title = COALESCE(conversations.title, excluded.title)",
-                        params![
-                            &conversation.session_id,
-                            conversation.project_id,
-                            conversation.kind.as_str(),
-                            conversation.number,
-                            &conversation.title,
-                            conversation.created_at
-                        ],
-                    )?;
-                }
-            }
             Change::Project(project) => {
                 tx.execute(
                     "INSERT INTO projects (id, name, dir)
@@ -1198,71 +1150,6 @@ fn handle_connection(
                     )?,
                 }
             }
-            Request::MoveConversation {
-                project_id,
-                kind,
-                number,
-                previous_session_id,
-                session_id,
-            } => {
-                let result = {
-                    let mut guard = state.lock().unwrap();
-                    if project_id < 1 {
-                        Err(format!("project_id {project_id} is out of range"))
-                    } else {
-                        let moves = match guard.conversations.get(&previous_session_id)
-                        {
-                            Some(conversation) => {
-                                conversation.project_id == project_id
-                                    && conversation.kind.as_str() == kind.as_str()
-                                    && conversation.number == number
-                                    && conversation.session_id != session_id
-                            }
-                            None => false,
-                        };
-                        let change = if moves {
-                            if guard.conversations.contains_key(&session_id) {
-                                guard.conversations.remove(&previous_session_id);
-                                Some(Change::ConversationMoved {
-                                    project_id,
-                                    previous_session_id: previous_session_id.clone(),
-                                    conversation: None,
-                                })
-                            } else {
-                                let mut conversation = guard
-                                    .conversations
-                                    .remove(&previous_session_id)
-                                    .unwrap();
-                                conversation.session_id = session_id.clone();
-                                guard.conversations
-                                    .insert(session_id, conversation.clone());
-                                Some(Change::ConversationMoved {
-                                    project_id,
-                                    previous_session_id: previous_session_id.clone(),
-                                    conversation: Some(conversation),
-                                })
-                            }
-                        } else {
-                            None
-                        };
-                        if let Some(change) = change {
-                            publish(&mut guard, &change);
-                            let _ = save_tx.send(change);
-                        }
-                        Ok(())
-                    }
-                };
-                match result {
-                    Ok(()) => reply(&mut writer, &json!({"ok": true}))?,
-                    Err(error) => reply(
-                        &mut writer,
-                        &ErrorResponse {
-                            ok: false,
-                            error: &error,
-                        },
-                    )?,
-                }
-            }
             Request::ListConversations { project_id } => {
                 let conversations: Vec<Conversation> = {
                     let guard = state.lock().unwrap();
@@ -1445,19 +1332,6 @@ fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) {
                 Change::Conversation(conversation) => {
                     let project_id = conversation.project_id;
                     local_conversations.insert(conversation.session_id.clone(), conversation);
-                    if send_conversations(&mut stream, &local_conversations, project_id).is_err() {
-                        break;
-                    }
-                }
-                Change::ConversationMoved {
-                    project_id,
-                    previous_session_id,
-                    conversation,
-                } => {
-                    local_conversations.remove(&previous_session_id);
-                    if let Some(conversation) = conversation {
-                        local_conversations.insert(conversation.session_id.clone(), conversation);
-                    }
                     if send_conversations(&mut stream, &local_conversations, project_id).is_err() {
                         break;
                     }

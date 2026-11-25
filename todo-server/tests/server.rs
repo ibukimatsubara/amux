@@ -913,7 +913,6 @@ fn prompt_hook(env: &Env, card: &[&str], session_id: &str, prompt: &str) {
 fn session_start_hook(
     env: &Env,
     card: &[&str],
-    previous_session_id: &str,
     session_id: &str,
     source: &str,
 ) -> Output {
@@ -921,7 +920,6 @@ fn session_start_hook(
         .command()
         .arg("conversation-session")
         .args(card)
-        .arg(previous_session_id)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
@@ -972,49 +970,72 @@ fn a_conversation_is_kept_from_its_first_prompt_and_survives_restart() {
 }
 
 #[test]
-fn session_start_moves_a_conversation_to_the_new_id() {
-    let env = Env::new("convmove");
+fn session_start_keeps_the_old_conversation_and_records_the_new_one() {
+    let env = Env::new("convsession");
+    let first_at;
+    let new_at;
     {
         let mut server = env.start();
         let mut c = server.connect();
         prompt_hook(&env, &["1", "todo", "4"], S1, "ログインを直す\n細かい説明");
         let l = c.call(json!({"op": "list_conversations", "project_id": 1}));
-        let at = l["conversations"][0]["created_at"].as_u64().unwrap();
+        first_at = l["conversations"][0]["created_at"].as_u64().unwrap();
+        assert_eq!(l["conversations"][0]["title"], "ログインを直す", "{l}");
 
-        let out = session_start_hook(&env, &["1", "todo", "4"], S1, S2, "clear");
+        let before = now_secs();
+        let out = session_start_hook(&env, &["1", "todo", "4"], S2, "clear");
         assert!(out.status.success(), "conversation-session failed: {out:?}");
-        assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{S2}\n"), "the hook gets the new id");
+        assert!(out.stdout.is_empty(), "the record hook writes nothing to the conversation: {out:?}");
         let l = c.call(json!({"op": "list_conversations", "project_id": 1}));
         let list = l["conversations"].as_array().unwrap();
-        assert_eq!(list.len(), 1, "the old id is gone: {l}");
-        assert_eq!(list[0]["session_id"], S2, "{l}");
-        assert_eq!(list[0]["title"], "ログインを直す", "{l}");
-        assert_eq!(list[0]["created_at"].as_u64().unwrap(), at, "{l}");
+        assert_eq!(list.len(), 2, "the old and the new conversation are separate rows: {l}");
+        let old = list.iter().find(|v| v["session_id"] == S1).unwrap();
+        assert_eq!(old["title"], "ログインを直す", "the old conversation is kept: {l}");
+        assert_eq!(old["created_at"].as_u64().unwrap(), first_at, "the old time is kept: {l}");
+        let new = list.iter().find(|v| v["session_id"] == S2).unwrap();
+        assert!(new["title"].is_null(), "the new conversation has no title until its first prompt: {l}");
+        new_at = new["created_at"].as_u64().unwrap();
+        assert!(new_at >= before && new_at <= now_secs(), "created when /clear came: {l}");
 
-        let out = session_start_hook(&env, &["1", "todo", "4"], S2, S3, "compact");
-        assert!(out.status.success(), "conversation-session failed: {out:?}");
-        assert!(out.stdout.is_empty(), "another source does nothing: {out:?}");
+        prompt_hook(&env, &["1", "todo", "4"], S2, "一覧を直す\n細かい説明");
         let l = c.call(json!({"op": "list_conversations", "project_id": 1}));
-        assert_eq!(l["conversations"][0]["session_id"], S2, "{l}");
+        let list = l["conversations"].as_array().unwrap();
+        assert_eq!(list.len(), 2, "{l}");
+        let new = list.iter().find(|v| v["session_id"] == S2).unwrap();
+        assert_eq!(new["title"], "一覧を直す", "the first prompt names the new conversation: {l}");
+        assert_eq!(new["created_at"].as_u64().unwrap(), new_at, "the first prompt keeps the time it began: {l}");
 
-        let out = session_start_hook(&env, &["1", "todo", "4"], S2, S2, "startup");
+        let out = session_start_hook(&env, &["1", "todo", "4"], S3, "compact");
         assert!(out.status.success(), "conversation-session failed: {out:?}");
-        assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{S2}\n"), "the hook gets the current id");
-
-        let out = session_start_hook(&env, &["1", "todo", "4"], S3, S4, "resume");
-        assert!(out.status.success(), "conversation-session failed: {out:?}");
-        assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{S4}\n"), "the hook gets the resumed id");
+        assert!(out.stdout.is_empty(), "{out:?}");
         let l = c.call(json!({"op": "list_conversations", "project_id": 1}));
-        assert_eq!(l["conversations"].as_array().unwrap().len(), 1, "an unknown old id adds nothing: {l}");
-        assert_eq!(l["conversations"][0]["session_id"], S2, "{l}");
+        let list = l["conversations"].as_array().unwrap();
+        assert_eq!(list.len(), 2, "another source records nothing: {l}");
+        assert!(list.iter().all(|v| v["session_id"] != S3), "{l}");
+
+        let out = session_start_hook(&env, &["1", "todo", "4"], S4, "resume");
+        assert!(out.status.success(), "conversation-session failed: {out:?}");
+        assert!(out.stdout.is_empty(), "{out:?}");
+        let l = c.call(json!({"op": "list_conversations", "project_id": 1}));
+        let list = l["conversations"].as_array().unwrap();
+        assert_eq!(list.len(), 3, "resume records the conversation it goes to: {l}");
+        let resumed = list.iter().find(|v| v["session_id"] == S4).unwrap();
+        assert!(resumed["title"].is_null(), "{l}");
+        assert!(resumed["created_at"].as_u64().unwrap() >= new_at, "{l}");
 
         thread::sleep(Duration::from_millis(300));
         server.kill();
     }
     let server = env.start();
     let l = server.connect().call(json!({"op": "list_conversations", "project_id": 1}));
-    assert_eq!(l["conversations"][0]["session_id"], S2, "the move is saved: {l}");
-    assert_eq!(l["conversations"][0]["title"], "ログインを直す", "{l}");
+    let list = l["conversations"].as_array().unwrap();
+    assert_eq!(list.len(), 3, "every conversation is saved: {l}");
+    let old = list.iter().find(|v| v["session_id"] == S1).unwrap();
+    assert_eq!(old["title"], "ログインを直す", "{l}");
+    assert_eq!(old["created_at"].as_u64().unwrap(), first_at, "{l}");
+    let new = list.iter().find(|v| v["session_id"] == S2).unwrap();
+    assert_eq!(new["title"], "一覧を直す", "{l}");
+    assert_eq!(new["created_at"].as_u64().unwrap(), new_at, "{l}");
 }
 
 #[test]
