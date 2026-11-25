@@ -1334,12 +1334,6 @@ struct window_pane_resize {
 };
 TAILQ_HEAD(window_pane_resizes, window_pane_resize);
 
-/* What the TODO side shows: the board, or the selected card's menu. */
-enum todo_mode {
-	TODO_MODE_BOARD,
-	TODO_MODE_OPS
-};
-
 /*
  * Client theme, this is worked out from the background colour if not reported
  * by terminal.
@@ -2404,11 +2398,6 @@ struct client {
 	int			 todo_sel_kind;
 	int64_t			 todo_sel_id;
 	u_int			 todo_window;
-	enum todo_mode		 todo_mode;
-	int			 todo_ops_kind;
-	int64_t			 todo_ops_id;
-	u_int			 todo_ops_row;
-	int64_t			 todo_ops_window;	/* -1 off a conversation */
 	struct event		 cycle_timer;
 	enum client_theme	 theme;
 	enum client_theme	 active_theme;
@@ -2458,6 +2447,7 @@ struct client {
 #define CLIENT_CONTROL_DISCARD 0x10000000000ULL
 #define CLIENT_SIDESTATUSOFF 0x20000000000ULL
 #define CLIENT_TODO_WINDOW 0x40000000000ULL
+#define CLIENT_TODO_DIALOG 0x80000000000ULL
 #define CLIENT_ALLREDRAWFLAGS		\
 	(CLIENT_REDRAWWINDOW|		\
 	 CLIENT_REDRAWSTATUS|		\
@@ -4484,7 +4474,7 @@ void		 github_cards_resort(int64_t);
 
 /* amux-dialog.c */
 void		 amux_dialog_open(struct client *, const char *,
-		    char **, u_int, menu_choice_cb, void *);
+		    char **, u_int, int, int, menu_choice_cb, void *);
 
 /* todo.c */
 void		 todo_start(void);
@@ -4507,8 +4497,6 @@ int		 todo_github_order(struct session *, const struct github_card *,
 		     int64_t *);
 int		 todo_typing(struct client *);
 int		 todo_view_only(struct client *);
-int		 todo_ops(struct client *);
-int		 todo_ops_key(struct client *, struct cmdq_item *, key_code);
 int		 todo_project_id(struct session *, int64_t *);
 char		*todo_project_path(struct client *, const char *);
 char		*todo_project_tabs(struct client *, struct session *);
