@@ -2393,6 +2393,7 @@ struct client {
 	u_int			 todo_column;
 	u_int			 todo_row;
 	u_int			 todo_offset;
+	u_int			 todo_spinners;
 	u_int			 todo_window;
 	struct event		 cycle_timer;
 	enum client_theme	 theme;
@@ -4434,7 +4435,16 @@ struct github_card {
 	const int64_t	*issues;
 	u_int		 nissues;
 	char		*title;
-	int		 needs_fix;
+	char		**labels;
+	u_int		 nlabels;
+	char		**assignees;
+	u_int		 nassignees;
+	char		**reviewers;
+	u_int		 nreviewers;
+	char		*ci;
+	char		*conflict;
+	char		*state;
+	char		*action;
 	char		*pending;
 	char		*failed;
 };
@@ -4448,6 +4458,7 @@ u_int		 github_card_count(struct session *, u_int);
 int		 github_card_at(struct session *, u_int, u_int,
 		     struct github_card *);
 int		 github_card_exists(struct session *, int, int64_t);
+int		 github_card_exists_project(int64_t, int, int64_t);
 
 /* amux-dialog.c */
 void		 amux_dialog_open(struct client *, const char *,
