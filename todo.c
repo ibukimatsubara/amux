@@ -118,6 +118,7 @@ struct todo_project {
 	char			*name;
 	char			*dir;
 	struct todo_items	 todos;
+	int			 has_todos;
 
 	RB_ENTRY(todo_project)	 entry;
 };
@@ -137,6 +138,7 @@ static struct todo_settings	 todo_settings = {
 };
 static struct bufferevent	*todo_event;
 static struct event		 todo_retry;
+static struct event		 todo_reshow_timer;
 static int			 todo_fd = -1;
 
 static char			**todo_pending_projects;
@@ -252,6 +254,9 @@ static int	todo_card_exists(struct session *, struct todo_card *);
 static void	todo_close_gone(struct session *);
 static void	todo_close_project(int64_t);
 static void	todo_session_changed(const char *, struct event_payload *,
+		    void *);
+static void	todo_reshow_callback(int, short, void *);
+static void	todo_window_unlinked(const char *, struct event_payload *,
 		    void *);
 static char	*todo_amux_path(void);
 static char	*todo_hook_command(const char *, const char *);
@@ -938,6 +943,7 @@ todo_project_update(struct json_node *project)
 		p->name = NULL;
 		p->dir = NULL;
 		TAILQ_INIT(&p->todos);
+		p->has_todos = 0;
 		RB_INSERT(todo_projects, &todo_projects, p);
 	}
 	free(p->name);
@@ -1243,6 +1249,7 @@ todo_update(int64_t project_id, struct json_node *todos)
 		p->name = NULL;
 		p->dir = NULL;
 		TAILQ_INIT(&p->todos);
+		p->has_todos = 0;
 		RB_INSERT(todo_projects, &todo_projects, p);
 	}
 	TAILQ_FOREACH_SAFE(todo, &p->todos, entry, todo1) {
@@ -1268,6 +1275,7 @@ todo_update(int64_t project_id, struct json_node *todos)
 		todo->status = st;
 		TAILQ_INSERT_TAIL(&p->todos, todo, entry);
 	}
+	p->has_todos = 1;
 	todo_close_project(project_id);
 	todo_redraw(project_id, 0);
 }
@@ -1761,6 +1769,7 @@ todo_cycle(struct client *c)
 	t->status = status;
 	todo_send_status(t->id, status);
 	c->flags |= CLIENT_REDRAWSTATUS;
+	todo_show(c);
 }
 
 static struct todo *
@@ -2000,9 +2009,10 @@ todo_card_exists(struct session *s, struct todo_card *card)
 	if (card->kind != TODO_CARD_TODO)
 		return (github_card_exists(s, card->kind == TODO_CARD_PR,
 		    card->id));
+	/* Until amux-todo sends the list, keep every TODO's window. */
 	if (!todo_project_id(s, &project_id) ||
-	    (p = todo_find_project(project_id)) == NULL)
-		return (0);
+	    (p = todo_find_project(project_id)) == NULL || !p->has_todos)
+		return (1);
 	TAILQ_FOREACH(t, &p->todos, entry) {
 		if (t->id == card->id)
 			return (1);
@@ -2040,6 +2050,9 @@ todo_close_gone(struct session *s)
 		gone = xreallocarray(gone, n + 1, sizeof *gone);
 		gone[n++] = wl->window;
 	}
+	/* Keep a window so the session survives the last card window. */
+	if (n != 0)
+		todo_view_window(s, NULL);
 	for (i = 0; i < n; i++)
 		server_kill_window(gone[i], 0);
 	free(gone);
@@ -2084,6 +2097,31 @@ todo_session_changed(__unused const char *name, struct event_payload *ep,
 
 	if ((c = event_payload_get_client(ep, "client")) != NULL)
 		todo_show(c);
+}
+
+static void
+todo_reshow_callback(__unused int fd, __unused short events,
+    __unused void *data)
+{
+	struct client	*c;
+
+	TAILQ_FOREACH(c, &clients, entry) {
+		if (c->session != NULL)
+			todo_show(c);
+	}
+}
+
+/*
+ * A closed window makes tmux pick another one, which may not be the selected
+ * card's. Fires before the winlink is removed, so show the card afterwards.
+ */
+static void
+todo_window_unlinked(__unused const char *name,
+    __unused struct event_payload *ep, __unused void *data)
+{
+	struct timeval	tv = { 0 };
+
+	evtimer_add(&todo_reshow_timer, &tv);
 }
 
 /* The absolute path of the running amux, or NULL. */
@@ -2399,4 +2437,6 @@ todo_start(void)
 	todo_spawn_server();
 	todo_connect();
 	events_add_sink("client-session-changed", todo_session_changed, NULL);
+	evtimer_set(&todo_reshow_timer, todo_reshow_callback, NULL);
+	events_add_sink("window-unlinked", todo_window_unlinked, NULL);
 }
