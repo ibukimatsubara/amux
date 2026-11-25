@@ -1334,10 +1334,9 @@ struct window_pane_resize {
 };
 TAILQ_HEAD(window_pane_resizes, window_pane_resize);
 
-/* What the TODO side shows: the board, a card's menu or the settings. */
+/* What the TODO side shows: the board or the settings. */
 enum todo_mode {
 	TODO_MODE_BOARD,
-	TODO_MODE_OPS,
 	TODO_MODE_SETTINGS
 };
 
@@ -2407,10 +2406,6 @@ struct client {
 	int64_t			 todo_sel_id;
 	u_int			 todo_window;
 	enum todo_mode		 todo_mode;
-	int			 todo_ops_kind;
-	int64_t			 todo_ops_id;
-	u_int			 todo_ops_row;
-	int64_t			 todo_ops_window;	/* -1 off a conversation */
 	u_int			 todo_settings_category;
 	u_int			 todo_settings_row;
 	int			 todo_settings_right;
@@ -2463,7 +2458,8 @@ struct client {
 #define CLIENT_CONTROL_DISCARD 0x10000000000ULL
 #define CLIENT_SIDESTATUSOFF 0x20000000000ULL
 #define CLIENT_TODO_WINDOW 0x40000000000ULL
-#define CLIENT_ARGUMENTS 0x80000000000ULL
+#define CLIENT_TODO_DIALOG 0x80000000000ULL
+#define CLIENT_ARGUMENTS 0x100000000000ULL
 #define CLIENT_ALLREDRAWFLAGS		\
 	(CLIENT_REDRAWWINDOW|		\
 	 CLIENT_REDRAWSTATUS|		\
@@ -4378,6 +4374,8 @@ void		 menu_free(struct menu *);
 void		 menu_get_size(struct menu *, enum box_lines, u_int *, u_int *);
 void		 menu_get_filter_size(struct menu *, enum box_lines, u_int,
 		    u_int *, u_int *);
+void		 menu_get_scroll_size(struct menu *, enum box_lines, u_int,
+		    u_int *, u_int *);
 int		 menu_display(struct menu *, int, int, struct cmdq_item *,
 		    u_int, u_int, struct client *, enum box_lines, const char *,
 		    const char *, const char *, struct cmd_find_state *,
@@ -4532,7 +4530,7 @@ int		 api_mcp(const char *);
 
 /* amux-dialog.c */
 void		 amux_dialog_open(struct client *, const char *,
-		    char **, u_int, menu_choice_cb, void *);
+		    char **, u_int, int, int, menu_choice_cb, void *);
 
 /* todo.c */
 void		 todo_start(void);
