@@ -98,6 +98,19 @@ json.dump(s, open(path, "w"), ensure_ascii=False)
 touch "$HOME/editor-ran"
 EOF
 chmod +x "$DIR/bin/edit-no-prompt"
+# An editor that waits for a line typed into it and uses it as the prompt.
+cat >"$DIR/bin/edit-typed" <<'EOF'
+#!/bin/sh
+IFS= read -r line
+python3 -c '
+import json, sys
+path = sys.argv[1]
+s = json.load(open(path))
+s["prompt"] = sys.argv[2]
+json.dump(s, open(path, "w"), ensure_ascii=False)
+' "$1" "$line"
+EOF
+chmod +x "$DIR/bin/edit-typed"
 EDITOR=$DIR/bin/edit-schedule
 export EDITOR
 PATH=$DIR/bin:$PATH
@@ -265,13 +278,23 @@ sleep 0.2
 [ "$(jq_ "$CONF/schedules.json" "len(j[\"schedules\"])")" = 2 ] ||
 	fail "a added a schedule the editor did not change"
 
+# The keys go to the editor while it is open, not to the settings screen.
+use_editor edit-typed
+keys e
+sleep 0.5
+keys -l "typed-prompt"
+keys Enter
+wait_for '[ "$(jq_ "$CONF/schedules.json" "j[\"schedules\"][0][\"prompt\"]")" = typed-prompt ]' \
+	"keys typed into the editor did not reach it"
+
 # An editor that fails saves nothing, even after changing the file.
+BEFORE=$(cat "$CONF/schedules.json")
 use_editor edit-fail
 rm -f "$HOME/editor-ran"
 keys e
 wait_for 'screen | grep -q "the editor failed"' \
 	"a failed editor did not show a reason"
-[ "$(jq_ "$CONF/schedules.json" "j[\"schedules\"][1][\"prompt\"]")" = new ] ||
+[ "$(cat "$CONF/schedules.json")" = "$BEFORE" ] ||
 	fail "a failed editor saved its changes"
 path=$(screen | grep -o '/tmp/amux-schedule\.[A-Za-z0-9]*' | tail -1)
 [ -n "$path" ] && [ -f "$path" ] ||
@@ -285,7 +308,7 @@ rm -f "$HOME/editor-ran"
 keys e
 wait_for 'screen | grep -q "no prompt"' \
 	"an edit with no prompt did not show a reason"
-[ "$(jq_ "$CONF/schedules.json" "j[\"schedules\"][1][\"prompt\"]")" = new ] ||
+[ "$(cat "$CONF/schedules.json")" = "$BEFORE" ] ||
 	fail "an edit with no prompt was saved"
 path=$(screen | grep -o '/tmp/amux-schedule\.[A-Za-z0-9]*' | tail -1)
 [ -n "$path" ] && [ -f "$path" ] ||

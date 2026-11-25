@@ -5168,11 +5168,15 @@ todo_is_action_key(enum todo_action action, key_code key)
 	return (0);
 }
 
-/* Whether the client's keys are on the settings screen. */
+/*
+ * Whether the client's keys are on the settings screen: not while an editor
+ * opened from it is on the window, which gets the keys.
+ */
 int
 todo_ops(struct client *c)
 {
-	return (c->todo_mode == TODO_MODE_SETTINGS && !todo_typing(c));
+	return (c->todo_mode == TODO_MODE_SETTINGS && !todo_typing(c) &&
+	    (c->session == NULL || c->session->curw->window->modal == NULL));
 }
 
 /* Handle a key on the settings screen; other keys go on as on the board. */
@@ -5987,6 +5991,7 @@ todo_schedule_edit_done(char *buf, __unused size_t len, void *data)
 	free(error);
 
 out:
+	free(buf);
 	free(json);
 	free(ed->path);
 	free(ed->text);
