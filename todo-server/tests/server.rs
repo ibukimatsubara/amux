@@ -876,6 +876,85 @@ fn subscriber_gets_card_states_then_changes() {
     assert_eq!(ev["states"], json!([{"kind": "pr", "number": 31, "state": "fixing"}]), "{ev}");
 }
 
+fn project_names(list: &Value) -> Vec<String> {
+    list["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["archived"] != true)
+        .map(|p| p["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn project_order_is_listed_and_survives_restart() {
+    let env = Env::new("projorder");
+    {
+        let mut server = env.start();
+        let mut c = server.connect();
+        let a = c.call(json!({"op": "add_project", "dir": "/tmp/projorder-a"}));
+        let b = c.call(json!({"op": "add_project", "dir": "/tmp/projorder-b"}));
+        let order = json!([b["project"]["id"], a["project"]["id"]]);
+        let r = c.call(json!({"op": "set_project_order", "project_ids": order}));
+        assert_eq!(r["ok"], true, "{r}");
+        let l = c.call(json!({"op": "list_projects"}));
+        assert_eq!(project_names(&l), vec!["projorder-b", "projorder-a"], "{l}");
+        thread::sleep(Duration::from_millis(300));
+        server.kill();
+    }
+    let server = env.start();
+    let l = server.connect().call(json!({"op": "list_projects"}));
+    assert_eq!(project_names(&l), vec!["projorder-b", "projorder-a"], "{l}");
+}
+
+#[test]
+fn archived_project_comes_back_last_with_its_id() {
+    let env = Env::new("projarchive");
+    let server = env.start();
+    let mut c = server.connect();
+    let a = c.call(json!({"op": "add_project", "dir": "/tmp/projarchive-a"}));
+    c.call(json!({"op": "add_project", "dir": "/tmp/projarchive-b"}));
+    let id = a["project"]["id"].clone();
+
+    let r = c.call(json!({"op": "archive_project", "project_id": id}));
+    assert_eq!(r["ok"], true, "{r}");
+    let l = c.call(json!({"op": "list_projects"}));
+    assert_eq!(project_names(&l), vec!["projarchive-b"], "{l}");
+    assert_eq!(l["projects"].as_array().unwrap().len(), 2, "{l}");
+
+    let again = c.call(json!({"op": "add_project", "dir": "/tmp/projarchive-a"}));
+    assert_eq!(again["project"]["id"], id, "{again}");
+    assert_eq!(again["project"]["archived"], false, "{again}");
+    let l = c.call(json!({"op": "list_projects"}));
+    assert_eq!(project_names(&l), vec!["projarchive-b", "projarchive-a"], "{l}");
+}
+
+#[test]
+fn projects_table_without_order_columns_gets_them() {
+    let env = Env::new("projold");
+    std::fs::create_dir_all(env.db().parent().unwrap()).unwrap();
+    {
+        let conn = rusqlite::Connection::open(env.db()).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE projects (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                dir TEXT NOT NULL UNIQUE
+            );
+            INSERT INTO projects (id, name, dir) VALUES (1, 'old', '/tmp/projold-old');",
+        )
+        .unwrap();
+    }
+    let server = env.start();
+    let mut c = server.connect();
+    let l = c.call(json!({"op": "list_projects"}));
+    assert_eq!(l["projects"][0]["name"], "old", "{l}");
+    assert_eq!(l["projects"][0]["position"], 0, "{l}");
+    assert_eq!(l["projects"][0]["archived"], false, "{l}");
+    let r = c.call(json!({"op": "archive_project", "project_id": 1}));
+    assert_eq!(r["ok"], true, "{r}");
+}
+
 fn still_running(child: &mut Child) -> bool {
     thread::sleep(Duration::from_millis(300));
     child.try_wait().unwrap().is_none()
