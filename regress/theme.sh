@@ -286,4 +286,15 @@ wait_for '! esc_line "fix the bug" | grep -q "48;2;255;0;0"' \
 [ "$($INNER show-messages | grep -c nothere)" -eq 1 ] ||
 	fail "a missing theme is not reported once"
 
+# The header row and the keys in the bottom row have no background of their
+# own: the terminal shows through, as on the board.
+nobg()
+{
+	! grep -q '\[\(.*;\)\{0,1\}\(4[0-7]\|10[0-7]\|48;\)'
+}
+esc_line "amux v0.1.0" | nobg ||
+	fail "the header row has a background: $(esc_line "amux v0.1.0")"
+esc_line "q 閉じる" | sed 's/.*board//' | nobg ||
+	fail "the bottom row has a background: $(esc_line "q 閉じる")"
+
 exit 0
