@@ -735,6 +735,10 @@ menu_key(struct client *c, struct menu_data *md, struct key_event *event)
 		}
 		goto chosen;
 	}
+	/* The amux action dialog opens the project picker on the board's key. */
+	if ((md->flags & MENU_TODO_DIALOG) &&
+	    todo_dialog_key(c, event->key & ~KEYC_MASK_FLAGS))
+		return (1);
 	for (i = 0; i < (u_int)n; i++) {
 		name = menu->items[i].name;
 		if (name == NULL || *name == '-')

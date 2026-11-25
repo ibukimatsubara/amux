@@ -182,13 +182,6 @@ static const char *todo_agent_names[TODO_AGENT_COUNT] = {
 	"dsh-tui"
 };
 
-static const char *todo_agent_start_text[TODO_AGENT_COUNT] = {
-	"Claude Code で始める",
-	"Codex で始める",
-	"Pi で始める",
-	"dsh-tui で始める"
-};
-
 static const char *todo_agent_display_names[TODO_AGENT_COUNT] = {
 	"Claude Code",
 	"Codex",
@@ -338,7 +331,6 @@ static const char *todo_column_states[TODO_COLUMNS][6] = {
 enum todo_dialog_type {
 	TODO_DIALOG_NONE,
 	TODO_DIALOG_NEW,
-	TODO_DIALOG_AGENT,
 	TODO_DIALOG_SHELL,
 	TODO_DIALOG_CONVERSATION,
 	TODO_DIALOG_ALL,
@@ -351,7 +343,6 @@ struct todo_dialog_row {
 	char			*session_id;	/* a conversation amux-todo keeps */
 	u_int			 window;	/* or an open window without one */
 	const char		*name;		/* the action or state */
-	enum todo_agent		 agent;	/* or the agent it starts */
 };
 
 /* The card the action dialog was opened on and what its rows do. */
@@ -646,8 +637,6 @@ static struct winlink *todo_spawn_card_common(struct session *,
 		    enum todo_agent, const char *, const char *, int);
 static void	todo_open(struct client *, struct cmdq_item *);
 static void	todo_new(struct client *, struct cmdq_item *, int);
-static void	todo_new_agent(struct client *, struct cmdq_item *,
-		    enum todo_agent);
 static void	todo_back(struct client *);
 static void	todo_menu(struct client *);
 static void	todo_dialog_open(struct client *, int);
@@ -4721,22 +4710,6 @@ todo_open(struct client *c, struct cmdq_item *item)
 		todo_enter(c, wl);
 }
 
-/* Start another conversation for the selected card with one agent. */
-static void
-todo_new_agent(struct client *c, struct cmdq_item *item,
-    enum todo_agent agent)
-{
-	struct winlink		*wl;
-	struct todo_card	 card;
-	struct todo		*t;
-	struct github_card	 gc = { 0 };
-
-	if (!todo_selected_card(c, &card, &t, &gc))
-		return;
-	if ((wl = todo_spawn_card_agent(c, item, &card, agent)) != NULL)
-		todo_enter(c, wl);
-}
-
 /* Start another conversation for the selected card and enter it. */
 static void
 todo_new(struct client *c, struct cmdq_item *item, int shell)
@@ -5031,6 +5004,33 @@ todo_ops_key(struct client *c, __unused struct cmdq_item *item, key_code key)
 	return (todo_settings_key(c, key));
 }
 
+/* Open the project picker after the dialog has closed. */
+static enum cmd_retval
+todo_dialog_project(__unused struct cmdq_item *item, void *data)
+{
+	struct client	*c = data;
+
+	if ((~c->flags & CLIENT_DEAD) && c->session != NULL)
+		todo_open_picker(c);
+	server_client_unref(c);
+	return (CMD_RETURN_NORMAL);
+}
+
+/*
+ * The board's project key while the action dialog is open: close the dialog
+ * and open the project picker, as the board does. The picker is opened on a
+ * later queue turn, after the menu is gone, so it is not closed with it.
+ */
+int
+todo_dialog_key(struct client *c, key_code key)
+{
+	if (!todo_is_action_key(TODO_ACTION_PROJECT, key))
+		return (0);
+	c->references++;
+	cmdq_append(c, cmdq_get_callback(todo_dialog_project, c));
+	return (1);
+}
+
 static void
 todo_dialog_free(struct todo_dialog_data *dd)
 {
@@ -5098,9 +5098,6 @@ todo_dialog_run(struct cmdq_item *item, void *data)
 			break;
 		case TODO_DIALOG_NEW:
 			todo_new(c, item, 0);
-			break;
-		case TODO_DIALOG_AGENT:
-			todo_new_agent(c, item, row->agent);
 			break;
 		case TODO_DIALOG_SHELL:
 			todo_new(c, item, 1);
@@ -5195,13 +5192,6 @@ todo_dialog_open(struct client *c, int all)
 	todo_dialog_add_row(&items, &rows, &n, text, TODO_DIALOG_NONE);
 	todo_dialog_add_row(&items, &rows, &n, xstrdup("新しい会話を始める"),
 	    TODO_DIALOG_NEW);
-	for (i = 0; i < TODO_AGENT_COUNT; i++) {
-		if (i == todo_settings.agent)
-			continue;
-		todo_dialog_add_row(&items, &rows, &n,
-		    xstrdup(todo_agent_start_text[i]), TODO_DIALOG_AGENT);
-		rows[n - 1].agent = (enum todo_agent)i;
-	}
 	todo_dialog_add_row(&items, &rows, &n, xstrdup("シェルを開く"),
 	    TODO_DIALOG_SHELL);
 
@@ -5263,7 +5253,7 @@ todo_dialog_open(struct client *c, int all)
 	dd->project_id = project_id;
 	dd->rows = rows;
 	dd->n = n;
-	amux_dialog_open(c, title, items, n, MENU_NOMOUSE, 1,
+	amux_dialog_open(c, title, items, n, MENU_NOMOUSE|MENU_TODO_DIALOG, 1,
 	    todo_dialog_callback, dd);
 	/* After opening: a dialog it replaced clears the flag as it closes. */
 	c->flags |= (CLIENT_TODO_DIALOG|CLIENT_REDRAWSTATUS);

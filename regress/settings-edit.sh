@@ -194,7 +194,7 @@ screen | grep -v "新しい会話を始める" | grep -q "で始める" &&
 keys P
 wait_for 'screen | grep -q "プロジェクトを開く"' "P on the dialog does not open the project picker"
 keys Escape
-wait_for 'board' "Escape does not close the project picker"
+wait_for '! screen | grep -q "プロジェクトを開く"' "Escape does not close the project picker"
 
 # スケジュール: e edits the selected schedule in $EDITOR.
 keys ,

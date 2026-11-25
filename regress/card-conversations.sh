@@ -229,11 +229,11 @@ keys C-]
 keys j k
 wait_for '[ "$(current "#{pane_pid}")" = "$B" ]' "the right side does not show the newest conversation"
 
-# The shell row, after the other agents, opens a shell for the card in the
+# The shell row, after the new conversation, opens a shell for the card in the
 # project folder.
 keys m
 wait_for 'screen | grep -q "シェルを開く"' "m does not offer a shell"
-keys j j j j Enter
+keys j Enter
 wait_for '[ "$(current "#{pane_pid}")" != "$B" ] && [ "$(shown)" = "todo $ID" ]' \
 	"the shell row did not open a shell for the card"
 S=$(current '#{pane_pid}')
@@ -249,7 +249,7 @@ keys C-]
 keys m
 wait_for '[ "$(screen | grep -c "Claude Code")" -eq 2 ] && screen | grep -v "シェルを開く" | grep -q "シェル"' \
 	"the conversations are not listed"
-keys j j j j j j j Enter
+keys j j j j Enter
 wait_for '[ "$(current "#{pane_pid}")" = "$A" ]' "the last row does not go into the first claude"
 keys -l "a-two"
 wait_for 'typed a-two' "keys do not reach the picked conversation"
@@ -308,7 +308,7 @@ wait_for '[ "$(shown)" = "pr 7" ]' "m Enter did not open a conversation for the 
 keys C-]
 keys m
 wait_for 'screen | grep -q "新しい会話を始める"' "m does not open on the PR again"
-keys j j j j j j Enter
+keys j j j Enter
 wait_for '[ "$(shown)" = "issue 6" ]' \
 	"the PR's conversations do not list its Issue's after its own"
 keys C-]

@@ -4363,6 +4363,7 @@ __dead void printflike(1, 2) fatalx(const char *, ...);
 #define MENU_TAB 0x2
 #define MENU_STAYOPEN 0x4
 #define MENU_FILTER 0x8
+#define MENU_TODO_DIALOG 0x10
 struct menu	*menu_create(const char *);
 void		 menu_add_items(struct menu *, const struct menu_item *,
 		    struct cmdq_item *, struct client *,
@@ -4560,6 +4561,7 @@ int		 todo_typing(struct client *);
 int		 todo_view_only(struct client *);
 int		 todo_ops(struct client *);
 int		 todo_ops_key(struct client *, struct cmdq_item *, key_code);
+int		 todo_dialog_key(struct client *, key_code);
 int		 todo_project_id(struct session *, int64_t *);
 char		*todo_project_path(struct client *, const char *);
 char		*todo_project_tabs(struct client *, struct session *);
