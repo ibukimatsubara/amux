@@ -19,20 +19,27 @@ struct Usage {
 }
 
 pub fn scan(home: &Path, now: u64) -> Vec<Candidate> {
-    let mut files = Vec::new();
+    let mut claude = Vec::new();
     for dir in subdirs(&home.join(".claude/projects")) {
-        jsonl_in(&dir, &mut files);
+        jsonl_in(&dir, &mut claude);
     }
-    collect_jsonl(&home.join(".codex/sessions"), &mut files);
+    let mut codex = Vec::new();
+    collect_jsonl(&home.join(".codex/sessions"), &mut codex);
+    let mut pi = Vec::new();
     for dir in subdirs(&home.join(".pi/agent/sessions")) {
-        jsonl_in(&dir, &mut files);
+        jsonl_in(&dir, &mut pi);
     }
+    let files = claude
+        .into_iter()
+        .map(|f| (f, first_cwd as fn(&Path) -> Option<String>))
+        .chain(codex.into_iter().map(|f| (f, codex_cwd as fn(&Path) -> Option<String>)))
+        .chain(pi.into_iter().map(|f| (f, pi_cwd as fn(&Path) -> Option<String>)));
 
     let since = now.saturating_sub(30 * 86400);
     let mut cache: HashMap<String, Option<PathBuf>> = HashMap::new();
     let mut usage: BTreeMap<PathBuf, Usage> = BTreeMap::new();
-    for file in files {
-        let Some(cwd) = first_cwd(&file) else { continue };
+    for (file, cwd_of) in files {
+        let Some(cwd) = cwd_of(&file) else { continue };
         let Some(mtime) = mtime(&file) else { continue };
         let repo = cache
             .entry(cwd)
@@ -54,11 +61,10 @@ pub fn scan(home: &Path, now: u64) -> Vec<Candidate> {
     for dir in subdirs(&home.join("Code")) {
         if has_git(&dir) {
             code_repos.extend(repo_of(&dir));
-        } else {
-            for inner in subdirs(&dir) {
-                if has_git(&inner) {
-                    code_repos.extend(repo_of(&inner));
-                }
+        }
+        for inner in subdirs(&dir) {
+            if has_git(&inner) {
+                code_repos.extend(repo_of(&inner));
             }
         }
     }
@@ -136,6 +142,44 @@ fn first_cwd(path: &Path) -> Option<String> {
             return String::deserialize(&mut de).ok();
         }
     }
+}
+
+#[derive(Deserialize)]
+struct SessionLine {
+    #[serde(rename = "type")]
+    kind: String,
+    cwd: Option<String>,
+    payload: Option<SessionPayload>,
+}
+
+#[derive(Deserialize)]
+struct SessionPayload {
+    cwd: Option<String>,
+}
+
+fn first_line(path: &Path) -> Option<SessionLine> {
+    let mut line = Vec::new();
+    BufReader::new(File::open(path).ok()?).read_until(b'\n', &mut line).ok()?;
+    serde_json::from_slice(&line).ok()
+}
+
+// Codex starts each session file with a session_meta line; later lines can
+// name the cwd of a turn that ran elsewhere.
+fn codex_cwd(path: &Path) -> Option<String> {
+    let line = first_line(path)?;
+    if line.kind != "session_meta" {
+        return None;
+    }
+    line.payload?.cwd
+}
+
+// Pi starts each session file with a session line that holds the cwd.
+fn pi_cwd(path: &Path) -> Option<String> {
+    let line = first_line(path)?;
+    if line.kind != "session" {
+        return None;
+    }
+    line.cwd
 }
 
 fn mtime(path: &Path) -> Option<u64> {
