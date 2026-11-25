@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <event.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -65,6 +66,7 @@ static struct github_projects	 github_projects =
 static struct bufferevent	*github_event;
 static struct event		 github_retry;
 static int			 github_fd = -1;
+static pid_t			 github_helper_pid = -1;
 static struct events_sink	*github_created_sink;
 static struct events_sink	*github_closed_sink;
 
@@ -768,6 +770,7 @@ github_connect(void)
 		goto fail_free;
 	}
 	bufferevent_enable(github_event, EV_READ|EV_WRITE);
+	github_helper_pid = -1;
 	github_send("{\"op\":\"subscribe\"}\n");
 	github_projects_changed();
 
@@ -786,7 +789,7 @@ github_retry_callback(__unused int fd, __unused short events,
 {
 	github_connect();
 	if (github_event == NULL)
-		todo_spawn_helper("amux-github");
+		github_helper_pid = todo_spawn_helper("amux-github");
 }
 
 static void
@@ -811,6 +814,8 @@ void
 github_stop(void)
 {
 	github_disconnect();
+	if (github_helper_pid != -1)
+		kill(github_helper_pid, SIGTERM);
 	events_remove_sink(github_created_sink);
 	events_remove_sink(github_closed_sink);
 	github_created_sink = github_closed_sink = NULL;

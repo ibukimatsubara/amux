@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <event.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -193,6 +194,7 @@ static struct event		 todo_retry;
 static struct event		 todo_reshow_timer;
 static struct event		 todo_spin_timer;
 static int			 todo_fd = -1;
+static pid_t			 todo_helper_pid = -1;
 
 /*
  * Colour roles a theme can set. A theme file names only the roles it wants to
@@ -2698,6 +2700,7 @@ todo_connect(void)
 		goto fail_free;
 	}
 	bufferevent_enable(todo_event, EV_READ|EV_WRITE);
+	todo_helper_pid = -1;
 	todo_send("{\"op\":\"subscribe\"}\n");
 	todo_flush_projects();
 
@@ -2715,7 +2718,7 @@ todo_retry_callback(__unused int fd, __unused short events, __unused void *data)
 {
 	todo_connect();
 	if (todo_event == NULL)
-		todo_spawn_helper("amux-todo");
+		todo_helper_pid = todo_spawn_helper("amux-todo");
 }
 
 static void
@@ -4976,14 +4979,15 @@ todo_helper_path(const char *name)
  * Not a job, so that job_kill_all leaves it running for the other amux
  * servers in this HOME; it ends by itself when the last one disconnects.
  */
-void
+pid_t
 todo_spawn_helper(const char *name)
 {
 	char	*program;
+	pid_t	 pid;
 
 	if ((program = todo_helper_path(name)) == NULL)
-		return;
-	switch (fork()) {
+		return (-1);
+	switch (pid = fork()) {
 	case -1:
 		log_debug("could not start %s", name);
 		break;
@@ -4993,6 +4997,18 @@ todo_spawn_helper(const char *name)
 		_exit(127);
 	}
 	free(program);
+	return (pid);
+}
+
+/*
+ * A helper this server started but never reached was never subscribed, so it
+ * would not see a last disconnect and end by itself.
+ */
+void
+todo_stop(void)
+{
+	if (todo_helper_pid != -1)
+		kill(todo_helper_pid, SIGTERM);
 }
 
 void

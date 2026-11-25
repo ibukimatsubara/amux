@@ -4492,7 +4492,8 @@ void		 amux_dialog_open(struct client *, const char *,
 void		 todo_start(void);
 char		*todo_self_path(void);
 char		*todo_sibling_path(const char *);
-void		 todo_spawn_helper(const char *);
+pid_t		 todo_spawn_helper(const char *);
+void		 todo_stop(void);
 void		 todo_reload_settings(struct client *);
 void		 todo_add_project(const char *);
 void		 todo_add(int64_t, const char *);
