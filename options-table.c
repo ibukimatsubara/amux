@@ -243,7 +243,7 @@ static const char *options_table_copy_mode_line_numbers_list[] = {
 		"#[norange list=on default] " \
 	"}"
 static const char *options_table_status_format_default[] = {
-	"amux v0.1.0",
+	"#{amux_header}",
 	"#{project_tabs}",
 	"",
 	NULL
@@ -1117,7 +1117,7 @@ const struct options_table_entry options_table[] = {
 	{ .name = "side-status-style",
 	  .type = OPTIONS_TABLE_STRING,
 	  .scope = OPTIONS_TABLE_SESSION,
-	  .default_str = "fg=themegreen",
+	  .default_str = "default",
 	  .flags = OPTIONS_TABLE_IS_STYLE,
 	  .separator = ",",
 	  .text = "Style of the side status line."

@@ -162,22 +162,69 @@ static struct event		 todo_reshow_timer;
 static struct event		 todo_spin_timer;
 static int			 todo_fd = -1;
 
+/*
+ * Colour roles a theme can set. A theme file names only the roles it wants to
+ * change; the rest keep the built-in terminal theme, which uses only the
+ * terminal's own colours.
+ */
+enum todo_colour_role {
+	TODO_ROLE_TEXT,
+	TODO_ROLE_TEXT_DIM,
+	TODO_ROLE_SEPARATOR,
+	TODO_ROLE_SELECTION_BG,
+	TODO_ROLE_ACCENT,
+	TODO_ROLE_ACTIVE,
+	TODO_ROLE_ATTENTION,
+	TODO_ROLE_ERROR,
+	TODO_ROLE_OK,
+	TODO_ROLE_IDLE,
+	TODO_ROLE_COUNT
+};
+
+static const char *todo_role_names[TODO_ROLE_COUNT] = {
+	"text",
+	"text_dim",
+	"separator",
+	"selection_bg",
+	"accent",
+	"active",
+	"attention",
+	"error",
+	"ok",
+	"idle"
+};
+
+static const char *todo_role_terminal[TODO_ROLE_COUNT] = {
+	"default",	/* text */
+	"colour8",	/* text_dim */
+	"colour8",	/* separator */
+	"colour8",	/* selection_bg */
+	"colour6",	/* accent */
+	"colour4",	/* active */
+	"colour3",	/* attention */
+	"colour1",	/* error */
+	"colour2",	/* ok */
+	"colour8"	/* idle */
+};
+
+static char *todo_role_colour[TODO_ROLE_COUNT];
+
 /* The state marks and words, in the order of the card state menu. */
 static const struct todo_state_info {
-	const char	*name;
-	const char	*text;
-	const char	*colour;
+	const char		*name;
+	const char		*text;
+	enum todo_colour_role	 role;
 } todo_states[] = {
-	{ "todo",		"未着手",	"grey" },
-	{ "implementing",	"○実装中",	"blue" },
-	{ "done",		"✓完了",		"green" },
-	{ "review_waiting",	"レビュー待ち",	"grey" },
-	{ "reviewing",		"○レビュー中",	"blue" },
-	{ "fix_waiting",	"?修正待ち",	"yellow" },
-	{ "fixing",		"○修正中",	"blue" },
-	{ "decision",		"!判断待ち",	"red" },
-	{ "merge_waiting",	"✓マージ待ち",	"green" },
-	{ "action_needed",	"?対応が必要",	"yellow" }
+	{ "todo",		"未着手",		TODO_ROLE_IDLE },
+	{ "implementing",	"○実装中",		TODO_ROLE_ACTIVE },
+	{ "done",		"✓完了",		TODO_ROLE_OK },
+	{ "review_waiting",	"レビュー待ち",		TODO_ROLE_IDLE },
+	{ "reviewing",		"○レビュー中",		TODO_ROLE_ACTIVE },
+	{ "fix_waiting",	"?修正待ち",		TODO_ROLE_ATTENTION },
+	{ "fixing",		"○修正中",		TODO_ROLE_ACTIVE },
+	{ "decision",		"!判断待ち",		TODO_ROLE_ERROR },
+	{ "merge_waiting",	"✓マージ待ち",		TODO_ROLE_OK },
+	{ "action_needed",	"?対応が必要",		TODO_ROLE_ATTENTION }
 };
 
 static const struct todo_action_info {
@@ -293,12 +340,12 @@ static void	todo_add_people(struct evbuffer *, char **, u_int);
 static u_int	todo_card_line_count(struct session *, u_int, u_int);
 static u_int	todo_card_block_height(struct session *, u_int);
 static void	todo_add_todo_line(struct evbuffer *, struct todo *,
-		    struct session *, u_int, int);
+		    struct session *, u_int);
 static void	todo_add_github_line(struct evbuffer *, struct github_card *,
 		    struct session *, u_int, u_int, u_int);
 static u_int	todo_number_width(int64_t);
 static void	todo_add_column_line(struct evbuffer *, struct session *,
-		    struct todo_items *, u_int, u_int, u_int, u_int, int);
+		    struct todo_items *, u_int, u_int, u_int, u_int);
 static int	todo_client_spinners(struct client *);
 static void	todo_spinner_update(void);
 static void	todo_spin_callback(int, short, void *);
@@ -379,6 +426,14 @@ static void	todo_add_free(void *);
 static void	todo_settings_defaults(void);
 static void	todo_settings_parse(struct json_node *);
 static char	*todo_settings_read(void);
+static char	*todo_read_file(const char *);
+static const char *todo_colour(enum todo_colour_role);
+static void	todo_add_fg(struct evbuffer *, enum todo_colour_role);
+static void	todo_add_rule(struct evbuffer *, u_int);
+static void	todo_add_separator(struct evbuffer *);
+static void	todo_theme_defaults(void);
+static void	todo_theme_parse(struct json_node *);
+static void	todo_theme_load(struct json_node *);
 static void	todo_bind_keys(void);
 static void	todo_unbind_keys(void);
 static enum cmd_retval cmd_todo_exec(struct cmd *, struct cmdq_item *);
@@ -934,22 +989,47 @@ todo_add_formatted(struct evbuffer *buffer, struct evbuffer *line, u_int width)
 }
 
 static void
+todo_add_fg(struct evbuffer *line, enum todo_colour_role role)
+{
+	evbuffer_add_printf(line, "#[fg=%s]", todo_colour(role));
+}
+
+static void
+todo_add_rule(struct evbuffer *line, u_int width)
+{
+	u_int	i;
+
+	todo_add_fg(line, TODO_ROLE_SEPARATOR);
+	for (i = 0; i < width; i++)
+		evbuffer_add(line, "─", strlen("─"));
+	todo_add_fg(line, TODO_ROLE_TEXT);
+}
+
+static void
+todo_add_separator(struct evbuffer *line)
+{
+	todo_add_fg(line, TODO_ROLE_SEPARATOR);
+	evbuffer_add(line, "│", strlen("│"));
+	todo_add_fg(line, TODO_ROLE_TEXT);
+}
+
+static void
 todo_add_state(struct evbuffer *line, const struct todo_state_info *info)
 {
-	evbuffer_add_printf(line, "#[fg=%s]", info->colour);
+	todo_add_fg(line, info->role);
 	evbuffer_add(line, info->text, strlen(info->text));
-	evbuffer_add(line, "#[fg=default]", strlen("#[fg=default]"));
+	todo_add_fg(line, TODO_ROLE_TEXT);
 }
 
 static void
 todo_add_spinner(struct evbuffer *line)
 {
-	evbuffer_add(line, "#[fg=blue]", strlen("#[fg=blue]"));
+	todo_add_fg(line, TODO_ROLE_ACTIVE);
 	evbuffer_add(line, todo_spinner_frames[todo_spinner_frame %
 	    nitems(todo_spinner_frames)],
 	    strlen(todo_spinner_frames[todo_spinner_frame %
 	    nitems(todo_spinner_frames)]));
-	evbuffer_add(line, "#[fg=default]", strlen("#[fg=default]"));
+	todo_add_fg(line, TODO_ROLE_TEXT);
 	todo_render_spinners++;
 }
 
@@ -960,12 +1040,14 @@ todo_add_ai_state(struct evbuffer *line, const char *state)
 		todo_add_spinner(line);
 		evbuffer_add(line, "作業中", strlen("作業中"));
 	} else if (strcmp(state, "waiting") == 0) {
-		evbuffer_add(line, "#[fg=yellow]?#[fg=default]",
-		    strlen("#[fg=yellow]?#[fg=default]"));
+		todo_add_fg(line, TODO_ROLE_ATTENTION);
+		evbuffer_add(line, "?", 1);
+		todo_add_fg(line, TODO_ROLE_TEXT);
 		evbuffer_add(line, "確認待ち", strlen("確認待ち"));
 	} else if (strcmp(state, "replied") == 0) {
-		evbuffer_add(line, "#[fg=green]✓#[fg=default]",
-		    strlen("#[fg=green]✓#[fg=default]"));
+		todo_add_fg(line, TODO_ROLE_OK);
+		evbuffer_add(line, "✓", strlen("✓"));
+		todo_add_fg(line, TODO_ROLE_TEXT);
 		evbuffer_add(line, "返答済み", strlen("返答済み"));
 	}
 }
@@ -985,15 +1067,18 @@ static void
 todo_add_conflict(struct evbuffer *line, struct github_card *card)
 {
 	if (card->conflict != NULL && strcmp(card->conflict, "none") == 0) {
-		evbuffer_add(line, "#[fg=green]✓競合#[fg=default]",
-		    strlen("#[fg=green]✓競合#[fg=default]"));
+		todo_add_fg(line, TODO_ROLE_OK);
+		evbuffer_add(line, "✓競合", strlen("✓競合"));
+		todo_add_fg(line, TODO_ROLE_TEXT);
 	} else if (card->conflict != NULL &&
 	    strcmp(card->conflict, "conflict") == 0) {
-		evbuffer_add(line, "#[fg=red]!競合#[fg=default]",
-		    strlen("#[fg=red]!競合#[fg=default]"));
+		todo_add_fg(line, TODO_ROLE_ERROR);
+		evbuffer_add(line, "!競合", strlen("!競合"));
+		todo_add_fg(line, TODO_ROLE_TEXT);
 	} else {
-		evbuffer_add(line, "#[fg=grey]競合#[fg=default]",
-		    strlen("#[fg=grey]競合#[fg=default]"));
+		todo_add_fg(line, TODO_ROLE_IDLE);
+		evbuffer_add(line, "競合", strlen("競合"));
+		todo_add_fg(line, TODO_ROLE_TEXT);
 	}
 }
 
@@ -1001,17 +1086,20 @@ static void
 todo_add_ci(struct evbuffer *line, struct github_card *card)
 {
 	if (card->ci != NULL && strcmp(card->ci, "success") == 0) {
-		evbuffer_add(line, "#[fg=green]✓CI#[fg=default]",
-		    strlen("#[fg=green]✓CI#[fg=default]"));
+		todo_add_fg(line, TODO_ROLE_OK);
+		evbuffer_add(line, "✓CI", strlen("✓CI"));
+		todo_add_fg(line, TODO_ROLE_TEXT);
 	} else if (card->ci != NULL && strcmp(card->ci, "failure") == 0) {
-		evbuffer_add(line, "#[fg=red]!CI#[fg=default]",
-		    strlen("#[fg=red]!CI#[fg=default]"));
+		todo_add_fg(line, TODO_ROLE_ERROR);
+		evbuffer_add(line, "!CI", strlen("!CI"));
+		todo_add_fg(line, TODO_ROLE_TEXT);
 	} else if (card->ci != NULL && strcmp(card->ci, "pending") == 0) {
 		todo_add_spinner(line);
 		evbuffer_add(line, "CI", 2);
 	} else {
-		evbuffer_add(line, "#[fg=grey]CI#[fg=default]",
-		    strlen("#[fg=grey]CI#[fg=default]"));
+		todo_add_fg(line, TODO_ROLE_IDLE);
+		evbuffer_add(line, "CI", 2);
+		todo_add_fg(line, TODO_ROLE_TEXT);
 	}
 }
 
@@ -1060,42 +1148,32 @@ todo_card_block_height(struct session *s, u_int row)
 
 static void
 todo_add_todo_line(struct evbuffer *line, struct todo *todo,
-    struct session *s, u_int row, int selected)
+    struct session *s, u_int row)
 {
 	struct todo_card	card;
 	const struct todo_state_info *info;
-	const char	*ai, *auto_state, *colour, *failure, *mark;
+	const char	*ai, *auto_state, *failure, *mark;
+	enum todo_colour_role	 role;
 	int64_t		 project_id;
 
 	if (row == 0) {
 		mark = "-";
-		colour = "grey";
+		role = TODO_ROLE_IDLE;
 		switch (todo->status) {
 		case TODO_STATUS_DOING:
 			mark = "○";
-			colour = "blue";
+			role = TODO_ROLE_ACTIVE;
 			break;
 		case TODO_STATUS_DONE:
 			mark = "✓";
-			colour = "green";
+			role = TODO_ROLE_OK;
 			break;
 		default:
 			break;
 		}
-		/*
-		 * The highlight must start at the title, not at the marker: at
-		 * the start of a line the colour escape is written before the
-		 * reverse, which would put an escape between them.
-		 */
-		if (selected) {
-			evbuffer_add_printf(line, "#[default]%s#[reverse] ",
-			    mark);
-			todo_add_escaped(line, todo->title);
-			evbuffer_add(line, "#[default]", strlen("#[default]"));
-			return;
-		}
-		evbuffer_add_printf(line, "#[fg=%s]%s#[fg=default] ", colour,
-		    mark);
+		todo_add_fg(line, role);
+		evbuffer_add_printf(line, "%s ", mark);
+		todo_add_fg(line, TODO_ROLE_TEXT);
 		todo_add_escaped(line, todo->title);
 		return;
 	}
@@ -1122,10 +1200,9 @@ todo_add_todo_line(struct evbuffer *line, struct todo *todo,
 		failure = schedule_todo_failure(project_id, todo->id);
 		if (failure != NULL) {
 			evbuffer_add(line, "  ", 2);
-			evbuffer_add(line, "#[fg=red]", strlen("#[fg=red]"));
+			todo_add_fg(line, TODO_ROLE_ERROR);
 			evbuffer_add(line, failure, strlen(failure));
-			evbuffer_add(line, "#[fg=default]",
-			    strlen("#[fg=default]"));
+			todo_add_fg(line, TODO_ROLE_TEXT);
 		}
 	}
 }
@@ -1212,15 +1289,14 @@ todo_add_github_line(struct evbuffer *line, struct github_card *card,
 			if (EVBUFFER_LENGTH(line) != 0)
 				evbuffer_add(line, " ", 1);
 			action = todo_action_find(card->action);
-			evbuffer_add(line, "#[fg=red]", strlen("#[fg=red]"));
+			todo_add_fg(line, TODO_ROLE_ERROR);
 			if (action != NULL)
 				evbuffer_add(line, action->failed,
 				    strlen(action->failed));
 			else
 				evbuffer_add(line, "!操作失敗",
 				    strlen("!操作失敗"));
-			evbuffer_add(line, "#[fg=default]",
-			    strlen("#[fg=default]"));
+			todo_add_fg(line, TODO_ROLE_TEXT);
 		}
 		if (s != NULL && todo_project_id(s, &project_id)) {
 			failure = schedule_card_failure(project_id,
@@ -1228,11 +1304,9 @@ todo_add_github_line(struct evbuffer *line, struct github_card *card,
 			if (failure != NULL) {
 				if (EVBUFFER_LENGTH(line) != 0)
 					evbuffer_add(line, " ", 1);
-				evbuffer_add(line, "#[fg=red]",
-				    strlen("#[fg=red]"));
+				todo_add_fg(line, TODO_ROLE_ERROR);
 				evbuffer_add(line, failure, strlen(failure));
-				evbuffer_add(line, "#[fg=default]",
-				    strlen("#[fg=default]"));
+				todo_add_fg(line, TODO_ROLE_TEXT);
 			}
 		}
 		return;
@@ -1273,8 +1347,7 @@ todo_add_literal(struct evbuffer *buffer, const char *text, u_int width)
 
 static void
 todo_add_column_line(struct evbuffer *buffer, struct session *s,
-    struct todo_items *items, u_int card, u_int column, u_int row, u_int width,
-    int selected)
+    struct todo_items *items, u_int card, u_int column, u_int row, u_int width)
 {
 	struct evbuffer	*line;
 	struct todo	*todo;
@@ -1289,7 +1362,7 @@ todo_add_column_line(struct evbuffer *buffer, struct session *s,
 		fatalx("out of memory");
 	if (column == 0) {
 		if ((todo = todo_item_at(items, card)) != NULL)
-			todo_add_todo_line(line, todo, s, row, selected);
+			todo_add_todo_line(line, todo, s, row);
 	} else if (github_card_at(s, column, card, &gc))
 		todo_add_github_line(line, &gc, s, column, row, width);
 	todo_add_formatted(buffer, line, width);
@@ -1487,9 +1560,9 @@ todo_get(struct client *c, struct session *s)
 		"TODO", "実装", "レビュー", "承認済み"
 	};
 	struct todo_items	*items = NULL;
-	u_int			 count, visible = 0, offset = 0;
-	u_int			 j, k, height, used;
-	int			 selected;
+	u_int			 count, rows = 0, visible = 0, offset = 0;
+	u_int			 line = 0, j, k, height, used;
+	int			 selected, rule;
 
 	if (s == NULL) {
 		if (c != NULL)
@@ -1510,26 +1583,40 @@ todo_get(struct client *c, struct session *s)
 		if (c != NULL) {
 			column = c->todo_column;
 			row = c->todo_row;
+			rows = status_side_rows(c);
+		}
+		rule = (rows >= 4);
+
+		/* The line under the project row, and the board's text colour. */
+		todo_add_fg(buffer, TODO_ROLE_TEXT);
+		if (rule) {
+			todo_add_rule(buffer, width);
+			line++;
 		}
 
 		banner = github_banner(s);
 		if (banner != NULL) {
-			todo_add_literal(buffer, banner, width);
 			evbuffer_add(buffer, "#[nl]", strlen("#[nl]"));
+			todo_add_literal(buffer, banner, width);
+			line++;
 		}
 
+		evbuffer_add(buffer, "#[nl]", strlen("#[nl]"));
 		for (i = 0; i < TODO_COLUMNS; i++) {
+			if (i != 0)
+				todo_add_separator(buffer);
 			selected = (c != NULL && i == column);
-			if (selected) {
-				evbuffer_add(buffer, "#[reverse]",
-				    strlen("#[reverse]"));
-			}
+			if (selected)
+				evbuffer_add_printf(buffer, "#[bg=%s]",
+				    todo_colour(TODO_ROLE_SELECTION_BG));
+			todo_add_fg(buffer, TODO_ROLE_TEXT_DIM);
 			todo_add_heading(buffer, headings[i], columns[i]);
-			if (selected) {
-				evbuffer_add(buffer, "#[default]",
-				    strlen("#[default]"));
-			}
+			todo_add_fg(buffer, TODO_ROLE_TEXT);
+			if (selected)
+				evbuffer_add(buffer, "#[bg=default]",
+				    strlen("#[bg=default]"));
 		}
+		line++;
 
 		if (todo_project_id(s, &project_id)) {
 			p = todo_find_project(project_id);
@@ -1538,11 +1625,12 @@ todo_get(struct client *c, struct session *s)
 		}
 		count = todo_max_count(s);
 		if (c != NULL) {
-			if (banner != NULL) {
-				if (status_side_rows(c) > 2)
-					visible = status_side_rows(c) - 2;
-			} else if (status_side_rows(c) > 1)
-				visible = status_side_rows(c) - 1;
+			if (rows >= 4)
+				visible = rows - 3;
+			else if (rows > 1)
+				visible = rows - 1;
+			if (banner != NULL && visible > 0)
+				visible--;
 			todo_clamp_offset(c, s, count, visible);
 			offset = c->todo_offset;
 		}
@@ -1560,24 +1648,38 @@ todo_get(struct client *c, struct session *s)
 				evbuffer_add(buffer, "#[nl]",
 				    strlen("#[nl]"));
 				for (j = 0; j < TODO_COLUMNS; j++) {
+					if (j != 0)
+						todo_add_separator(buffer);
 					selected = (c != NULL && j == column &&
 					    i == row &&
 					    k < todo_card_line_count(s, j, i));
-					if (selected) {
-						evbuffer_add(buffer,
-						    "#[reverse]",
-						    strlen("#[reverse]"));
-					}
+					if (selected)
+						evbuffer_add_printf(buffer,
+						    "#[bg=%s]",
+						    todo_colour(
+						    TODO_ROLE_SELECTION_BG));
 					todo_add_column_line(buffer, s,
-					    items, i, j, k, columns[j], selected);
-					if (selected) {
+					    items, i, j, k, columns[j]);
+					if (selected)
 						evbuffer_add(buffer,
-						    "#[default]",
-						    strlen("#[default]"));
-					}
+						    "#[bg=default]",
+						    strlen("#[bg=default]"));
 				}
+				line++;
 			}
 			used += height;
+		}
+
+		/* The line over the status line: pad down to the last row. */
+		if (rule) {
+			while (line < rows - 1) {
+				evbuffer_add(buffer, "#[nl]",
+				    strlen("#[nl]"));
+				line++;
+			}
+			evbuffer_add(buffer, "#[nl]", strlen("#[nl]"));
+			todo_add_rule(buffer, width);
+			line++;
 		}
 	}
 
@@ -1593,7 +1695,7 @@ todo_get(struct client *c, struct session *s)
 	return (out);
 }
 
-/* Build the project row: every project, with the current one reversed. */
+/* Build the project row: numbered tabs, the current one has a background. */
 char *
 todo_project_tabs(struct client *c, struct session *s)
 {
@@ -1616,21 +1718,115 @@ todo_project_tabs(struct client *c, struct session *s)
 		if (p->name == NULL || *p->name == '\0')
 			continue;
 		if (!first)
-			evbuffer_add(buffer, "  ", 2);
+			evbuffer_add(buffer, " ", 1);
 		first = 0;
-		if (current && p->project_id == project_id)
-			evbuffer_add(buffer, "#[reverse]",
-			    strlen("#[reverse]"));
+		if (current && p->project_id == project_id) {
+			evbuffer_add_printf(buffer,
+			    "#[fg=%s]#[bg=%s]#[underscore]",
+			    todo_colour(TODO_ROLE_TEXT),
+			    todo_colour(TODO_ROLE_SELECTION_BG));
+		} else
+			todo_add_fg(buffer, TODO_ROLE_TEXT_DIM);
+		evbuffer_add_printf(buffer, " %lld ",
+		    (long long)p->project_id);
 		for (cp = p->name; *cp != '\0'; cp++) {
 			if (*cp == '#')
 				evbuffer_add(buffer, "##", 2);
 			else
 				evbuffer_add(buffer, cp, 1);
 		}
+		evbuffer_add(buffer, " ", 1);
 		if (current && p->project_id == project_id)
 			evbuffer_add(buffer, "#[default]",
 			    strlen("#[default]"));
 	}
+	/*
+	 * capture-pane trims trailing spaces, so the tab row ends with a
+	 * non-breaking space to keep its last separator on screen.
+	 */
+	if (!first)
+		evbuffer_add(buffer, "\xc2\xa0", 2);
+	out = xmemdup(EVBUFFER_DATA(buffer), EVBUFFER_LENGTH(buffer));
+	evbuffer_free(buffer);
+	return (out);
+}
+
+/* The app header line, in the theme's dim text. */
+char *
+todo_header(void)
+{
+	char	*out;
+
+	xasprintf(&out, "#[fg=%s]amux v0.1.0#[default]",
+	    todo_colour(TODO_ROLE_TEXT_DIM));
+	return (out);
+}
+
+/* The header over a card's agent pane: the AI mark, agent and title. */
+char *
+todo_agent_header(struct window_pane *wp, struct session *s)
+{
+	struct evbuffer		*buffer;
+	struct todo_project	*p;
+	struct todo		*t;
+	struct github_card	 gc;
+	const char		*kind, *state, *title = NULL, *mark;
+	int64_t			 id, project_id;
+	enum todo_colour_role	 role;
+	char			*out;
+	int			 is_pr;
+
+	if (wp == NULL || s == NULL ||
+	    options_get_only(wp->window->options, "@card_kind") == NULL ||
+	    options_get_only(wp->window->options, "@card_id") == NULL)
+		return (NULL);
+	kind = options_get_string(wp->window->options, "@card_kind");
+	id = strtoll(options_get_string(wp->window->options, "@card_id"),
+	    NULL, 10);
+	if (todo_project_id(s, &project_id)) {
+		if (strcmp(kind, "todo") == 0) {
+			if ((p = todo_find_project(project_id)) != NULL) {
+				TAILQ_FOREACH(t, &p->todos, entry) {
+					if (t->id == id) {
+						title = t->title;
+						break;
+					}
+				}
+			}
+		} else {
+			is_pr = (strcmp(kind, "pr") == 0);
+			if (github_card_find(project_id, is_pr, id, &gc))
+				title = gc.title;
+		}
+	}
+	if (title == NULL)
+		return (NULL);
+
+	state = NULL;
+	if (options_get_only(wp->window->options, "@ai_state") != NULL)
+		state = options_get_string(wp->window->options, "@ai_state");
+	mark = "-";
+	role = TODO_ROLE_IDLE;
+	if (state != NULL && strcmp(state, "working") == 0) {
+		mark = todo_spinner_frames[todo_spinner_frame %
+		    nitems(todo_spinner_frames)];
+		role = TODO_ROLE_ACTIVE;
+	} else if (state != NULL && strcmp(state, "waiting") == 0) {
+		mark = "?";
+		role = TODO_ROLE_ATTENTION;
+	} else if (state != NULL && strcmp(state, "replied") == 0) {
+		mark = "✓";
+		role = TODO_ROLE_OK;
+	}
+
+	buffer = evbuffer_new();
+	if (buffer == NULL)
+		fatalx("out of memory");
+	todo_add_fg(buffer, role);
+	evbuffer_add_printf(buffer, "%s", mark);
+	todo_add_fg(buffer, TODO_ROLE_TEXT);
+	evbuffer_add(buffer, " claude  ", strlen(" claude  "));
+	todo_add_escaped(buffer, title);
 	out = xmemdup(EVBUFFER_DATA(buffer), EVBUFFER_LENGTH(buffer));
 	evbuffer_free(buffer);
 	return (out);
@@ -2388,6 +2584,104 @@ todo_settings_read(void)
 	return (input);
 }
 
+/* The colour a theme role is set to, as a tmux style colour string. */
+static const char *
+todo_colour(enum todo_colour_role role)
+{
+	if (role >= TODO_ROLE_COUNT || todo_role_colour[role] == NULL)
+		return ("default");
+	return (todo_role_colour[role]);
+}
+
+/* Put every role back to the built-in terminal theme. */
+static void
+todo_theme_defaults(void)
+{
+	u_int	i;
+
+	for (i = 0; i < TODO_ROLE_COUNT; i++) {
+		free(todo_role_colour[i]);
+		todo_role_colour[i] = xstrdup(todo_role_terminal[i]);
+	}
+}
+
+/* Override only the roles the theme file names. */
+static void
+todo_theme_parse(struct json_node *root)
+{
+	struct json_node	*colours;
+	const char		*value;
+	u_int			 i;
+
+	if (json_find_object(root, "colors", &colours, NULL) != 0)
+		return;
+	for (i = 0; i < TODO_ROLE_COUNT; i++) {
+		if (json_find_string(colours, todo_role_names[i], &value,
+		    NULL) != 0)
+			continue;
+		free(todo_role_colour[i]);
+		todo_role_colour[i] = xstrdup(value);
+	}
+}
+
+static char *
+todo_read_file(const char *path)
+{
+	FILE	*f;
+	char	*input;
+	long	 size;
+	size_t	 n;
+
+	f = fopen(path, "rb");
+	if (f == NULL)
+		return (NULL);
+	if (fseek(f, 0, SEEK_END) != 0 || (size = ftell(f)) < 0 ||
+	    fseek(f, 0, SEEK_SET) != 0) {
+		fclose(f);
+		return (NULL);
+	}
+	input = xmalloc((size_t)size + 1);
+	n = fread(input, 1, (size_t)size, f);
+	fclose(f);
+	input[n] = '\0';
+	return (input);
+}
+
+/*
+ * Load the theme file settings.json names. Only the roles it names override
+ * terminal; a theme that cannot be read falls back and is reported once.
+ */
+static void
+todo_theme_load(struct json_node *root)
+{
+	const char		*home = find_home();
+	const char		*name;
+	struct json_node	*theme;
+	char			*path, *input;
+
+	if (home == NULL ||
+	    json_find_string(root, "theme", &name, NULL) != 0 ||
+	    *name == '\0')
+		return;
+	xasprintf(&path, "%s/.config/amux/themes/%s.json", home, name);
+	input = todo_read_file(path);
+	free(path);
+	if (input == NULL) {
+		status_message_set(NULL, -1, 1, 0, 0,
+		    "theme not found: %s", name);
+		return;
+	}
+	theme = json_parse(input, NULL);
+	free(input);
+	if (theme == NULL) {
+		status_message_set(NULL, -1, 1, 0, 0,
+		    "theme not readable: %s", name);
+		return;
+	}
+	todo_theme_parse(theme);
+	json_destroy_node(theme);
+}
+
 static void
 todo_unbind_keys(void)
 {
@@ -2448,10 +2742,12 @@ todo_reload_settings(void)
 
 	todo_unbind_keys();
 	todo_settings_defaults();
+	todo_theme_defaults();
 	if ((input = todo_settings_read()) != NULL) {
 		root = json_parse(input, NULL);
 		if (root != NULL) {
 			todo_settings_parse(root);
+			todo_theme_load(root);
 			json_destroy_node(root);
 		}
 		free(input);
@@ -3440,6 +3736,13 @@ todo_spawn_card_common(struct session *s, struct client *c,
 	    (long long)card->id);
 	if (shell)
 		options_set_string(wl->window->options, "@card_shell", 0, "1");
+	else {
+		/* Claude Code: a header with the AI mark, agent and title. */
+		options_set_number(wl->window->options, "pane-border-status",
+		    PANE_STATUS_TOP);
+		options_set_string(wl->window->options, "pane-border-format",
+		    0, "#{amux_agent_header}");
+	}
 	/* The new conversation may be the card's newest AI state. */
 	if (todo_project_id(s, &project_id)) {
 		if ((p = todo_find_project(project_id)) != NULL)

@@ -3208,6 +3208,20 @@ format_cb_project_tabs(struct format_tree *ft)
 	return (todo_project_tabs(ft->c, ft->s));
 }
 
+/* Callback for amux_header. */
+static void *
+format_cb_amux_header(__unused struct format_tree *ft)
+{
+	return (todo_header());
+}
+
+/* Callback for amux_agent_header. */
+static void *
+format_cb_amux_agent_header(struct format_tree *ft)
+{
+	return (todo_agent_header(ft->wp, ft->s));
+}
+
 /* Callback for session_windows. */
 static void *
 format_cb_session_windows(struct format_tree *ft)
@@ -3757,6 +3771,12 @@ static const struct format_table_entry format_table[] = {
 	},
 	{ "alternate_saved_y", FORMAT_TABLE_STRING,
 	  format_cb_alternate_saved_y
+	},
+	{ "amux_agent_header", FORMAT_TABLE_STRING,
+	  format_cb_amux_agent_header
+	},
+	{ "amux_header", FORMAT_TABLE_STRING,
+	  format_cb_amux_header
 	},
 	{ "bracket_paste_flag", FORMAT_TABLE_STRING,
 	  format_cb_bracket_paste_flag
