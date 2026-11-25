@@ -96,12 +96,12 @@ static const struct api_command api_commands[] = {
 	    { "--project", API_STRING, 0, "The project to run in." },
 	    API_TRIGGERS } },
 	{ "schedule edit",
-	  "schedule edit NAME [--name N] [TRIGGER] [--project P] "
+	  "schedule edit NAME [--rename N] [TRIGGER] [--project P] "
 	  "[--prompt-stdin]",
 	  "Change a schedule; what is not given stays.", "Schedule",
 	  schedule_api_edit,
 	  { { "NAME", API_STRING, 1, "The schedule name." },
-	    { "--name", API_STRING, 0, "A new name." },
+	    { "--rename", API_STRING, 0, "A new name." },
 	    { "--prompt-stdin", API_FLAG, 0, "A new prompt." },
 	    { "--project", API_STRING, 0, "The project to run in." },
 	    API_TRIGGERS } },
@@ -259,7 +259,8 @@ api_run(struct cmdq_item *item, struct api_call *call)
 {
 	struct evbuffer	*out;
 
-	call->cmd->exec(item, call);
+	if (!call->failed)
+		call->cmd->exec(item, call);
 	if (!call->failed) {
 		out = call->as_json ? call->json : call->text;
 		if (EVBUFFER_LENGTH(out) == 0)
@@ -275,7 +276,7 @@ api_run(struct cmdq_item *item, struct api_call *call)
 
 static void
 api_read_done(__unused struct client *c, __unused const char *path,
-    __unused int error, int closed, struct evbuffer *buffer, void *data)
+    int error, int closed, struct evbuffer *buffer, void *data)
 {
 	struct api_call		*call = data;
 	struct cmdq_item	*item = call->item;
@@ -283,6 +284,14 @@ api_read_done(__unused struct client *c, __unused const char *path,
 
 	if (!closed)
 		return;
+	/* The client went away mid-read: never act on half a message. */
+	if (error != 0) {
+		api_error(item, call, "unexpected", "stdin: %s",
+		    strerror(error));
+		api_run(item, call);
+		cmdq_continue(item);
+		return;
+	}
 	len = EVBUFFER_LENGTH(buffer);
 	call->input = xmalloc(len + 1);
 	memcpy(call->input, EVBUFFER_DATA(buffer), len);
@@ -719,6 +728,9 @@ api_mcp_call(const char *id, struct json_node *params, const char *socket)
 
 	out = evbuffer_new();
 	code = api_mcp_run(argv, input, out);
+	if (code != 0 && EVBUFFER_LENGTH(out) == 0)
+		evbuffer_add_printf(out, "amux exited %d; is the amux server "
+		    "running?", code);
 	evbuffer_add(out, "", 1);
 	result = evbuffer_new();
 	evbuffer_add_printf(result, "{\"content\":[{\"type\":\"text\","

@@ -239,6 +239,9 @@ $AMUX schedule show nightly --json | check "d['enabled'] is False and
 	fail "schedule show does not see the edits"
 $AMUX schedule enable nightly --json | check "d['enabled'] is True" ||
 	fail "schedule enable failed"
+$AMUX schedule edit nightly --rename weekly --json | check "d['name'] ==
+    'weekly'" || fail "schedule edit --rename failed"
+$AMUX schedule edit weekly --rename nightly >/dev/null || fail "rename back failed"
 $AMUX schedule show nope --json >"$DIR/err.json"
 [ $? -eq 3 ] || fail "a missing schedule does not exit 3"
 
@@ -251,12 +254,13 @@ cat >"$DIR/mcp.in" <<'EOF'
 {"jsonrpc":"2.0","id":2,"method":"tools/list"}
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"project_list","arguments":{}}}
 {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"session_send","arguments":{"id":"@999","message":"hi"}}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"schedule_edit","arguments":{"name":"nightly","rename":"daily"}}}
 EOF
 $AMUX mcp <"$DIR/mcp.in" >"$DIR/mcp.out" || fail "amux mcp failed"
 python3 - "$DIR/mcp.out" <<'EOF' || fail "amux mcp answered wrongly: $(cat "$DIR/mcp.out")"
 import json, sys
 r = {m["id"]: m for m in map(json.loads, open(sys.argv[1])) if "id" in m}
-assert set(r) == {1, 2, 3, 4}, r
+assert set(r) == {1, 2, 3, 4, 5}, r
 assert r[1]["result"]["serverInfo"]["name"] == "amux"
 tools = {t["name"]: t for t in r[2]["result"]["tools"]}
 assert {"session_start", "session_send", "session_stop", "project_list",
@@ -268,6 +272,8 @@ assert [p["name"] for p in out["items"]] == ["proj"], out
 assert not r[3]["result"].get("isError")
 assert r[4]["result"]["isError"] is True
 assert "session_not_found" in r[4]["result"]["content"][0]["text"]
+assert {"name", "rename"} <= set(tools["schedule_edit"]["inputSchema"]["properties"])
+assert json.loads(r[5]["result"]["content"][0]["text"])["name"] == "daily", r[5]
 EOF
 
 exit 0

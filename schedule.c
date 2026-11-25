@@ -1524,7 +1524,8 @@ schedule_api_apply(struct cmdq_item *item, struct api_call *call,
 		projects = json_add_array(node, "projects");
 		json_add_string(projects, NULL, project);
 	}
-	if ((name = api_get(call, "--name")) != NULL) {
+	if ((name = api_get(call, "--name")) != NULL ||
+	    (name = api_get(call, "--rename")) != NULL) {
 		/* json.c cannot read back an empty string. */
 		if (*name == '\0') {
 			api_error(item, call, "invalid_argument",
