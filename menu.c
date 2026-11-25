@@ -145,7 +145,11 @@ menu_rows(struct menu_data *md)
 static void
 menu_keep_choice_visible(struct menu_data *md)
 {
-	u_int	rows = menu_rows(md);
+	u_int	rows = menu_rows(md), max;
+
+	max = (md->menu->count > rows) ? md->menu->count - rows : 0;
+	if (md->offset > max)
+		md->offset = max;
 
 	if (md->choice == -1)
 		return;
@@ -917,6 +921,9 @@ menu_resize(struct menu_data *md, struct window *w)
 	}
 	md->px = nx;
 	md->py = ny;
+
+	if (screen_size_x(&md->s) != sx || screen_size_y(&md->s) != sy)
+		screen_resize(&md->s, sx, sy, 0);
 
 	/* Keep the selected row on screen when the window gets shorter. */
 	if (md->flags & MENU_FILTER) {

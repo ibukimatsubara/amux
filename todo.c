@@ -3925,7 +3925,7 @@ todo_claude_settings(const char *amux, int64_t project_id,
 	working = todo_json_escape(command);
 	free(command);
 	path = todo_server_path();
-	xasprintf(&command, "'%s' conversation-title %lld %s %lld", path,
+	xasprintf(&command, "'%s' conversation-title %lld %s %lld || true", path,
 	    (long long)project_id, todo_card_kind_names[card->kind],
 	    (long long)card->id);
 	free(path);
