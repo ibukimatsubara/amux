@@ -264,6 +264,16 @@ wait_for '[ "$(windows)" -eq 3 ]' "the window did not close after C-]"
 $INNER list-windows -t proj -F '#{@card_kind} #{@card_id}' | grep -q "issue" &&
 	fail "an Issue window is left"
 
+# Before amux-github has the repo's data it sends no cards; that is not every
+# card leaving the board, so no window closes.
+printf '{"event":"cards","project":"1","banner":null,"loaded":false,"cards":[]}\n' \
+    >"$DIR/event.json.new"
+mv "$DIR/event.json.new" "$DIR/event.json"
+sleep 0.3
+[ "$(windows)" -eq 3 ] || fail "a window closed before amux-github had the repo's data"
+cards "$(pr 11 "Ship it" approved "")"
+sleep 0.2
+
 # A merged PR closes its window at once.
 cards ""
 wait_for '[ "$(windows)" -eq 2 ]' "the PR's window did not close"

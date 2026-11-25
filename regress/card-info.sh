@@ -83,7 +83,7 @@ keys()
 cards()
 {
 	pr10=
-	[ -n "$1" ] && pr10='{"number":10,"kind":"pr","title":"Fix crash","column":"review","issues":[4],"pending":null,"failed":null,"labels":[],"assignees":[],"reviewers":["bob","carol"],"ci":"failure","conflict":"none","state":"fix_waiting"},'
+	[ -n "$1" ] && pr10='{"number":10,"kind":"pr","title":"Fix crash","column":"review","issues":[4,40,41,42,43,44,45,46,47],"pending":null,"failed":null,"labels":[],"assignees":[],"reviewers":["bob","carol"],"ci":"failure","conflict":"none","state":"fix_waiting"},'
 	cat >"$DIR/event.json.new" <<EOF
 {"event":"cards","project":"1","banner":null,"cards":[
 {"number":3,"kind":"issue","title":"Add login","column":"implementation","issues":[],"pending":null,"failed":null,"labels":["bug"],"assignees":["alice"],"reviewers":[],"ci":null,"conflict":null,"state":"todo"},
@@ -177,6 +177,8 @@ below "#3" 3 | grep -q "@alice" || fail "the Issue's assignee is not on its four
 
 # A PR card in review: its linked Issue, task state, conflict, CI, reviewers.
 below "#10" 0 | grep -q "#10 #4" || fail "the PR's linked Issue is not next to its number"
+below "#10" 0 | grep -q "#10 #4 .* +[0-9]" ||
+	fail "linked Issues that do not fit are not counted as +N"
 below "#10" 1 | grep -q "Fix crash" || fail "the PR's title is not on its second line"
 below "#10" 2 | grep -q "?修正待ち" || fail "the PR's task state is not on its third line"
 below "#10" 3 | grep -q "✓競合 !CI @bob +1" ||
@@ -218,6 +220,17 @@ wait_for 'screen | grep -q "判断待ち"' "m does not open again"
 keys 5
 wait_for 'below "#10" 2 | grep -q "!判断待ち"' "判断待ち is not shown"
 wait_for 'states | grep -q "^pr:10:decision$"' "amux-todo does not keep 判断待ち"
+# Before amux-github has the repo's data it sends no cards; the state set by
+# hand is kept.
+printf '{"event":"cards","project":"1","banner":null,"loaded":false,"cards":[]}\n' \
+    >"$DIR/event.json.new"
+mv "$DIR/event.json.new" "$DIR/event.json"
+sleep 0.3
+states | grep -q "^pr:10:decision$" ||
+	fail "the state set by hand was dropped before amux-github had the data"
+cards 1 null null
+wait_for 'below "#10" 2 | grep -q "!判断待ち"' "判断待ち does not come back with the cards"
+
 cards "" null null
 wait_for '! screen | grep -q "Fix crash"' "the merged PR stays on the board"
 wait_for '[ -z "$(states)" ]' "the state of a card that left the board is kept"
