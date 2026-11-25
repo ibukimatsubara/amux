@@ -66,6 +66,9 @@ enum todo_action {
 	TODO_ACTION_OPEN,
 	TODO_ACTION_BACK,
 	TODO_ACTION_MENU,
+	TODO_ACTION_PROJECT_PREVIOUS,
+	TODO_ACTION_PROJECT_NEXT,
+	TODO_ACTION_QUIT,
 	TODO_ACTION_COUNT
 };
 
@@ -80,7 +83,10 @@ static const char *todo_action_names[] = {
 	"cycle",
 	"open",
 	"back",
-	"menu"
+	"menu",
+	"project_previous",
+	"project_next",
+	"quit"
 };
 
 #define TODO_KEYS_MAX 3
@@ -96,7 +102,10 @@ static const char *todo_action_defaults[TODO_ACTION_COUNT][TODO_KEYS_MAX] = {
 	{ "Space" },
 	{ "Enter" },
 	{ "C-]", "C-q", "M-q" },
-	{ "m" }
+	{ "m" },
+	{ "[" },
+	{ "]" },
+	{ "q" }
 };
 
 #define TODO_COLUMNS		4
@@ -3583,6 +3592,52 @@ todo_set_card_state(struct client *c, const char *state)
 	todo_redraw(project_id, 0);
 }
 
+/*
+ * Move the client to the next or previous project of the project row,
+ * wrapping at either end.
+ */
+static void
+todo_switch_project(struct client *c, int delta)
+{
+	struct todo_project	*p;
+	struct todo_switch	*ts, *ts1;
+	struct session		*s, *first = NULL, *prev = NULL;
+	int64_t			 project_id;
+	int			 found = 0;
+
+	if (!todo_project_id(c->session, &project_id))
+		return;
+	TAILQ_FOREACH_SAFE(ts, &todo_switches, entry, ts1) {
+		if (ts->c == c || (ts->c->flags & CLIENT_DEAD))
+			todo_switch_free(ts);
+	}
+	RB_FOREACH(p, todo_projects, &todo_projects) {
+		if (p->name == NULL || *p->name == '\0')
+			continue;
+		if ((s = todo_project_session(p->project_id)) == NULL)
+			continue;
+		if (found && delta > 0) {
+			server_client_set_session(c, s);
+			return;
+		}
+		if (p->project_id == project_id) {
+			if (delta < 0 && prev != NULL) {
+				server_client_set_session(c, prev);
+				return;
+			}
+			found = 1;
+		}
+		if (first == NULL)
+			first = s;
+		prev = s;
+	}
+	if (!found)
+		return;
+	s = (delta > 0) ? first : prev;
+	if (s != c->session)
+		server_client_set_session(c, s);
+}
+
 static void
 todo_action(struct client *c, const char *action)
 {
@@ -3626,6 +3681,12 @@ cmd_todo_exec(struct cmd *self, struct cmdq_item *item)
 		todo_back(c);
 	else if (strcmp(action, "menu") == 0)
 		todo_menu(c);
+	else if (strcmp(action, "project_previous") == 0)
+		todo_switch_project(c, -1);
+	else if (strcmp(action, "project_next") == 0)
+		todo_switch_project(c, 1);
+	else if (strcmp(action, "quit") == 0)
+		server_client_detach(c, MSG_DETACH);
 	else if (strcmp(action, "new") == 0)
 		todo_new(c, item, 0);
 	else if (strcmp(action, "shell") == 0)
