@@ -48,8 +48,10 @@ enum schedule_card_kind {
 };
 
 struct schedule {
+	u_int			 index;	/* in the file's array */
 	char			*name;
 	int			 enabled;
+	int			 save_enabled;
 	char			**projects;
 	u_int			 nprojects;
 	enum schedule_trigger_type trigger;
@@ -133,6 +135,7 @@ static u_int		 schedule_count;
 static int		 schedule_max_fix_runs = 3;
 static int		 schedule_started;
 static struct events_sink *schedule_unlinked_sink;
+static struct event	 schedule_save_timer;
 
 static void	schedule_free_schedules(void);
 static void	schedule_load(void);
@@ -518,7 +521,7 @@ schedule_parse_when(struct json_node *when, struct schedule *sc)
 }
 
 static void
-schedule_parse_schedule(struct json_node *node)
+schedule_parse_schedule(struct json_node *node, u_int index)
 {
 	struct schedule	 sc;
 	struct json_node	*trigger, *when;
@@ -526,6 +529,7 @@ schedule_parse_schedule(struct json_node *node)
 	u_int		 i;
 
 	memset(&sc, 0, sizeof sc);
+	sc.index = index;
 	if (json_find_string(node, "name", &value, NULL) != 0)
 		return;
 	sc.name = json_decode_string(value);
@@ -563,6 +567,7 @@ schedule_load(void)
 	struct json_node	*root, *array, *node;
 	char			*input;
 	int64_t			 max_fix_runs;
+	u_int			 index = 0;
 
 	input = schedule_read();
 	if (input == NULL) {
@@ -582,7 +587,7 @@ schedule_load(void)
 	if (json_find_array(root, "schedules", &array, NULL) == 0) {
 		for (node = json_array_first(array); node != NULL;
 		    node = json_array_next(node))
-			schedule_parse_schedule(node);
+			schedule_parse_schedule(node, index++);
 	}
 	json_destroy_node(root);
 }
@@ -1310,12 +1315,127 @@ schedule_reload_settings(void)
 	}
 }
 
+static const char *schedule_weekday_names[] = {
+	"sun", "mon", "tue", "wed", "thu", "fri", "sat"
+};
+
+static const char *schedule_github_names[] = {
+	"pr_review_waiting",
+	"pr_fix_waiting",
+	"pr_ci_failed",
+	"issue_opened",
+	"issue_commented"
+};
+
+/* The i-th schedule for the settings screen, with its trigger as short text. */
+int
+schedule_get(u_int i, const char **name, char **trigger, int *enabled)
+{
+	struct schedule	*sc;
+
+	if (i >= schedule_count)
+		return (-1);
+	sc = &schedules[i];
+	*name = sc->name;
+	*enabled = sc->enabled;
+	switch (sc->trigger) {
+	case SCHEDULE_EVERY:
+		if (sc->interval % 3600 == 0)
+			xasprintf(trigger, "%d時間ごと", sc->interval / 3600);
+		else if (sc->interval % 60 == 0)
+			xasprintf(trigger, "%d分ごと", sc->interval / 60);
+		else
+			xasprintf(trigger, "%d秒ごと", sc->interval);
+		break;
+	case SCHEDULE_DAILY:
+		xasprintf(trigger, "毎日 %02d:%02d", sc->hour, sc->minute);
+		break;
+	case SCHEDULE_WEEKLY:
+		xasprintf(trigger, "毎週 %s %02d:%02d",
+		    schedule_weekday_names[sc->weekday], sc->hour, sc->minute);
+		break;
+	case SCHEDULE_MONTHLY:
+		xasprintf(trigger, "毎月 %d日 %02d:%02d", sc->monthday,
+		    sc->hour, sc->minute);
+		break;
+	case SCHEDULE_GITHUB:
+		xasprintf(trigger, "GitHub %s",
+		    schedule_github_names[sc->github_event]);
+		break;
+	case SCHEDULE_HOOK:
+		xasprintf(trigger, "フック %s",
+		    sc->hook_waiting ? "waiting" : "replied");
+		break;
+	}
+	return (0);
+}
+
+/* Write the enabled flags changed on the screen, keeping the rest. */
+static void
+schedule_save_callback(__unused int fd, __unused short events,
+    __unused void *data)
+{
+	struct json_node	*root, *array, *node;
+	char			*path, *input, *output;
+	u_int			 index = 0, i;
+
+	if ((path = schedule_path()) == NULL)
+		return;
+	input = todo_read_file(path);
+	root = (input == NULL) ? NULL : json_parse_extended(input, NULL);
+	free(input);
+	if (root == NULL || json_find_array(root, "schedules", &array,
+	    NULL) != 0) {
+		json_destroy_node(root);
+		free(path);
+		return;
+	}
+	for (node = json_array_first(array); node != NULL;
+	    node = json_array_next(node), index++) {
+		for (i = 0; i < schedule_count; i++) {
+			if (schedules[i].save_enabled &&
+			    schedules[i].index == index) {
+				json_set_boolean(node, "enabled",
+				    schedules[i].enabled);
+				schedules[i].save_enabled = 0;
+			}
+		}
+	}
+	output = json_to_string_pretty(root);
+	todo_write_file(path, output);
+	free(output);
+	json_destroy_node(root);
+	free(path);
+}
+
+/* Turn the i-th schedule on or off at once; the file follows. */
+void
+schedule_toggle(u_int i)
+{
+	struct schedule	*sc;
+	struct timeval	 tv = { 0 };
+
+	if (i >= schedule_count)
+		return;
+	sc = &schedules[i];
+	sc->enabled = !sc->enabled;
+	if (sc->timer_added) {
+		evtimer_del(&sc->timer);
+		sc->timer_added = 0;
+	}
+	schedule_set_timer(sc);
+	sc->save_enabled = 1;
+	if (!evtimer_pending(&schedule_save_timer, NULL))
+		evtimer_add(&schedule_save_timer, &tv);
+}
+
 void
 schedule_start(void)
 {
 	if (schedule_started)
 		return;
 	schedule_started = 1;
+	evtimer_set(&schedule_save_timer, schedule_save_callback, NULL);
 	schedule_unlinked_sink = events_add_sink("window-unlinked",
 	    schedule_window_unlinked, NULL);
 	schedule_reload_settings();
