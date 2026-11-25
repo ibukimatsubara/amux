@@ -1376,34 +1376,82 @@ schedule_save_callback(__unused int fd, __unused short events,
     __unused void *data)
 {
 	struct json_node	*root, *array, *node;
-	char			*path, *input, *output;
-	u_int			 index = 0, i;
+	const char		*value;
+	char			*path, *input, *output, *cause = NULL;
+	char			*name, *message;
+	u_int			 index, i;
+	int			 mismatch = 0, changed = 0;
 
 	if ((path = schedule_path()) == NULL)
 		return;
 	input = todo_read_file(path);
-	root = (input == NULL) ? NULL : json_parse_extended(input, NULL);
+	if (input == NULL) {
+		if (access(path, F_OK) == 0)
+			todo_settings_message("schedules.json is not readable");
+		free(path);
+		return;
+	}
+	root = json_parse_extended(input, &cause);
 	free(input);
-	if (root == NULL || json_find_array(root, "schedules", &array,
-	    NULL) != 0) {
+	if (root == NULL) {
+		xasprintf(&message, "schedules.json is not valid JSON: %s",
+		    cause == NULL ? "" : cause);
+		todo_settings_message(message);
+		free(message);
+		free(cause);
+		free(path);
+		return;
+	}
+	free(cause);
+	if (json_find_array(root, "schedules", &array, NULL) != 0) {
 		json_destroy_node(root);
 		free(path);
 		return;
 	}
-	for (node = json_array_first(array); node != NULL;
-	    node = json_array_next(node), index++) {
-		for (i = 0; i < schedule_count; i++) {
-			if (schedules[i].save_enabled &&
-			    schedules[i].index == index) {
-				json_set_boolean(node, "enabled",
-				    schedules[i].enabled);
-				schedules[i].save_enabled = 0;
-			}
+
+	/*
+	 * Save onto the schedule of the same name at the same place. If the
+	 * file moved a schedule or left it out, write nothing and read the
+	 * file again, so the wrong schedule is never turned on or off.
+	 */
+	for (i = 0; i < schedule_count && !mismatch; i++) {
+		if (!schedules[i].save_enabled)
+			continue;
+		node = json_array_first(array);
+		for (index = 0; node != NULL && index < schedules[i].index;
+		    index++)
+			node = json_array_next(node);
+		if (node == NULL ||
+		    json_find_string(node, "name", &value, NULL) != 0)
+			mismatch = 1;
+		else {
+			name = json_decode_string(value);
+			if (strcmp(name, schedules[i].name) != 0)
+				mismatch = 1;
+			free(name);
+		}
+		if (!mismatch) {
+			json_set_boolean(node, "enabled", schedules[i].enabled);
+			changed = 1;
 		}
 	}
-	output = json_to_string_pretty(root);
-	todo_write_file(path, output);
-	free(output);
+	if (mismatch) {
+		json_destroy_node(root);
+		free(path);
+		todo_settings_message("schedules.json changed; not saved");
+		schedule_reload_settings();
+		return;
+	}
+	if (changed) {
+		output = json_to_string_pretty(root);
+		if (todo_write_file(path, output) != 0) {
+			todo_settings_message(
+			    "schedules.json could not be written");
+		}
+		free(output);
+	}
+	for (i = 0; i < schedule_count; i++)
+		schedules[i].save_enabled = 0;
 	json_destroy_node(root);
 	free(path);
 }

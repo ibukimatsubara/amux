@@ -390,6 +390,10 @@ static const u_int todo_width_presets[] = { 50, 60, 67, 75, 85 };
 static int			 todo_save_flags;
 static struct event		 todo_save_timer;
 
+/* The theme names the theme row cycles, held onto between Enters. */
+static char			**todo_theme_list;
+static u_int			 todo_theme_count;
+
 static const char *todo_spinner_frames[] = {
 	"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"
 };
@@ -3186,6 +3190,19 @@ todo_bind_keys(void)
 	}
 }
 
+/* Drop the theme names kept for the theme row; the next Enter reads them. */
+static void
+todo_theme_names_free(void)
+{
+	u_int	i;
+
+	for (i = 0; i < todo_theme_count; i++)
+		free(todo_theme_list[i]);
+	free(todo_theme_list);
+	todo_theme_list = NULL;
+	todo_theme_count = 0;
+}
+
 /*
  * Reload settings.json, removing the previous TODO keys and binding new ones.
  * A problem with the theme is shown to c, when there is one.
@@ -3196,6 +3213,7 @@ todo_reload_settings(struct client *c)
 	struct json_node	*root;
 	char			*input;
 
+	todo_theme_names_free();
 	todo_unbind_keys();
 	todo_settings_defaults();
 	todo_theme_defaults();
@@ -5030,10 +5048,11 @@ todo_settings_rows(u_int category, struct todo_settings_row **rowsp)
 	case TODO_SETTINGS_SCHEDULES:
 		for (i = 0; schedule_get(i, &name, &trigger, &enabled) == 0;
 		    i++) {
-			xasprintf(&label, "%s  %s", name, trigger);
+			xasprintf(&label, "%s  %s  %s",
+			    enabled ? "ON" : "OFF", name, trigger);
 			free(trigger);
 			todo_settings_add(&rows, &n, TODO_SETTINGS_SCHEDULE,
-			    label, xstrdup(enabled ? "ON" : "OFF"), i);
+			    label, NULL, i);
 		}
 		break;
 	case TODO_SETTINGS_KEYS:
@@ -5182,6 +5201,21 @@ todo_redraw_clients(void)
 	}
 }
 
+/*
+ * Tell the clients on the settings screen why a value could not be saved.
+ * A save runs after the key, so it has no client of its own.
+ */
+void
+todo_settings_message(const char *message)
+{
+	struct client	*c;
+
+	TAILQ_FOREACH(c, &clients, entry) {
+		if (c->session != NULL && c->todo_mode == TODO_MODE_SETTINGS)
+			status_message_set(c, -1, 1, 0, 0, "%s", message);
+	}
+}
+
 static void
 todo_save_soon(int flag)
 {
@@ -5199,33 +5233,48 @@ todo_save_callback(__unused int fd, __unused short events,
 {
 	const char		*home = find_home();
 	struct json_node	*root;
-	char			*dir, *path, *input, *output;
+	char			*dir, *path, *input, *output, *cause = NULL, *message;
 
 	if (home == NULL)
 		return;
 	xasprintf(&dir, "%s/.config/amux", home);
 	xasprintf(&path, "%s/settings.json", dir);
-	if ((input = todo_read_file(path)) == NULL)
+	input = todo_read_file(path);
+	if (input == NULL) {
+		if (access(path, F_OK) == 0) {
+			todo_settings_message("settings.json is not readable");
+			goto out;
+		}
 		root = json_parse("{}", NULL);
-	else
-		root = json_parse_extended(input, NULL);
-	free(input);
-	if (root != NULL) {
-		if (todo_save_flags & TODO_SAVE_THEME) {
-			json_set_string(root, "theme",
-			    todo_settings.theme == NULL ? "terminal" :
-			    todo_settings.theme);
+	} else {
+		root = json_parse_extended(input, &cause);
+		free(input);
+		if (root == NULL) {
+			xasprintf(&message,
+			    "settings.json is not valid JSON: %s",
+			    cause == NULL ? "" : cause);
+			todo_settings_message(message);
+			free(message);
+			free(cause);
+			goto out;
 		}
-		if (todo_save_flags & TODO_SAVE_WIDTH) {
-			json_set_number(root, "todo_width_percent",
-			    todo_settings.width_percent);
-		}
-		output = json_to_string_pretty(root);
-		todo_make_dir(dir);
-		todo_write_file(path, output);
-		free(output);
-		json_destroy_node(root);
 	}
+	if (todo_save_flags & TODO_SAVE_THEME) {
+		json_set_string(root, "theme",
+		    todo_settings.theme == NULL ? "terminal" :
+		    todo_settings.theme);
+	}
+	if (todo_save_flags & TODO_SAVE_WIDTH) {
+		json_set_number(root, "todo_width_percent",
+		    todo_settings.width_percent);
+	}
+	output = json_to_string_pretty(root);
+	todo_make_dir(dir);
+	if (todo_write_file(path, output) != 0)
+		todo_settings_message("settings.json could not be written");
+	free(output);
+	json_destroy_node(root);
+out:
 	todo_save_flags = 0;
 	free(path);
 	free(dir);
@@ -5237,38 +5286,57 @@ todo_name_cmp(const void *a, const void *b)
 	return (strcmp(*(char * const *)a, *(char * const *)b));
 }
 
-/* Use the next theme: terminal, then the theme files by name. */
-static void
-todo_settings_next_theme(struct client *c)
+/*
+ * The theme names the theme row cycles through: terminal, then the theme
+ * files by name. Kept between Enters so a key does not read the folder.
+ */
+static char **
+todo_theme_names(u_int *countp)
 {
 	const char	*home = find_home();
-	const char	*current;
 	struct dirent	*de;
 	DIR		*d;
 	char		*path, **names;
 	size_t		 len;
-	u_int		 n = 1, i;
+	u_int		 n = 1;
 
-	names = xmalloc(sizeof *names);
-	names[0] = xstrdup("terminal");
-	if (home != NULL) {
-		xasprintf(&path, "%s/.config/amux/themes", home);
-		if ((d = opendir(path)) != NULL) {
-			while ((de = readdir(d)) != NULL) {
-				len = strlen(de->d_name);
-				if (len <= 5 ||
-				    strcmp(de->d_name + len - 5, ".json") != 0)
-					continue;
-				names = xreallocarray(names, n + 1,
-				    sizeof *names);
-				names[n++] = xstrndup(de->d_name, len - 5);
+	if (todo_theme_list == NULL) {
+		names = xmalloc(sizeof *names);
+		names[0] = xstrdup("terminal");
+		if (home != NULL) {
+			xasprintf(&path, "%s/.config/amux/themes", home);
+			if ((d = opendir(path)) != NULL) {
+				while ((de = readdir(d)) != NULL) {
+					len = strlen(de->d_name);
+					if (len <= 5 || strcmp(de->d_name +
+					    len - 5, ".json") != 0)
+						continue;
+					names = xreallocarray(names, n + 1,
+					    sizeof *names);
+					names[n++] = xstrndup(de->d_name,
+					    len - 5);
+				}
+				closedir(d);
 			}
-			closedir(d);
+			free(path);
 		}
-		free(path);
+		qsort(names + 1, n - 1, sizeof *names, todo_name_cmp);
+		todo_theme_list = names;
+		todo_theme_count = n;
 	}
-	qsort(names + 1, n - 1, sizeof *names, todo_name_cmp);
+	*countp = todo_theme_count;
+	return (todo_theme_list);
+}
 
+/* Use the next theme: terminal, then the theme files by name. */
+static void
+todo_settings_next_theme(struct client *c)
+{
+	const char	*current;
+	char		**names;
+	u_int		 n, i;
+
+	names = todo_theme_names(&n);
 	current = todo_settings.theme == NULL ? "terminal" :
 	    todo_settings.theme;
 	for (i = 0; i < n; i++) {
@@ -5277,9 +5345,6 @@ todo_settings_next_theme(struct client *c)
 	}
 	free(todo_settings.theme);
 	todo_settings.theme = xstrdup(names[i < n ? (i + 1) % n : 0]);
-	for (i = 0; i < n; i++)
-		free(names[i]);
-	free(names);
 
 	todo_theme_defaults();
 	todo_theme_load(c);

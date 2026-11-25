@@ -198,6 +198,7 @@ screen | grep -q "テーマ" && fail "the theme row is still shown on プロジ�
 keys j
 wait_for 'screen | grep -q "夜の点検"' "スケジュール does not list the schedules"
 screen | grep "夜の点検" | grep -q "OFF" || fail "the schedule does not show OFF"
+screen | grep -Eq "OFF +夜の点検" || fail "OFF is not at the start of the schedule row"
 screen | grep "夜の点検" | grep -q "08:00" || fail "the schedule does not show its trigger"
 keys j
 wait_for 'screen | grep "設定を開く" | grep -q ","' "ショートカットキー does not list , for the settings screen"
@@ -226,6 +227,14 @@ wait_for '[ "$($INNER display -p -t proj "#{pane_width}")" -lt "$WIDTH" ]' \
 [ "$(jq_ "$CONF/settings.json" 'j["extra"]')" = 1 ] ||
 	fail "saving dropped an unknown setting"
 
+# A settings.json that is not valid JSON is refused, not overwritten.
+printf 'not json\n' >"$CONF/settings.json"
+keys Enter
+wait_for 'screen | grep -q "not valid JSON"' \
+	"a broken settings.json does not say why it was not saved"
+[ "$(cat "$CONF/settings.json")" = "not json" ] ||
+	fail "saving over a broken settings.json changed it"
+
 # J moves a project down; the project row and amux-todo follow.
 keys h j l
 wait_for 'tabs | grep -q "proj .*proj2"' "the project row is not in the first order"
@@ -249,6 +258,7 @@ projects | grep -q "proj2" && fail "proj2 is still registered in amux-todo"
 # Enter on a schedule turns it on and keeps the rest of the file.
 keys h j l Enter
 wait_for 'screen | grep "夜の点検" | grep -q "ON"' "Enter does not show the schedule ON"
+screen | grep -Eq "ON +夜の点検" || fail "ON is not at the start of the schedule row"
 wait_for '[ "$(jq_ "$CONF/schedules.json" "j[\"schedules\"][0][\"enabled\"]")" = True ]' \
 	"the schedule is not saved as enabled"
 [ "$(jq_ "$CONF/schedules.json" 'j["schedules"][0]["prompt"]')" = "$PROMPT" ] ||

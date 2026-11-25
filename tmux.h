@@ -4497,6 +4497,7 @@ void		 todo_start(void);
 char		*todo_self_path(void);
 char		*todo_sibling_path(const char *);
 void		 todo_reload_settings(struct client *);
+void		 todo_settings_message(const char *);
 char		*todo_read_file(const char *);
 int		 todo_write_file(const char *, const char *);
 void		 todo_add_project(const char *);
