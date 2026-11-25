@@ -1334,10 +1334,10 @@ struct window_pane_resize {
 };
 TAILQ_HEAD(window_pane_resizes, window_pane_resize);
 
-/* What the TODO side shows: the board, or the selected card's menu. */
+/* What the TODO side shows: the board or the settings. */
 enum todo_mode {
 	TODO_MODE_BOARD,
-	TODO_MODE_OPS
+	TODO_MODE_SETTINGS
 };
 
 /*
@@ -2150,6 +2150,7 @@ struct cmd_parse_input {
 #define CMD_PARSE_NOALIAS 0x4
 #define CMD_PARSE_VERBOSE 0x8
 #define CMD_PARSE_ONEGROUP 0x10
+#define CMD_PARSE_ARGUMENTS 0x20
 
 	const char		*file;
 	u_int			 line;
@@ -2405,10 +2406,9 @@ struct client {
 	int64_t			 todo_sel_id;
 	u_int			 todo_window;
 	enum todo_mode		 todo_mode;
-	int			 todo_ops_kind;
-	int64_t			 todo_ops_id;
-	u_int			 todo_ops_row;
-	int64_t			 todo_ops_window;	/* -1 off a conversation */
+	u_int			 todo_settings_category;
+	u_int			 todo_settings_row;
+	int			 todo_settings_right;
 	struct event		 cycle_timer;
 	enum client_theme	 theme;
 	enum client_theme	 active_theme;
@@ -2458,6 +2458,8 @@ struct client {
 #define CLIENT_CONTROL_DISCARD 0x10000000000ULL
 #define CLIENT_SIDESTATUSOFF 0x20000000000ULL
 #define CLIENT_TODO_WINDOW 0x40000000000ULL
+#define CLIENT_TODO_DIALOG 0x80000000000ULL
+#define CLIENT_ARGUMENTS 0x100000000000ULL
 #define CLIENT_ALLREDRAWFLAGS		\
 	(CLIENT_REDRAWWINDOW|		\
 	 CLIENT_REDRAWSTATUS|		\
@@ -4372,6 +4374,8 @@ void		 menu_free(struct menu *);
 void		 menu_get_size(struct menu *, enum box_lines, u_int *, u_int *);
 void		 menu_get_filter_size(struct menu *, enum box_lines, u_int,
 		    u_int *, u_int *);
+void		 menu_get_scroll_size(struct menu *, enum box_lines, u_int,
+		    u_int *, u_int *);
 int		 menu_display(struct menu *, int, int, struct cmdq_item *,
 		    u_int, u_int, struct client *, enum box_lines, const char *,
 		    const char *, const char *, struct cmd_find_state *,
@@ -4484,15 +4488,60 @@ const char	*github_login(int64_t);
 int		 github_cards_loaded(int64_t);
 void		 github_cards_resort(int64_t);
 
+/* api.c */
+#define API_OPTIONS 12
+enum api_type {
+	API_FLAG,
+	API_STRING
+};
+struct api_option {
+	const char	*name;		/* "--project", or "ID" for a positional */
+	enum api_type	 type;
+	int		 required;
+	const char	*description;
+};
+struct api_call;
+struct api_command {
+	const char		*name;
+	const char		*synopsis;
+	const char		*summary;
+	const char		*output;
+	void			(*exec)(struct cmdq_item *, struct api_call *);
+	struct api_option	 options[API_OPTIONS];
+};
+struct api_call {
+	const struct api_command *cmd;
+	struct cmdq_item	*item;
+	const char		*values[API_OPTIONS];
+	char			*input;
+	int			 as_json;
+	int			 failed;
+	int			 error_return;
+	struct evbuffer		*json;
+	struct evbuffer		*text;
+};
+enum cmd_retval	 api_exec(struct cmdq_item *, const char *, struct args *);
+const char	*api_get(struct api_call *, const char *);
+void		 api_string(struct evbuffer *, const char *);
+void printflike(4, 5) api_error(struct cmdq_item *, struct api_call *,
+		     const char *, const char *, ...);
+int		 api_help(int);
+int		 api_mcp(const char *);
+
 /* amux-dialog.c */
 void		 amux_dialog_open(struct client *, const char *,
-		    char **, u_int, menu_choice_cb, void *);
+		    char **, u_int, int, int, menu_choice_cb, void *);
 
 /* todo.c */
 void		 todo_start(void);
 char		*todo_self_path(void);
 char		*todo_sibling_path(const char *);
+pid_t		 todo_spawn_helper(const char *);
+void		 todo_stop(void);
 void		 todo_reload_settings(struct client *);
+void		 todo_settings_message(const char *);
+char		*todo_read_file(const char *);
+int		 todo_write_file(const char *, const char *);
 void		 todo_add_project(const char *);
 void		 todo_add(int64_t, const char *);
 void		 todo_cards_changed(int64_t, int);
@@ -4522,6 +4571,20 @@ char		*todo_agent_header(struct client *, struct window_pane *,
 char		*todo_mode_status(struct client *);
 int		 todo_accent(void);
 int		 todo_side_line_accent(struct client *);
+int		 todo_api_project_name(const char *, const char **);
+void		 todo_api_project_list(struct cmdq_item *, struct api_call *);
+void		 todo_api_project_add(struct cmdq_item *, struct api_call *);
+void		 todo_api_todo_list(struct cmdq_item *, struct api_call *);
+void		 todo_api_todo_show(struct cmdq_item *, struct api_call *);
+void		 todo_api_issue_list(struct cmdq_item *, struct api_call *);
+void		 todo_api_issue_show(struct cmdq_item *, struct api_call *);
+void		 todo_api_pr_list(struct cmdq_item *, struct api_call *);
+void		 todo_api_pr_show(struct cmdq_item *, struct api_call *);
+void		 todo_api_session_list(struct cmdq_item *, struct api_call *);
+void		 todo_api_session_show(struct cmdq_item *, struct api_call *);
+void		 todo_api_session_start(struct cmdq_item *, struct api_call *);
+void		 todo_api_session_send(struct cmdq_item *, struct api_call *);
+void		 todo_api_session_stop(struct cmdq_item *, struct api_call *);
 
 /* schedule.c */
 void		 schedule_start(void);
@@ -4535,6 +4598,14 @@ const char	*schedule_card_state(int64_t, int, int64_t);
 const char	*schedule_card_failure(int64_t, int, int64_t);
 const char	*schedule_todo_state(int64_t, int64_t);
 const char	*schedule_todo_failure(int64_t, int64_t);
+void		 schedule_api_list(struct cmdq_item *, struct api_call *);
+void		 schedule_api_show(struct cmdq_item *, struct api_call *);
+void		 schedule_api_create(struct cmdq_item *, struct api_call *);
+void		 schedule_api_edit(struct cmdq_item *, struct api_call *);
+void		 schedule_api_enable(struct cmdq_item *, struct api_call *);
+void		 schedule_api_disable(struct cmdq_item *, struct api_call *);
+int		 schedule_get(u_int, const char **, char **, int *);
+void		 schedule_toggle(u_int);
 
 /* json.c */
 struct json_node	*json_parse(const char *, char **);
@@ -4543,6 +4614,7 @@ struct json_node	*json_parse_extended(const char *, char **);
 void			 json_destroy_node(struct json_node *);
 char			*json_decode_string(const char *);
 char			*json_to_string(struct json_node *);
+char			*json_to_string_pretty(struct json_node *);
 struct json_node	*json_find(struct json_node *, const char *);
 struct json_node	*json_array_first(struct json_node *);
 struct json_node	*json_array_next(struct json_node *);
@@ -4567,5 +4639,13 @@ struct json_node	*json_add_object(struct json_node *, const char *);
 struct json_node	*json_add_array(struct json_node *, const char *);
 struct json_node	*json_add_string(struct json_node *, const char *,
 			     const char *);
+struct json_node	*json_add_boolean(struct json_node *, const char *, int);
+void			 json_remove(struct json_node *);
+void			 json_set_string(struct json_node *, const char *,
+			     const char *);
+void			 json_set_number(struct json_node *, const char *,
+			     int64_t);
+void			 json_set_boolean(struct json_node *, const char *,
+			     int);
 
 #endif /* TMUX_H */

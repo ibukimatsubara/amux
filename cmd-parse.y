@@ -1226,7 +1226,8 @@ cmd_parse_from_arguments(struct args_value *values, u_int count,
 		if (values[i].type == ARGS_STRING) {
 			copy = xstrdup(values[i].string);
 			size = strlen(copy);
-			if (size != 0 && copy[size - 1] == ';') {
+			if ((~pi->flags & CMD_PARSE_ARGUMENTS) &&
+			    size != 0 && copy[size - 1] == ';') {
 				copy[--size] = '\0';
 				if (size > 0 && copy[size - 1] == '\\')
 					copy[size - 1] = ';';

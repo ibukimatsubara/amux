@@ -7,9 +7,11 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 
+#include <dirent.h>
 #include <errno.h>
 #include <event.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -69,6 +71,7 @@ enum todo_action {
 	TODO_ACTION_PROJECT_PREVIOUS,
 	TODO_ACTION_PROJECT_NEXT,
 	TODO_ACTION_QUIT,
+	TODO_ACTION_SETTINGS,
 	TODO_ACTION_COUNT
 };
 
@@ -86,7 +89,8 @@ static const char *todo_action_names[] = {
 	"menu",
 	"project_previous",
 	"project_next",
-	"quit"
+	"quit",
+	"settings"
 };
 
 #define TODO_KEYS_MAX 3
@@ -105,7 +109,8 @@ static const char *todo_action_defaults[TODO_ACTION_COUNT][TODO_KEYS_MAX] = {
 	{ "m" },
 	{ "[" },
 	{ "]" },
-	{ "q" }
+	{ "q" },
+	{ "," }
 };
 
 #define TODO_COLUMNS		4
@@ -131,6 +136,18 @@ struct todo_card_state {
 };
 TAILQ_HEAD(todo_card_states, todo_card_state);
 
+/* A Claude Code conversation of a card, kept in amux-todo. */
+struct todo_conversation {
+	enum todo_card_kind	 kind;
+	int64_t			 number;
+	char			*session_id;
+	char			*title;		/* NULL until the first prompt */
+	time_t			 created_at;
+
+	TAILQ_ENTRY(todo_conversation) entry;
+};
+TAILQ_HEAD(todo_conversations, todo_conversation);
+
 /* TODOs for a project. */
 struct todo_project {
 	int64_t			 project_id;
@@ -138,7 +155,10 @@ struct todo_project {
 	char			*dir;
 	struct todo_items	 todos;
 	struct todo_card_states	 card_states;
+	struct todo_conversations conversations;
 	int			 has_todos;
+	int64_t			 position;
+	int			 archived;
 
 	RB_ENTRY(todo_project)	 entry;
 };
@@ -169,11 +189,11 @@ static const char *todo_agent_start_text[TODO_AGENT_COUNT] = {
 	"dsh-tui で始める"
 };
 
-static const key_code todo_agent_keys[TODO_AGENT_COUNT] = {
-	'C',
-	'X',
-	'P',
-	'D'
+static const char *todo_agent_display_names[TODO_AGENT_COUNT] = {
+	"Claude Code",
+	"Codex",
+	"Pi",
+	"dsh-tui"
 };
 
 /* TODO settings from settings.json. */
@@ -181,6 +201,7 @@ struct todo_settings {
 	key_code	keys[TODO_ACTION_COUNT][TODO_KEYS_MAX];
 	u_int		width_percent;
 	enum todo_agent	agent;
+	char		*theme;	/* NULL is the terminal theme */
 };
 
 static struct todo_projects	 todo_projects = RB_INITIALIZER(&todo_projects);
@@ -193,6 +214,7 @@ static struct event		 todo_retry;
 static struct event		 todo_reshow_timer;
 static struct event		 todo_spin_timer;
 static int			 todo_fd = -1;
+static pid_t			 todo_helper_pid = -1;
 
 /*
  * Colour roles a theme can set. A built-in theme sets them all; a theme file
@@ -309,26 +331,132 @@ static const char *todo_column_states[TODO_COLUMNS][6] = {
 	{ "merge_waiting", "action_needed", "fixing", NULL }
 };
 
-/* What a row of the operation menu does on Enter or its own key. */
-enum todo_ops_action {
-	TODO_OPS_MERGE,
-	TODO_OPS_CLOSE,
-	TODO_OPS_APPROVE,
-	TODO_OPS_STATE,
-	TODO_OPS_AGENT,
-	TODO_OPS_NEW,
-	TODO_OPS_SHELL,
-	TODO_OPS_CONVERSATION
+/* The conversations the action dialog lists before a row for all of them. */
+#define TODO_DIALOG_CONVERSATIONS 5
+
+/* What a row of the action dialog does. */
+enum todo_dialog_type {
+	TODO_DIALOG_NONE,
+	TODO_DIALOG_NEW,
+	TODO_DIALOG_AGENT,
+	TODO_DIALOG_SHELL,
+	TODO_DIALOG_CONVERSATION,
+	TODO_DIALOG_ALL,
+	TODO_DIALOG_ACTION,
+	TODO_DIALOG_STATE
 };
 
-struct todo_ops_row {
-	enum todo_ops_action	 action;
-	const char		*text;
-	key_code		 key;
-	const char		*state;	/* NULL gives the state back to GitHub */
-	struct winlink		*wl;
-	enum todo_agent		 agent;
+struct todo_dialog_row {
+	enum todo_dialog_type	 type;
+	char			*session_id;	/* a conversation amux-todo keeps */
+	u_int			 window;	/* or an open window without one */
+	const char		*name;		/* the action or state */
+	enum todo_agent		 agent;	/* or the agent it starts */
 };
+
+/* The card the action dialog was opened on and what its rows do. */
+struct todo_dialog_data {
+	struct client		*c;
+	struct todo_card	 card;
+	int64_t			 project_id;	/* the project it was opened on */
+	struct todo_dialog_row	*rows;
+	u_int			 n;
+	u_int			 chosen;
+};
+
+/* A conversation the dialog lists: kept by amux-todo, open, or both. */
+struct todo_dialog_entry {
+	struct todo_conversation *conv;
+	struct winlink		*wl;
+	time_t			 at;
+	u_int			 order;
+};
+
+/* The settings screen's categories, in the order of its left column. */
+enum todo_settings_category {
+	TODO_SETTINGS_DISPLAY,
+	TODO_SETTINGS_PROJECTS,
+	TODO_SETTINGS_SCHEDULES,
+	TODO_SETTINGS_KEYS,
+	TODO_SETTINGS_COUNT
+};
+
+static const char *todo_settings_categories[TODO_SETTINGS_COUNT] = {
+	"表示",
+	"プロジェクト",
+	"スケジュール",
+	"ショートカットキー"
+};
+
+#define TODO_SETTINGS_LEFT 20
+
+enum todo_settings_kind {
+	TODO_SETTINGS_HEADING,
+	TODO_SETTINGS_THEME,
+	TODO_SETTINGS_WIDTH,
+	TODO_SETTINGS_PROJECT,
+	TODO_SETTINGS_SCHEDULE,
+	TODO_SETTINGS_KEY
+};
+
+struct todo_settings_row {
+	enum todo_settings_kind	 kind;
+	char			*label;
+	char			*value;	/* what Enter changes */
+	u_int			 index;	/* project or schedule */
+};
+
+/*
+ * The shortcut key list: a scene heading (no action and no key), or an
+ * operation with the keys of its action or a fixed key.
+ */
+static const struct todo_key_row {
+	const char		*text;
+	enum todo_action	 action;
+	const char		*key;
+} todo_key_rows[] = {
+	{ "看板", TODO_ACTION_COUNT, NULL },
+	{ "開く", TODO_ACTION_OPEN, NULL },
+	{ "操作画面を開く", TODO_ACTION_MENU, NULL },
+	{ "TODO を足す", TODO_ACTION_ADD, NULL },
+	{ "設定を開く", TODO_ACTION_SETTINGS, NULL },
+	{ "プロジェクトを開く", TODO_ACTION_PROJECT, NULL },
+	{ "前のプロジェクト", TODO_ACTION_PROJECT_PREVIOUS, NULL },
+	{ "次のプロジェクト", TODO_ACTION_PROJECT_NEXT, NULL },
+	{ "状態を進める", TODO_ACTION_CYCLE, NULL },
+	{ "下へ", TODO_ACTION_DOWN, NULL },
+	{ "上へ", TODO_ACTION_UP, NULL },
+	{ "左の列へ", TODO_ACTION_LEFT, NULL },
+	{ "右の列へ", TODO_ACTION_RIGHT, NULL },
+	{ "次の列へ", TODO_ACTION_NEXT, NULL },
+	{ "抜ける", TODO_ACTION_QUIT, NULL },
+	{ "操作画面", TODO_ACTION_COUNT, NULL },
+	{ "下へ", TODO_ACTION_DOWN, NULL },
+	{ "上へ", TODO_ACTION_UP, NULL },
+	{ "開く", TODO_ACTION_OPEN, NULL },
+	{ "看板へ戻る", TODO_ACTION_COUNT, "Escape" },
+	{ "設定画面", TODO_ACTION_COUNT, NULL },
+	{ "下へ", TODO_ACTION_DOWN, NULL },
+	{ "上へ", TODO_ACTION_UP, NULL },
+	{ "左の列へ", TODO_ACTION_LEFT, NULL },
+	{ "右の列へ", TODO_ACTION_RIGHT, NULL },
+	{ "開く", TODO_ACTION_OPEN, NULL },
+	{ "看板へ戻る", TODO_ACTION_COUNT, "Escape" },
+	{ "会話", TODO_ACTION_COUNT, NULL },
+	{ "看板へ戻る", TODO_ACTION_BACK, NULL }
+};
+
+static const u_int todo_width_presets[] = { 50, 60, 67, 75, 85 };
+
+/* What the settings screen changed and is still to write to settings.json. */
+#define TODO_SAVE_THEME 0x1
+#define TODO_SAVE_WIDTH 0x2
+static int			 todo_save_flags;
+static struct event		 todo_save_timer;
+
+/* The theme names the theme row cycles, held onto between Enters. */
+static char			**todo_theme_list;
+static u_int			 todo_theme_count;
 
 static const char *todo_spinner_frames[] = {
 	"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"
@@ -404,6 +532,8 @@ static void	todo_clamp_offset(struct client *, struct session *, u_int,
 static void	todo_handle_line(const char *);
 static void	todo_update(int64_t, struct json_node *);
 static void	todo_card_states_update(int64_t, struct json_node *);
+static void	todo_conversations_update(int64_t, struct json_node *);
+static void	todo_free_conversations(struct todo_project *);
 static struct todo_project *todo_find_project(int64_t);
 static struct todo_project *todo_project_get(int64_t);
 static struct todo_card_state *todo_find_card_state(struct todo_project *,
@@ -446,15 +576,17 @@ static void	todo_pad(struct evbuffer *, u_int, u_int);
 static void	todo_add_heading(struct evbuffer *, const char *, u_int);
 static char	*todo_json_escape(const char *);
 static void printflike(1, 2) todo_send(const char *, ...);
+static void printflike(2, 3) todo_api_add_text(struct evbuffer *, const char *,
+		    ...);
 static void	todo_send_add(int64_t, const char *);
 static void	todo_send_status(int64_t, enum todo_status);
 static void	todo_send_card_state(int64_t, int, int64_t, const char *);
 static void	todo_send_add_project(const char *);
 static void	todo_queue_project(const char *);
 static void	todo_flush_projects(void);
-static void	todo_spawn_server(void);
-static char	*todo_server_path(void);
+static char	*todo_helper_path(const char *);
 static void	todo_project_update(struct json_node *);
+static void	todo_close_session_soon(int64_t);
 static void	todo_open_first_project(struct client *);
 static struct session *todo_ensure_session(int64_t, const char *,
 		    const char *);
@@ -497,7 +629,9 @@ static void	todo_reshow_soon(const char *, struct event_payload *,
 		    void *);
 static char	*todo_amux_path(void);
 static char	*todo_hook_command(const char *, const char *);
-static char	*todo_claude_settings(const char *);
+static char	*todo_claude_settings(const char *, int64_t,
+		    const struct todo_card *);
+static char	*todo_uuid(void);
 static void	todo_enter(struct client *, struct winlink *);
 static struct winlink *todo_spawn_card(struct client *, struct cmdq_item *,
 		    struct todo_card *, int);
@@ -505,19 +639,17 @@ static struct winlink *todo_spawn_card_agent(struct client *,
 		    struct cmdq_item *, struct todo_card *, enum todo_agent);
 static struct winlink *todo_spawn_card_common(struct session *,
 		    struct client *, struct cmdq_item *, struct todo_card *, int,
-		    enum todo_agent, const char *, int);
+		    enum todo_agent, const char *, const char *, int);
 static void	todo_open(struct client *, struct cmdq_item *);
 static void	todo_new(struct client *, struct cmdq_item *, int);
 static void	todo_new_agent(struct client *, struct cmdq_item *,
 		    enum todo_agent);
-static const char *todo_conversation_name(struct window *);
 static void	todo_back(struct client *);
 static void	todo_menu(struct client *);
-static int	todo_ops_card(struct client *, struct todo_card *,
-		    struct todo **, struct github_card *);
-static u_int	todo_ops_rows(struct client *, struct todo_ops_row **);
-static struct winlink *todo_ops_window(struct client *);
-static void	todo_add_ops(struct evbuffer *, struct client *, u_int);
+static void	todo_dialog_open(struct client *, int);
+static void	todo_add_settings(struct evbuffer *, struct client *, u_int);
+static void	todo_settings_open(struct client *);
+static int	todo_settings_key(struct client *, key_code);
 static void	todo_set_card_state(struct client *, const char *);
 static void	todo_action(struct client *, const char *);
 static void	todo_prompt_add(struct client *);
@@ -525,10 +657,9 @@ static enum prompt_result todo_add_callback(struct client *, void *,
 		    const char *, enum prompt_key_result);
 static void	todo_add_free(void *);
 static void	todo_settings_defaults(void);
+static void	todo_save_callback(int, short, void *);
 static void	todo_settings_parse(struct json_node *);
 static char	*todo_settings_read(void);
-static char	*todo_read_file(const char *);
-static int	todo_write_file(const char *, const char *);
 static void	todo_make_dir(const char *);
 static void	todo_codex_hooks(struct client *);
 static char	*todo_pi_extension(void);
@@ -538,7 +669,8 @@ static void	todo_add_rule(struct evbuffer *, u_int, u_int, u_int);
 static void	todo_add_separator(struct evbuffer *, int);
 static void	todo_theme_defaults(void);
 static void	todo_theme_parse(struct json_node *);
-static void	todo_theme_load(struct client *, struct json_node *);
+static void	todo_theme_load(struct client *);
+static const char *todo_theme_current(void);
 static void	todo_bind_keys(void);
 static void	todo_unbind_keys(void);
 static enum cmd_retval cmd_todo_exec(struct cmd *, struct cmdq_item *);
@@ -595,6 +727,7 @@ todo_clear(void)
 			free(cs->state);
 			free(cs);
 		}
+		todo_free_conversations(p);
 		free(p->name);
 		free(p->dir);
 		free(p);
@@ -614,7 +747,10 @@ todo_project_get(int64_t project_id)
 	p->dir = NULL;
 	TAILQ_INIT(&p->todos);
 	TAILQ_INIT(&p->card_states);
+	TAILQ_INIT(&p->conversations);
 	p->has_todos = 0;
+	p->position = 0;
+	p->archived = 0;
 	RB_INSERT(todo_projects, &todo_projects, p);
 	return (p);
 }
@@ -626,6 +762,40 @@ todo_find_project(int64_t project_id)
 
 	find.project_id = project_id;
 	return (RB_FIND(todo_projects, &todo_projects, &find));
+}
+
+static int
+todo_position_cmp(const void *a, const void *b)
+{
+	const struct todo_project	*pa, *pb;
+
+	pa = *(struct todo_project * const *)a;
+	pb = *(struct todo_project * const *)b;
+
+	if (pa->position != pb->position)
+		return (pa->position < pb->position ? -1 : 1);
+	if (pa->project_id != pb->project_id)
+		return (pa->project_id < pb->project_id ? -1 : 1);
+	return (0);
+}
+
+/* The projects on the project row, in its order. */
+static u_int
+todo_ordered_projects(struct todo_project ***listp)
+{
+	struct todo_project	**list = NULL, *p;
+	u_int			  n = 0;
+
+	RB_FOREACH(p, todo_projects, &todo_projects) {
+		if (p->name == NULL || *p->name == '\0' || p->archived)
+			continue;
+		list = xreallocarray(list, n + 1, sizeof *list);
+		list[n++] = p;
+	}
+	if (n != 0)
+		qsort(list, n, sizeof *list, todo_position_cmp);
+	*listp = list;
+	return (n);
 }
 
 static u_int
@@ -1674,9 +1844,6 @@ todo_get(struct client *c, struct session *s)
 		"TODO", "実装", "レビュー", "承認済み"
 	};
 	struct todo_items	*items = NULL;
-	struct todo_card	 card;
-	struct todo		*t;
-	struct github_card	 gc = { 0 };
 	u_int			 count, rows = 0, visible = 0, offset = 0;
 	u_int			 line = 0, j, k, height, used, from = 0;
 	int			 selected, rule, frame;
@@ -1695,8 +1862,8 @@ todo_get(struct client *c, struct session *s)
 		fatalx("out of memory");
 
 	width = todo_content_width(c);
-	if (width != 0 && c != NULL && todo_ops_card(c, &card, &t, &gc))
-		todo_add_ops(buffer, c, width);
+	if (width != 0 && c != NULL && c->todo_mode == TODO_MODE_SETTINGS)
+		todo_add_settings(buffer, c, width);
 	else if (width != 0) {
 		todo_column_widths(width - TODO_COLUMNS, columns);
 		if (c != NULL) {
@@ -1834,11 +2001,12 @@ char *
 todo_project_tabs(struct client *c, struct session *s)
 {
 	struct evbuffer		*buffer;
-	struct todo_project	*p;
+	struct todo_project	*p, **list;
 	const char		*cp;
 	char			*out;
 	int64_t			 project_id;
 	int			 current = 0, first = 1;
+	u_int			 n, i;
 
 	if (s == NULL && c != NULL)
 		s = c->session;
@@ -1848,9 +2016,9 @@ todo_project_tabs(struct client *c, struct session *s)
 	buffer = evbuffer_new();
 	if (buffer == NULL)
 		fatalx("out of memory");
-	RB_FOREACH(p, todo_projects, &todo_projects) {
-		if (p->name == NULL || *p->name == '\0')
-			continue;
+	n = todo_ordered_projects(&list);
+	for (i = 0; i < n; i++) {
+		p = list[i];
 		if (!first)
 			evbuffer_add(buffer, " ", 1);
 		first = 0;
@@ -1861,8 +2029,7 @@ todo_project_tabs(struct client *c, struct session *s)
 			    todo_colour(TODO_ROLE_SELECTION_BG));
 		} else
 			todo_add_fg(buffer, TODO_ROLE_TEXT_DIM);
-		evbuffer_add_printf(buffer, " %lld ",
-		    (long long)p->project_id);
+		evbuffer_add_printf(buffer, " %u ", i + 1);
 		for (cp = p->name; *cp != '\0'; cp++) {
 			if (*cp == '#')
 				evbuffer_add(buffer, "##", 2);
@@ -1874,6 +2041,7 @@ todo_project_tabs(struct client *c, struct session *s)
 			evbuffer_add(buffer, "#[default]",
 			    strlen("#[default]"));
 	}
+	free(list);
 	/*
 	 * capture-pane trims trailing spaces, so the tab row ends with a
 	 * non-breaking space to keep its last separator on screen.
@@ -1909,10 +2077,21 @@ todo_mode_status(struct client *c)
 	if (todo_typing(c)) {
 		mode = "shell";
 		keys = "Ctrl+] 看板へ戻る";
-	} else if (todo_ops(c))
-		keys = "j/k 選ぶ  Enter 実行  l 会話に入る  Esc 看板へ";
-	else
-		keys = "Enter 会話  m 操作  a 追加  [ ] プロジェクト  q 閉じる";
+	} else if ((c->flags & CLIENT_TODO_DIALOG) &&
+	    c->session->curw->window->menu != NULL)
+		keys = "j/k 選ぶ  Enter 実行  Esc 閉じる";
+	else if (c->todo_mode == TODO_MODE_SETTINGS) {
+		mode = "settings";
+		if (!c->todo_settings_right)
+			keys = "j/k 分類  l 中へ  Esc 看板へ";
+		else if (c->todo_settings_category == TODO_SETTINGS_PROJECTS)
+			keys = "j/k 選ぶ  J/K 並べ替え  d 一覧から除く  "
+			    "h 分類へ  Esc 看板へ";
+		else
+			keys = "j/k 選ぶ  Enter 変える  h 分類へ  Esc 看板へ";
+	} else
+		keys = "Enter 会話  m 操作  a 追加  , 設定  [ ] プロジェクト  "
+		    "q 閉じる";
 	xasprintf(&out, "#[fg=%s,bg=%s] %s #[default] #[fg=%s]%s#[default]",
 	    todo_colour(TODO_ROLE_TEXT), todo_colour(TODO_ROLE_ACCENT), mode,
 	    todo_colour(TODO_ROLE_TEXT_DIM), keys);
@@ -1937,7 +2116,7 @@ todo_side_line_accent(struct client *c)
 
 	if (todo_typing(c))
 		return (1);
-	return (todo_project_id(c->session, &project_id) && !todo_ops(c) &&
+	return (todo_project_id(c->session, &project_id) &&
 	    c->todo_column == TODO_COLUMNS - 1);
 }
 
@@ -2050,7 +2229,8 @@ todo_project_id_by_name(const char *name, int64_t *project_id)
 	if (name == NULL)
 		return (0);
 	RB_FOREACH(p, todo_projects, &todo_projects) {
-		if (p->name != NULL && strcmp(p->name, name) == 0) {
+		if (!p->archived && p->name != NULL &&
+		    strcmp(p->name, name) == 0) {
 			*project_id = p->project_id;
 			return (1);
 		}
@@ -2063,7 +2243,8 @@ todo_project_is_named(int64_t project_id, const char *name)
 {
 	struct todo_project	*p;
 
-	if (name == NULL || (p = todo_find_project(project_id)) == NULL)
+	if (name == NULL || (p = todo_find_project(project_id)) == NULL ||
+	    p->archived)
 		return (0);
 	return (p->name != NULL && strcmp(p->name, name) == 0);
 }
@@ -2074,7 +2255,7 @@ todo_find_project_dir(const char *dir)
 	struct todo_project	*p;
 
 	RB_FOREACH(p, todo_projects, &todo_projects) {
-		if (p->dir != NULL && strcmp(p->dir, dir) == 0)
+		if (p->dir != NULL && !p->archived && strcmp(p->dir, dir) == 0)
 			return (p);
 	}
 	return (NULL);
@@ -2133,12 +2314,17 @@ todo_project_update(struct json_node *project)
 	struct todo_switch	*ts, *ts1;
 	const char		*name, *dir;
 	char			*name_copy, *dir_copy;
-	int64_t			 id;
+	int64_t			 id, position;
+	int			 archived;
 
 	if (json_find_number(project, "id", &id, NULL) != 0 ||
 	    json_find_string(project, "name", &name, NULL) != 0 ||
 	    json_find_string(project, "dir", &dir, NULL) != 0)
 		return;
+	if (json_find_number(project, "position", &position, NULL) != 0)
+		position = 0;
+	if (json_find_boolean(project, "archived", &archived, NULL) != 0)
+		archived = 0;
 	name_copy = json_decode_string(name);
 	dir_copy = json_decode_string(dir);
 
@@ -2147,6 +2333,13 @@ todo_project_update(struct json_node *project)
 	p->name = name_copy;
 	free(p->dir);
 	p->dir = dir_copy;
+	p->position = position;
+	p->archived = archived;
+	if (archived) {
+		if (todo_project_session(id) != NULL)
+			todo_close_session_soon(id);
+		return;
+	}
 
 	s = todo_ensure_session(id, p->name, p->dir);
 	if (s == NULL)
@@ -2164,15 +2357,15 @@ todo_project_update(struct json_node *project)
 static struct session *
 todo_first_project_session(void)
 {
-	struct todo_project	*p;
-	struct session		*s;
+	struct todo_project	**list;
+	struct session		*s = NULL;
+	u_int			  n, i;
 
-	RB_FOREACH(p, todo_projects, &todo_projects) {
-		if (p->name != NULL && *p->name != '\0' &&
-		    (s = todo_project_session(p->project_id)) != NULL)
-			return (s);
-	}
-	return (NULL);
+	n = todo_ordered_projects(&list);
+	for (i = 0; i < n && s == NULL; i++)
+		s = todo_project_session(list[i]->project_id);
+	free(list);
+	return (s);
 }
 
 static int
@@ -2270,12 +2463,14 @@ static struct todo_choice *
 todo_choices(u_int *count)
 {
 	struct todo_choice	*list = NULL, *tch;
-	struct todo_project	*p;
+	struct todo_project	*p, **projects;
 	struct todo_candidate	*tc;
-	u_int			 n = 0, i;
+	u_int			 n = 0, i, nprojects;
 
-	RB_FOREACH(p, todo_projects, &todo_projects) {
-		if (p->name == NULL || p->dir == NULL)
+	nprojects = todo_ordered_projects(&projects);
+	for (i = 0; i < nprojects; i++) {
+		p = projects[i];
+		if (p->dir == NULL)
 			continue;
 		list = xreallocarray(list, n + 1, sizeof *list);
 		tch = &list[n++];
@@ -2283,6 +2478,7 @@ todo_choices(u_int *count)
 		tch->name = xstrdup(p->name);
 		tch->dir = xstrdup(p->dir);
 	}
+	free(projects);
 	for (i = 0; i < todo_candidate_count; i++) {
 		tc = &todo_candidates[i];
 		if (todo_find_project_dir(tc->dir) != NULL)
@@ -2454,8 +2650,8 @@ todo_open_picker(struct client *c)
 	c->references++;
 	pd->dirs = dirs;
 	pd->n = n;
-	amux_dialog_open(c, "プロジェクトを開く", rows, n, todo_picker_callback,
-	    pd);
+	amux_dialog_open(c, "プロジェクトを開く", rows, n, MENU_FILTER, 0,
+	    todo_picker_callback, pd);
 	for (i = 0; i < n; i++)
 		free(rows[i]);
 	free(rows);
@@ -2467,7 +2663,7 @@ todo_has_projects(void)
 	struct todo_project	*p;
 
 	RB_FOREACH(p, todo_projects, &todo_projects) {
-		if (p->dir != NULL)
+		if (p->dir != NULL && !p->archived)
 			return (1);
 	}
 	return (0);
@@ -2602,6 +2798,56 @@ todo_card_states_update(int64_t project_id, struct json_node *states)
 	todo_redraw(project_id, 0);
 }
 
+static void
+todo_free_conversations(struct todo_project *p)
+{
+	struct todo_conversation	*tc;
+
+	while ((tc = TAILQ_FIRST(&p->conversations)) != NULL) {
+		TAILQ_REMOVE(&p->conversations, tc, entry);
+		free(tc->session_id);
+		free(tc->title);
+		free(tc);
+	}
+}
+
+static void
+todo_conversations_update(int64_t project_id, struct json_node *array)
+{
+	struct todo_project		*p = todo_project_get(project_id);
+	struct todo_conversation	*tc;
+	struct json_node		*node;
+	const char			*kind, *session_id, *title;
+	int64_t				 number, created_at;
+	u_int				 i;
+
+	todo_free_conversations(p);
+	for (node = json_array_first(array); node != NULL;
+	    node = json_array_next(node)) {
+		if (json_find_string(node, "kind", &kind, NULL) != 0 ||
+		    json_find_number(node, "number", &number, NULL) != 0 ||
+		    json_find_string(node, "session_id", &session_id,
+		    NULL) != 0 ||
+		    json_find_number(node, "created_at", &created_at,
+		    NULL) != 0)
+			continue;
+		for (i = 0; i < nitems(todo_card_kind_names); i++) {
+			if (strcmp(kind, todo_card_kind_names[i]) == 0)
+				break;
+		}
+		if (i == nitems(todo_card_kind_names))
+			continue;
+		tc = xcalloc(1, sizeof *tc);
+		tc->kind = i;
+		tc->number = number;
+		tc->session_id = json_decode_string(session_id);
+		if (json_find_string(node, "title", &title, NULL) == 0)
+			tc->title = json_decode_string(title);
+		tc->created_at = created_at;
+		TAILQ_INSERT_TAIL(&p->conversations, tc, entry);
+	}
+}
+
 /* Drop the states of cards that amux-github no longer has on the board. */
 static void
 todo_prune_card_states(int64_t project_id)
@@ -2630,7 +2876,8 @@ todo_handle_line(const char *line)
 	const char		*event;
 	int64_t			 project_id;
 
-	if ((root = json_parse(line, NULL)) == NULL)
+	/* A conversation's title is null until its first prompt. */
+	if ((root = json_parse_extended(line, NULL)) == NULL)
 		return;
 
 	if (json_find_string(root, "event", &event, NULL) == 0) {
@@ -2660,7 +2907,12 @@ todo_handle_line(const char *line)
 		    NULL) == 0 &&
 		    json_find_array(root, "states", &array, NULL) == 0) {
 			todo_card_states_update(project_id, array);
-		}
+		} else if (strcmp(event, "conversations") == 0 &&
+		    json_find_number(root, "project_id", &project_id,
+		    NULL) == 0 &&
+		    json_find_array(root, "conversations", &array,
+		    NULL) == 0)
+			todo_conversations_update(project_id, array);
 	} else if (json_find_object(root, "project", &project, NULL) == 0) {
 		todo_project_update(project);
 		todo_redraw(0, 1);
@@ -2732,6 +2984,7 @@ todo_connect(void)
 		goto fail_free;
 	}
 	bufferevent_enable(todo_event, EV_READ|EV_WRITE);
+	todo_helper_pid = -1;
 	todo_send("{\"op\":\"subscribe\"}\n");
 	todo_flush_projects();
 
@@ -2748,6 +3001,8 @@ static void
 todo_retry_callback(__unused int fd, __unused short events, __unused void *data)
 {
 	todo_connect();
+	if (todo_event == NULL)
+		todo_helper_pid = todo_spawn_helper("amux-todo");
 }
 
 static void
@@ -2767,6 +3022,8 @@ todo_settings_defaults(void)
 	}
 	todo_settings.width_percent = TODO_WIDTH_DEFAULT;
 	todo_settings.agent = TODO_AGENT_CLAUDE;
+	free(todo_settings.theme);
+	todo_settings.theme = NULL;
 }
 
 static void
@@ -2805,6 +3062,10 @@ todo_settings_parse(struct json_node *root)
 	if (json_find_number(root, "todo_width_percent", &width, NULL) == 0 &&
 	    width >= 1 && width <= 100)
 		todo_settings.width_percent = (u_int)width;
+	if (json_find_string(root, "theme", &value, NULL) == 0) {
+		free(todo_settings.theme);
+		todo_settings.theme = json_decode_string(value);
+	}
 	if (json_find_string(root, "agent", &value, NULL) == 0) {
 		for (i = 0; i < TODO_AGENT_COUNT; i++) {
 			if (strcmp(value, todo_agent_names[i]) == 0) {
@@ -2913,7 +3174,7 @@ todo_theme_parse(struct json_node *root)
 	}
 }
 
-static char *
+char *
 todo_read_file(const char *path)
 {
 	FILE	*f;
@@ -2936,14 +3197,17 @@ todo_read_file(const char *path)
 	return (input);
 }
 
-static int
+int
 todo_write_file(const char *path, const char *data)
 {
 	FILE	*f;
 	size_t	 len = strlen(data);
-	char	*tmp;
+	char	*tmp, real[PATH_MAX];
 	int	 error;
 
+	/* A symlinked file, from dotfiles say, is written through the link. */
+	if (realpath(path, real) != NULL)
+		path = real;
 	/* Write beside it and rename, so a failed write keeps the old file. */
 	xasprintf(&tmp, "%s.amux", path);
 	if ((f = fopen(tmp, "wb")) == NULL) {
@@ -2985,17 +3249,15 @@ todo_make_dir(const char *path)
  * that cannot be read, keeps the default and is reported once.
  */
 static void
-todo_theme_load(struct client *c, struct json_node *root)
+todo_theme_load(struct client *c)
 {
 	const char		*home = find_home();
-	const char		*name;
+	const char		*name = todo_settings.theme;
 	struct json_node	*theme;
 	char			*path, *input;
 	int			 builtin;
 
-	if (home == NULL ||
-	    json_find_string(root, "theme", &name, NULL) != 0 ||
-	    *name == '\0')
+	if (home == NULL || name == NULL || *name == '\0')
 		return;
 	builtin = todo_theme_builtin(name);
 	xasprintf(&path, "%s/.config/amux/themes/%s.json", home, name);
@@ -3070,6 +3332,19 @@ todo_bind_keys(void)
 	}
 }
 
+/* Drop the theme names kept for the theme row; the next Enter reads them. */
+static void
+todo_theme_names_free(void)
+{
+	u_int	i;
+
+	for (i = 0; i < todo_theme_count; i++)
+		free(todo_theme_list[i]);
+	free(todo_theme_list);
+	todo_theme_list = NULL;
+	todo_theme_count = 0;
+}
+
 /*
  * Reload settings.json, removing the previous TODO keys and binding new ones.
  * A problem with the theme is shown to c, when there is one.
@@ -3080,6 +3355,7 @@ todo_reload_settings(struct client *c)
 	struct json_node	*root;
 	char			*input;
 
+	todo_theme_names_free();
 	todo_unbind_keys();
 	todo_settings_defaults();
 	todo_theme_defaults();
@@ -3087,11 +3363,11 @@ todo_reload_settings(struct client *c)
 		root = json_parse(input, NULL);
 		if (root != NULL) {
 			todo_settings_parse(root);
-			todo_theme_load(c, root);
 			json_destroy_node(root);
 		}
 		free(input);
 	}
+	todo_theme_load(c);
 	todo_bind_keys();
 }
 
@@ -3712,8 +3988,7 @@ todo_show_card(struct client *c)
 	    todo_others_typing(s, c))
 		return;
 	found = todo_selected_card(c, &card, &t, &gc);
-	if ((wl = todo_ops_window(c)) == NULL && found)
-		wl = todo_card_window(s, &card, &gc);
+	wl = found ? todo_card_window(s, &card, &gc) : NULL;
 	if (wl == NULL) {
 		if ((wl = todo_view_window(s, c)) == NULL)
 			return;
@@ -3874,7 +4149,9 @@ todo_session_changed(__unused const char *name, struct event_payload *ep,
 	if ((c = event_payload_get_client(ep, "client")) == NULL)
 		return;
 	c->todo_sel_set = 0;
-	c->todo_mode = TODO_MODE_BOARD;
+	/* Settings are not per project: taking one off keeps them open. */
+	if (c->todo_mode != TODO_MODE_SETTINGS)
+		c->todo_mode = TODO_MODE_BOARD;
 	todo_show(c);
 }
 
@@ -3974,33 +4251,97 @@ todo_hook_command(const char *amux, const char *state)
 	return (command);
 }
 
+/*
+ * Claude Code's hooks: the AI state for the card, the first prompt names
+ * the conversation in amux-todo, and SessionStart replaces the window's
+ * conversation when /clear or /resume starts another one. The hook is told
+ * which card it belongs to.
+ */
 static char *
-todo_claude_settings(const char *amux)
+todo_claude_settings(const char *amux, int64_t project_id,
+    const struct todo_card *card)
 {
-	char	*command, *working, *waiting, *replied, *settings;
+	char	*command, *working, *title, *waiting, *stop, *settings;
+	char	*session_set, *session_record;
+	char	*path;
 
 	command = todo_hook_command(amux, "working");
 	working = todo_json_escape(command);
 	free(command);
+	if ((path = todo_helper_path("amux-todo")) == NULL)
+		path = xstrdup("amux-todo");
+	xasprintf(&command, "'%s' conversation-title %lld %s %lld || true", path,
+	    (long long)project_id, todo_card_kind_names[card->kind],
+	    (long long)card->id);
+	free(path);
+	title = todo_json_escape(command);
+	free(command);
+	if ((path = todo_helper_path("amux-todo")) == NULL)
+		path = xstrdup("amux-todo");
+	xasprintf(&command, "'%s' conversation-session %lld %s %lld || true", path,
+	    (long long)project_id, todo_card_kind_names[card->kind],
+	    (long long)card->id);
+	free(path);
+	session_record = todo_json_escape(command);
+	free(command);
+	xasprintf(&command,
+	    "if [ -n \"${AMUX_PANE-}\" ] && [ -n \"${AMUX_BIN-}\" ]; then "
+	    "input=$(cat); "
+	    "src=$(printf '%%s\\n' \"$input\" | sed -n "
+	    "'s/.*\"source\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p'); "
+	    "case \"$src\" in startup|clear|resume) "
+	    "new=$(printf '%%s\\n' \"$input\" | sed -n "
+	    "'s/.*\"session_id\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p'); "
+	    "[ -z \"$new\" ] || \"$AMUX_BIN\" set -w -t \"$AMUX_PANE\" "
+	    "@conversation \"$new\" >/dev/null 2>&1;; esac; fi; :");
+	session_set = todo_json_escape(command);
+	free(command);
 	command = todo_hook_command(amux, "waiting");
 	waiting = todo_json_escape(command);
 	free(command);
-	command = todo_hook_command(amux, "replied");
-	replied = todo_json_escape(command);
+	xasprintf(&command, "if grep -q '\"background_tasks\":\\[{'; "
+	    "then s=working; else s=replied; fi; "
+	    "'%s' set -w -t \"$AMUX_PANE\" @ai_state \"$s\"", amux);
+	stop = todo_json_escape(command);
 	free(command);
 
 	xasprintf(&settings,
 	    "{\"hooks\":{"
 	    "\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\","
-	    "\"command\":\"%s\"}]}],"
-	    "\"Notification\":[{\"hooks\":[{\"type\":\"command\","
+	    "\"command\":\"%s\"},{\"type\":\"command\","
+	    "\"command\":\"%s\",\"async\":true}]}],"
+	    "\"SessionStart\":[{\"hooks\":[{\"type\":\"command\","
+	    "\"command\":\"%s\"},{\"type\":\"command\","
+	    "\"command\":\"%s\",\"async\":true}]}],"
+	    "\"Notification\":[{\"matcher\":\"permission_prompt\","
+	    "\"hooks\":[{\"type\":\"command\","
 	    "\"command\":\"%s\"}]}],"
 	    "\"Stop\":[{\"hooks\":[{\"type\":\"command\","
-	    "\"command\":\"%s\"}]}]}}", working, waiting, replied);
+	    "\"command\":\"%s\"}]}]}}", working, title, session_set,
+	    session_record, waiting, stop);
 	free(working);
+	free(title);
+	free(session_set);
+	free(session_record);
 	free(waiting);
-	free(replied);
+	free(stop);
 	return (settings);
+}
+
+/* A random (version 4) UUID, the session id Claude Code is started with. */
+static char *
+todo_uuid(void)
+{
+	u_char	 b[16];
+	char	*out;
+
+	arc4random_buf(b, sizeof b);
+	b[6] = (b[6] & 0x0f) | 0x40;
+	b[8] = (b[8] & 0x3f) | 0x80;
+	xasprintf(&out, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-"
+	    "%02x%02x%02x%02x%02x%02x", b[0], b[1], b[2], b[3], b[4], b[5],
+	    b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+	return (out);
 }
 
 /* A Codex hook that only does anything inside an amux card pane. */
@@ -4188,44 +4529,54 @@ todo_enter(struct client *c, struct winlink *wl)
 	c->todo_window = wl->window->id;
 }
 
-/* A new window for a card: an agent, or a shell when told to. */
+/*
+ * A new window for a card: an agent, or a shell when told to. Claude Code
+ * starts a new conversation with a session id of its own, or resumes the one
+ * given.
+ */
 static struct winlink *
 todo_spawn_card_common(struct session *s, struct client *c,
     struct cmdq_item *item, struct todo_card *card, int shell,
-    enum todo_agent agent, const char *prompt, int detached)
+    enum todo_agent agent, const char *prompt, const char *resume,
+    int detached)
 {
-	struct spawn_context	 sc = { 0 };
-	struct todo_project	*p;
-	struct environ		*env;
-	struct winlink		*wl;
-	int64_t			 project_id;
-	char			*amux, *settings, *extension;
-	char			*cause = NULL, **argv = NULL;
-	u_int			 argc = 0;
+	struct spawn_context		 sc = { 0 };
+	struct todo_project		*p;
+	struct environ			*env;
+	struct winlink			*wl;
+	int64_t				 project_id = 0;
+	char				*amux, *settings, *extension;
+	char				*cause = NULL, **argv = NULL;
+	char				*conversation = NULL;
+	u_int				 argc = 0;
 
+	todo_project_id(s, &project_id);
 	env = environ_create();
 	amux = todo_amux_path();
 	environ_set(env, "AMUX_BIN", 0, "%s", amux);
 	if (!shell) {
 		switch (agent) {
 		case TODO_AGENT_CLAUDE:
-			settings = todo_claude_settings(amux);
+			settings = todo_claude_settings(amux, project_id, card);
+			if (resume != NULL)
+				conversation = xstrdup(resume);
+			else
+				conversation = todo_uuid();
+			argv = xcalloc(8, sizeof *argv);
+			argv[argc++] = xstrdup("claude");
+			argv[argc++] = xstrdup(resume != NULL ? "--resume" :
+			    "--session-id");
+			argv[argc++] = xstrdup(conversation);
+			argv[argc++] = xstrdup("--settings");
+			argv[argc++] = settings;
 			if (prompt != NULL) {
-				argv = xcalloc(5, sizeof *argv);
-				argv[0] = xstrdup("claude");
-				argv[1] = xstrdup(prompt);
-				argv[2] = xstrdup("--settings");
-				argv[3] = settings;
-				argc = 4;
-			} else {
-				argv = xcalloc(4, sizeof *argv);
-				argv[0] = xstrdup("claude");
-				argv[1] = xstrdup("--settings");
-				argv[2] = settings;
-				argc = 3;
+				/* A prompt like "- do it" is not an option. */
+				if (*prompt == '-')
+					argv[argc++] = xstrdup("--");
+				argv[argc++] = xstrdup(prompt);
 			}
 			break;
-		/* Only schedules give a prompt, and they open Claude Code. */
+		/* Only schedules and the API give a prompt, to Claude Code. */
 		case TODO_AGENT_CODEX:
 			todo_codex_hooks(c);
 			argv = xcalloc(2, sizeof *argv);
@@ -4271,15 +4622,23 @@ todo_spawn_card_common(struct session *s, struct client *c,
 		else
 			log_debug("create schedule window failed: %s", cause);
 		free(cause);
+		free(conversation);
 		return (NULL);
 	}
 	options_set_string(wl->window->options, "@card_kind", 0, "%s",
 	    todo_card_kind_names[card->kind]);
 	options_set_string(wl->window->options, "@card_id", 0, "%lld",
 	    (long long)card->id);
+	options_set_string(wl->window->options, "@card_pane", 0, "%u",
+	    wl->window->active->id);
 	if (shell)
 		options_set_string(wl->window->options, "@card_shell", 0, "1");
 	else {
+		if (agent == TODO_AGENT_CLAUDE) {
+			options_set_string(wl->window->options, "@conversation",
+			    0, "%s", conversation);
+			free(conversation);
+		}
 		options_set_string(wl->window->options, "@card_agent", 0, "%s",
 		    todo_agent_names[agent]);
 		/* An agent: a header with the AI mark, agent and title. */
@@ -4305,7 +4664,7 @@ todo_spawn_card(struct client *c, struct cmdq_item *item,
     struct todo_card *card, int shell)
 {
 	return (todo_spawn_card_common(c->session, c, item, card, shell,
-	    todo_settings.agent, NULL, 0));
+	    todo_settings.agent, NULL, NULL, 0));
 }
 
 static struct winlink *
@@ -4313,7 +4672,7 @@ todo_spawn_card_agent(struct client *c, struct cmdq_item *item,
     struct todo_card *card, enum todo_agent agent)
 {
 	return (todo_spawn_card_common(c->session, c, item, card, 0, agent,
-	    NULL, 0));
+	    NULL, NULL, 0));
 }
 
 /* Start a schedule's conversation on a card without switching to it. */
@@ -4330,7 +4689,7 @@ todo_schedule_run(int64_t project_id, int kind, int64_t id,
 	card.kind = (enum todo_card_kind)kind;
 	card.id = id;
 	wl = todo_spawn_card_common(s, NULL, NULL, &card, 0, TODO_AGENT_CLAUDE,
-	    prompt, 1);
+	    prompt, NULL, 1);
 	if (wl == NULL)
 		return (0);
 	options_set_string(wl->window->options, "@schedule_run", 0, "%d",
@@ -4393,53 +4752,10 @@ todo_new(struct client *c, struct cmdq_item *item, int shell)
 		todo_enter(c, wl);
 }
 
-/* The word for a conversation in the operation menu. */
-static const char *
-todo_conversation_name(struct window *w)
-{
-	static const char *names[TODO_AGENT_COUNT][4] = {
-		{ "Claude Code", "Claude Code 作業中", "Claude Code 確認待ち",
-		  "Claude Code 返答済み" },
-		{ "Codex", "Codex 作業中", "Codex 確認待ち", "Codex 返答済み" },
-		{ "Pi", "Pi 作業中", "Pi 確認待ち", "Pi 返答済み" },
-		{ "dsh-tui", "dsh-tui 作業中", "dsh-tui 確認待ち",
-		  "dsh-tui 返答済み" }
-	};
-	const char	*agent, *state;
-	u_int		 i, n = 0;
-
-	if (options_get_only(w->options, "@card_shell") != NULL)
-		return ("シェル");
-	if (options_get_only(w->options, "@card_agent") != NULL) {
-		agent = options_get_string(w->options, "@card_agent");
-		for (i = 0; i < TODO_AGENT_COUNT; i++) {
-			if (strcmp(agent, todo_agent_names[i]) == 0) {
-				n = i;
-				break;
-			}
-		}
-	}
-	if (options_get_only(w->options, "@ai_state") == NULL)
-		return (names[n][0]);
-	state = options_get_string(w->options, "@ai_state");
-	if (strcmp(state, "working") == 0)
-		return (names[n][1]);
-	if (strcmp(state, "waiting") == 0)
-		return (names[n][2]);
-	if (strcmp(state, "replied") == 0)
-		return (names[n][3]);
-	return (names[n][0]);
-}
-
-/*
- * Leave the window the keys are in for the screen it was entered from, or
- * leave the operation menu for the board.
- */
+/* Leave the window the keys are in for the board. */
 static void
 todo_back(struct client *c)
 {
-	if (!todo_typing(c))
-		c->todo_mode = TODO_MODE_BOARD;
 	c->flags &= ~CLIENT_TODO_WINDOW;
 	c->flags |= CLIENT_REDRAWSTATUS;
 	todo_close_gone(c->session);
@@ -4492,280 +4808,195 @@ todo_selected_github(struct client *c, struct github_card *card,
 	    card));
 }
 
-static void
-todo_ops_add(struct todo_ops_row **rows, u_int *n, enum todo_ops_action action,
-    const char *text, key_code key, const char *state, struct winlink *wl)
+/* How long ago, in the words of the action dialog. */
+static char *
+todo_ago(time_t at)
 {
-	struct todo_ops_row	*row;
+	time_t	 d = time(NULL) - at;
+	char	*out;
 
-	*rows = xreallocarray(*rows, *n + 1, sizeof **rows);
-	row = &(*rows)[(*n)++];
-	row->action = action;
-	row->text = text;
-	row->key = key;
-	row->state = state;
-	row->wl = wl;
-	row->agent = TODO_AGENT_COUNT;
-}
-
-static void
-todo_ops_add_agent(struct todo_ops_row **rows, u_int *n,
-    enum todo_agent agent)
-{
-	todo_ops_add(rows, n, TODO_OPS_AGENT, todo_agent_start_text[agent],
-	    todo_agent_keys[agent], NULL, NULL);
-	(*rows)[*n - 1].agent = agent;
-}
-
-/*
- * The card the operation menu is open on. When it is no longer the selected
- * card, because it left the board, the menu closes rather than move to the
- * card that took its place.
- */
-static int
-todo_ops_card(struct client *c, struct todo_card *card, struct todo **tp,
-    struct github_card *gc)
-{
-	if (c->todo_mode != TODO_MODE_OPS || c->session == NULL)
-		return (0);
-	if (todo_selected_card(c, card, tp, gc) &&
-	    (int)card->kind == c->todo_ops_kind && card->id == c->todo_ops_id)
-		return (1);
-	c->todo_mode = TODO_MODE_BOARD;
-	c->flags |= CLIENT_REDRAWSTATUS;
-	return (0);
-}
-
-/* Select a row, keeping its conversation selected if rows move. */
-static void
-todo_ops_select(struct client *c, struct todo_ops_row *rows, u_int row)
-{
-	c->todo_ops_row = row;
-	if (rows[row].action == TODO_OPS_CONVERSATION)
-		c->todo_ops_window = rows[row].wl->window->id;
+	if (d < 60)
+		return (xstrdup("たった今"));
+	if (d < 3600)
+		xasprintf(&out, "%lld分前", (long long)(d / 60));
+	else if (d < 86400)
+		xasprintf(&out, "%lld時間前", (long long)(d / 3600));
+	else if (d < 2 * 86400)
+		out = xstrdup("昨日");
 	else
-		c->todo_ops_window = -1;
+		xasprintf(&out, "%lld日前", (long long)(d / 86400));
+	return (out);
+}
+
+/* The text cut to width cells. */
+static char *
+todo_cut(const char *text, u_int width)
+{
+	struct utf8_data	*ud;
+	u_int			 i, used = 0;
+	char			*out;
+
+	ud = utf8_fromcstr(text);
+	for (i = 0; ud[i].size != 0; i++) {
+		if (used + ud[i].width > width)
+			break;
+		used += ud[i].width;
+	}
+	ud[i].size = 0;
+	out = utf8_tocstr(ud);
+	free(ud);
+	return (out);
+}
+
+/* Newest first; at the same second, open windows by age, then as listed. */
+static int
+todo_dialog_entry_cmp(const void *a0, const void *b0)
+{
+	const struct todo_dialog_entry	*a = a0, *b = b0;
+
+	if (a->at != b->at)
+		return (a->at > b->at ? -1 : 1);
+	if ((a->wl == NULL) != (b->wl == NULL))
+		return (a->wl != NULL ? -1 : 1);
+	if (a->wl != NULL && a->wl->window->id != b->wl->window->id)
+		return (a->wl->window->id > b->wl->window->id ? -1 : 1);
+	return (a->order < b->order ? -1 : (a->order > b->order));
+}
+
+static void
+todo_dialog_add_entry(struct todo_dialog_entry **list, u_int *n,
+    struct todo_conversation *conv, struct winlink *wl, time_t at)
+{
+	struct todo_dialog_entry	*e;
+
+	*list = xreallocarray(*list, *n + 1, sizeof **list);
+	e = &(*list)[*n];
+	e->conv = conv;
+	e->wl = wl;
+	e->at = at;
+	e->order = (*n)++;
 }
 
 /*
- * The selected card's operation menu, shared by drawing and the keys: the
- * GitHub actions and the column's states, a new conversation, the other
- * agents' shortcuts, a shell, then the card's conversations newest first.
+ * A card's conversations, newest first: those amux-todo keeps, a PR's after
+ * them its linked Issues', with their windows if open, then open windows
+ * without one, such as shells.
  */
 static u_int
-todo_ops_rows(struct client *c, struct todo_ops_row **rowsp)
+todo_dialog_entries(struct session *s, struct todo_card *card,
+    const struct github_card *gc, struct todo_dialog_entry **listp)
 {
-	struct todo_ops_row	*rows = NULL;
-	struct todo_card	 card;
-	struct todo		*t;
-	struct github_card	 gc = { 0 };
-	struct winlink		**wlp;
-	const struct todo_state_info *info;
-	const char		**states;
-	u_int			 n = 0, i, count;
+	struct todo_dialog_entry	*list = NULL;
+	struct todo_project		*p = NULL;
+	struct todo_conversation	*tc;
+	struct winlink			**wlp;
+	struct options			*oo;
+	const char			*id;
+	int64_t				 project_id;
+	u_int				 n = 0, count, i, j;
 
-	*rowsp = NULL;
-	if (!todo_ops_card(c, &card, &t, &gc))
-		return (0);
-	if (card.kind != TODO_CARD_TODO) {
-		todo_ops_add(&rows, &n, TODO_OPS_MERGE, "マージ", 'm', NULL,
-		    NULL);
-		todo_ops_add(&rows, &n, TODO_OPS_CLOSE, "クローズ", 'c', NULL,
-		    NULL);
-		todo_ops_add(&rows, &n, TODO_OPS_APPROVE, "Approve", 'a', NULL,
-		    NULL);
-		states = todo_column_states[c->todo_column];
-		for (i = 0; states[i] != NULL; i++) {
-			if ((info = todo_state_find(states[i])) != NULL)
-				todo_ops_add(&rows, &n, TODO_OPS_STATE,
-				    info->text, '1' + i, info->name, NULL);
+	if (todo_project_id(s, &project_id))
+		p = todo_find_project(project_id);
+	if (p != NULL) {
+		TAILQ_FOREACH(tc, &p->conversations, entry) {
+			if (tc->kind == card->kind && tc->number == card->id)
+				todo_dialog_add_entry(&list, &n, tc, NULL,
+				    tc->created_at);
 		}
-		todo_ops_add(&rows, &n, TODO_OPS_STATE, "GitHub に任せる", '0',
-		    NULL, NULL);
+		for (i = 0; card->kind == TODO_CARD_PR && gc != NULL &&
+		    i < gc->nissues; i++) {
+			TAILQ_FOREACH(tc, &p->conversations, entry) {
+				if (tc->kind == TODO_CARD_ISSUE &&
+				    tc->number == gc->issues[i])
+					todo_dialog_add_entry(&list, &n, tc,
+					    NULL, tc->created_at);
+			}
+		}
 	}
-	todo_ops_add(&rows, &n, TODO_OPS_NEW, "新しい会話を始める", 'n', NULL,
-	    NULL);
-	for (i = 0; i < TODO_AGENT_COUNT; i++) {
-		if (i != todo_settings.agent)
-			todo_ops_add_agent(&rows, &n, (enum todo_agent)i);
-	}
-	todo_ops_add(&rows, &n, TODO_OPS_SHELL, "シェルを開く", 's', NULL,
-	    NULL);
-	count = todo_card_windows(c->session, &card, &gc, &wlp);
+	count = todo_card_windows(s, card, gc, &wlp);
 	for (i = 0; i < count; i++) {
-		todo_ops_add(&rows, &n, TODO_OPS_CONVERSATION,
-		    todo_conversation_name(wlp[i]->window), KEYC_NONE, NULL,
-		    wlp[i]);
+		oo = wlp[i]->window->options;
+		id = NULL;
+		if (options_get_only(oo, "@conversation") != NULL)
+			id = options_get_string(oo, "@conversation");
+		for (j = 0; id != NULL && j < n; j++) {
+			if (list[j].wl == NULL &&
+			    strcmp(list[j].conv->session_id, id) == 0)
+				break;
+		}
+		if (id != NULL && j < n)
+			list[j].wl = wlp[i];
+		else {
+			todo_dialog_add_entry(&list, &n, NULL, wlp[i],
+			    wlp[i]->window->creation_time.tv_sec);
+		}
 	}
 	free(wlp);
-	for (i = 0; i < n; i++) {
-		if (rows[i].action == TODO_OPS_CONVERSATION &&
-		    rows[i].wl->window->id == c->todo_ops_window) {
-			c->todo_ops_row = i;
-			break;
-		}
-	}
-	if (c->todo_ops_row >= n)
-		c->todo_ops_row = n - 1;
-	*rowsp = rows;
+	if (n != 0)
+		qsort(list, n, sizeof *list, todo_dialog_entry_cmp);
+	*listp = list;
 	return (n);
 }
 
-/* The conversation the selected row of the operation menu shows, if any. */
-static struct winlink *
-todo_ops_window(struct client *c)
+/* A conversation's row: how long ago, its title and an open one's state. */
+static char *
+todo_dialog_entry_text(struct todo_dialog_entry *e, u_int width)
 {
-	struct todo_ops_row	*rows;
-	struct winlink		*wl = NULL;
-	u_int			 n;
+	struct options	*oo = (e->wl != NULL) ? e->wl->window->options : NULL;
+	const char	*title = "Claude Code", *state = "", *value, *agent;
+	char		*ago, *cut, *out;
+	u_int		 used, i;
 
-	n = todo_ops_rows(c, &rows);
-	if (n != 0 && rows[c->todo_ops_row].action == TODO_OPS_CONVERSATION)
-		wl = rows[c->todo_ops_row].wl;
-	free(rows);
-	return (wl);
-}
-
-/*
- * Draw the operation menu: the card, then a row each, the selected one on the
- * theme's selection background.
- */
-static void
-todo_add_ops(struct evbuffer *buffer, struct client *c, u_int width)
-{
-	struct todo_ops_row	*rows;
-	struct todo_card	 card;
-	struct todo		*t;
-	struct github_card	 gc = { 0 };
-	struct evbuffer		*line;
-	char			*key;
-	u_int			 n, i, first = 0, visible = 0;
-
-	if (!todo_ops_card(c, &card, &t, &gc))
-		return;
-	line = evbuffer_new();
-	if (line == NULL)
-		fatalx("out of memory");
-	if (card.kind == TODO_CARD_TODO)
-		todo_add_escaped(line, t->title);
-	else {
-		evbuffer_add_printf(line, "%s #%lld ", gc.is_pr ? "PR" : "Issue",
-		    (long long)gc.number);
-		todo_add_escaped(line, gc.title);
-	}
-	todo_add_formatted(buffer, line, width);
-	evbuffer_free(line);
-
-	n = todo_ops_rows(c, &rows);
-	if (status_side_rows(c) > 1)
-		visible = status_side_rows(c) - 1;
-	if (visible != 0 && c->todo_ops_row >= visible)
-		first = c->todo_ops_row - visible + 1;
-	for (i = first; i < n && i - first < visible; i++) {
-		evbuffer_add(buffer, "#[nl]", strlen("#[nl]"));
-		if (i == c->todo_ops_row)
-			evbuffer_add_printf(buffer, "#[bg=%s]",
-			    todo_colour(TODO_ROLE_SELECTION_BG));
-		line = evbuffer_new();
-		if (line == NULL)
-			fatalx("out of memory");
-		if (rows[i].key == KEYC_NONE)
-			key = xstrdup(" ");
-		else
-			key = xstrdup(key_string_lookup_key(rows[i].key, 0));
-		evbuffer_add_printf(line, " %s  ", key);
-		free(key);
-		todo_add_escaped(line, rows[i].text);
-		todo_add_formatted(buffer, line, width);
-		evbuffer_free(line);
-		if (i == c->todo_ops_row)
-			evbuffer_add(buffer, "#[default]", strlen("#[default]"));
-	}
-	free(rows);
-}
-
-/*
- * Open the operation menu on the selected card, on its newest conversation so
- * the right side keeps showing what the board showed.
- */
-static void
-todo_menu(struct client *c)
-{
-	struct todo_ops_row	*rows;
-	struct todo_card	 card;
-	struct todo		*t;
-	struct github_card	 gc = { 0 };
-	u_int			 n, i, row = 0;
-
-	if (!todo_selected_card(c, &card, &t, &gc))
-		return;
-	c->todo_mode = TODO_MODE_OPS;
-	c->todo_ops_kind = card.kind;
-	c->todo_ops_id = card.id;
-	c->todo_ops_row = 0;
-	c->todo_ops_window = -1;
-	n = todo_ops_rows(c, &rows);
-	for (i = 0; i < n; i++) {
-		if (rows[i].action == TODO_OPS_NEW)
-			row = i;
-		if (rows[i].action == TODO_OPS_CONVERSATION) {
-			row = i;
-			break;
+	if (e->conv != NULL && e->conv->title != NULL &&
+	    *e->conv->title != '\0')
+		title = e->conv->title;
+	else if (oo != NULL) {
+		if (options_get_only(oo, "@card_shell") != NULL)
+			title = "シェル";
+		else if (options_get_only(oo, "@card_agent") != NULL) {
+			agent = options_get_string(oo, "@card_agent");
+			for (i = 0; i < TODO_AGENT_COUNT; i++) {
+				if (strcmp(agent, todo_agent_names[i]) == 0) {
+					title = todo_agent_display_names[i];
+					break;
+				}
+			}
 		}
 	}
-	todo_ops_select(c, rows, row);
-	free(rows);
-	c->flags |= CLIENT_REDRAWSTATUS;
-	todo_show_card(c);
-}
-
-/*
- * Run a row. A conversation, new or old, takes the keys and the back keys
- * return here; the GitHub actions and states go back to the board to show
- * the card.
- */
-static void
-todo_ops_run(struct client *c, struct cmdq_item *item, struct todo_ops_row *row)
-{
-	switch (row->action) {
-	case TODO_OPS_MERGE:
-		c->todo_mode = TODO_MODE_BOARD;
-		todo_action(c, "merge");
-		break;
-	case TODO_OPS_CLOSE:
-		c->todo_mode = TODO_MODE_BOARD;
-		todo_action(c, "close");
-		break;
-	case TODO_OPS_APPROVE:
-		c->todo_mode = TODO_MODE_BOARD;
-		todo_action(c, "approve");
-		break;
-	case TODO_OPS_STATE:
-		c->todo_mode = TODO_MODE_BOARD;
-		todo_set_card_state(c, row->state);
-		break;
-	case TODO_OPS_AGENT:
-		todo_new_agent(c, item, row->agent);
-		break;
-	case TODO_OPS_NEW:
-		todo_new(c, item, 0);
-		break;
-	case TODO_OPS_SHELL:
-		todo_new(c, item, 1);
-		break;
-	case TODO_OPS_CONVERSATION:
-		todo_enter(c, row->wl);
-		break;
+	if (oo != NULL && options_get_only(oo, "@ai_state") != NULL) {
+		value = options_get_string(oo, "@ai_state");
+		if (strcmp(value, "working") == 0)
+			state = "作業中";
+		else if (strcmp(value, "waiting") == 0)
+			state = "?確認待ち";
+		else if (strcmp(value, "replied") == 0)
+			state = "✓返答済み";
 	}
-	c->flags |= CLIENT_REDRAWSTATUS;
-	todo_show(c);
+	ago = todo_ago(e->at);
+	/* Cut the title, not the state after it, to fit the dialog. */
+	used = utf8_cstrwidth(ago) + 2;
+	if (*state != '\0')
+		used += 2 + utf8_cstrwidth(state);
+	cut = todo_cut(title, width > used ? width - used : 0);
+	xasprintf(&out, "%s  %s%s%s", ago, cut, *state != '\0' ? "  " : "",
+	    state);
+	free(cut);
+	free(ago);
+	return (out);
 }
 
-/* Whether the client's keys are on the operation menu. */
-int
-todo_ops(struct client *c)
+static void
+todo_dialog_add_row(char ***items, struct todo_dialog_row **rows, u_int *n,
+    char *text, enum todo_dialog_type type)
 {
-	return (c->todo_mode == TODO_MODE_OPS && !todo_typing(c));
+	struct todo_dialog_row	*row;
+
+	*items = xreallocarray(*items, *n + 1, sizeof **items);
+	*rows = xreallocarray(*rows, *n + 1, sizeof **rows);
+	(*items)[*n] = text;
+	row = &(*rows)[(*n)++];
+	memset(row, 0, sizeof *row);
+	row->type = type;
 }
 
 static int
@@ -4780,52 +5011,887 @@ todo_is_action_key(enum todo_action action, key_code key)
 	return (0);
 }
 
-/* Handle a key on the operation menu; other keys go on as on the board. */
+/* Whether the client's keys are on the settings screen. */
 int
-todo_ops_key(struct client *c, struct cmdq_item *item, key_code key)
+todo_ops(struct client *c)
 {
-	struct todo_ops_row	*rows;
-	u_int			 n, i;
-	int			 handled = 1;
+	return (c->todo_mode == TODO_MODE_SETTINGS && !todo_typing(c));
+}
 
+/* Handle a key on the settings screen; other keys go on as on the board. */
+int
+todo_ops_key(struct client *c, __unused struct cmdq_item *item, key_code key)
+{
 	if (!todo_ops(c))
 		return (0);
-	if ((n = todo_ops_rows(c, &rows)) == 0) {
-		todo_show_card(c);
-		return (1);
+	return (todo_settings_key(c, key));
+}
+
+static void
+todo_dialog_free(struct todo_dialog_data *dd)
+{
+	u_int	i;
+
+	for (i = 0; i < dd->n; i++)
+		free(dd->rows[i].session_id);
+	free(dd->rows);
+	free(dd);
+}
+
+/* Enter the conversation of a row: its open window, or resume it. */
+static void
+todo_dialog_conversation(struct client *c, struct cmdq_item *item,
+    struct todo_card *card, struct todo_dialog_row *row)
+{
+	struct session	*s = c->session;
+	struct winlink	*wl;
+	struct options	*oo;
+
+	if (row->session_id == NULL) {
+		wl = winlink_find_by_window_id(&s->windows, row->window);
+		if (wl != NULL)
+			todo_enter(c, wl);
+		return;
 	}
-	if (key == '\033') {
-		c->todo_mode = TODO_MODE_BOARD;
-		c->flags |= CLIENT_REDRAWSTATUS;
-		todo_show_card(c);
-	} else if (todo_is_action_key(TODO_ACTION_DOWN, key)) {
-		if (c->todo_ops_row + 1 < n)
-			todo_ops_select(c, rows, c->todo_ops_row + 1);
-		c->flags |= CLIENT_REDRAWSTATUS;
-		todo_show_card(c);
-	} else if (todo_is_action_key(TODO_ACTION_UP, key)) {
-		if (c->todo_ops_row > 0)
-			todo_ops_select(c, rows, c->todo_ops_row - 1);
-		c->flags |= CLIENT_REDRAWSTATUS;
-		todo_show_card(c);
-	} else if (todo_is_action_key(TODO_ACTION_OPEN, key))
-		todo_ops_run(c, item, &rows[c->todo_ops_row]);
-	else if (todo_is_action_key(TODO_ACTION_RIGHT, key) &&
-	    rows[c->todo_ops_row].action == TODO_OPS_CONVERSATION)
-		todo_ops_run(c, item, &rows[c->todo_ops_row]);
-	else {
-		for (i = 0; i < n; i++) {
-			if (rows[i].key == key)
-				break;
+	RB_FOREACH(wl, winlinks, &s->windows) {
+		oo = wl->window->options;
+		if (options_get_only(oo, "@conversation") != NULL &&
+		    strcmp(options_get_string(oo, "@conversation"),
+		    row->session_id) == 0) {
+			todo_enter(c, wl);
+			return;
 		}
-		if (i == n)
-			handled = 0;
-		else {
-			todo_ops_select(c, rows, i);
-			todo_ops_run(c, item, &rows[i]);
+	}
+	wl = todo_spawn_card_common(s, c, item, card, 0, TODO_AGENT_CLAUDE,
+	    NULL, row->session_id, 0);
+	if (wl != NULL)
+		todo_enter(c, wl);
+}
+
+/*
+ * Run the chosen row on a later queue turn, as the menu key handling still
+ * uses the window a conversation may replace. Only on the card the dialog
+ * was opened on: if it has left the board, nothing happens.
+ */
+static enum cmd_retval
+todo_dialog_run(struct cmdq_item *item, void *data)
+{
+	struct todo_dialog_data	*dd = data;
+	struct todo_dialog_row	*row = &dd->rows[dd->chosen];
+	struct client		*c = dd->c;
+	struct todo_card	 card;
+	struct todo		*t;
+	struct github_card	 gc = { 0 };
+	int64_t			 project_id;
+
+	if ((~c->flags & CLIENT_DEAD) && c->session != NULL &&
+	    todo_project_id(c->session, &project_id) &&
+	    project_id == dd->project_id &&
+	    todo_selected_card(c, &card, &t, &gc) &&
+	    card.kind == dd->card.kind && card.id == dd->card.id) {
+		switch (row->type) {
+		case TODO_DIALOG_NONE:
+			break;
+		case TODO_DIALOG_NEW:
+			todo_new(c, item, 0);
+			break;
+		case TODO_DIALOG_AGENT:
+			todo_new_agent(c, item, row->agent);
+			break;
+		case TODO_DIALOG_SHELL:
+			todo_new(c, item, 1);
+			break;
+		case TODO_DIALOG_CONVERSATION:
+			todo_dialog_conversation(c, item, &card, row);
+			break;
+		case TODO_DIALOG_ALL:
+			todo_dialog_open(c, 1);
+			break;
+		case TODO_DIALOG_ACTION:
+			todo_action(c, row->name);
+			break;
+		case TODO_DIALOG_STATE:
+			todo_set_card_state(c, row->name);
+			break;
 		}
+		c->flags |= CLIENT_REDRAWSTATUS;
+		if (row->type != TODO_DIALOG_ALL)
+			todo_show(c);
+	}
+	server_client_unref(c);
+	todo_dialog_free(dd);
+	return (CMD_RETURN_NORMAL);
+}
+
+/* Called once however the dialog closes: a choice, Escape, or its window. */
+static void
+todo_dialog_callback(__unused struct menu *menu, u_int idx,
+    __unused key_code key, void *data)
+{
+	struct todo_dialog_data	*dd = data;
+	struct client		*c = dd->c;
+
+	c->flags &= ~CLIENT_TODO_DIALOG;
+	c->flags |= CLIENT_REDRAWSTATUS;
+	if (idx != UINT_MAX && (~c->flags & CLIENT_DEAD)) {
+		dd->chosen = idx;
+		cmdq_append(c, cmdq_get_callback(todo_dialog_run, dd));
+		return;
+	}
+	server_client_unref(c);
+	todo_dialog_free(dd);
+}
+
+/*
+ * Open the action dialog on the selected card: its column and state, a new
+ * conversation or shell, the other agents, its conversations (the newest few,
+ * or all), then for an Issue or PR its GitHub actions and its column's states.
+ */
+static void
+todo_dialog_open(struct client *c, int all)
+{
+	static const char		*headings[TODO_COLUMNS] = {
+		"TODO", "実装", "レビュー", "承認済み"
+	};
+	struct todo_dialog_data		*dd;
+	struct todo_dialog_row		*rows = NULL;
+	struct todo_dialog_entry	*list;
+	struct todo_card		 card;
+	struct todo			*t;
+	struct github_card		 gc = { 0 };
+	const struct todo_state_info	*info;
+	const char			*state = NULL, **states;
+	char				**items = NULL, *title, *text;
+	int64_t				 project_id;
+	u_int				 n = 0, count, shown, i, width, wx;
+
+	if (!todo_project_id(c->session, &project_id))
+		return;
+	if (!todo_selected_card(c, &card, &t, &gc))
+		return;
+	if (card.kind == TODO_CARD_TODO) {
+		title = xstrdup(t->title);
+		if (t->status == TODO_STATUS_DOING)
+			state = "作業中";
+		else if (t->status == TODO_STATUS_DONE)
+			state = "完了";
+		else
+			state = "未着手";
+	} else {
+		xasprintf(&title, "#%lld %s", (long long)gc.number, gc.title);
+		info = todo_card_state(c->session, gc.is_pr, gc.number,
+		    gc.state);
+		if (info != NULL)
+			state = info->text;
+	}
+	if (state != NULL)
+		xasprintf(&text, "-%s · %s", headings[c->todo_column], state);
+	else
+		xasprintf(&text, "-%s", headings[c->todo_column]);
+	todo_dialog_add_row(&items, &rows, &n, text, TODO_DIALOG_NONE);
+	todo_dialog_add_row(&items, &rows, &n, xstrdup("新しい会話を始める"),
+	    TODO_DIALOG_NEW);
+	for (i = 0; i < TODO_AGENT_COUNT; i++) {
+		if (i == todo_settings.agent)
+			continue;
+		todo_dialog_add_row(&items, &rows, &n,
+		    xstrdup(todo_agent_start_text[i]), TODO_DIALOG_AGENT);
+		rows[n - 1].agent = (enum todo_agent)i;
+	}
+	todo_dialog_add_row(&items, &rows, &n, xstrdup("シェルを開く"),
+	    TODO_DIALOG_SHELL);
+
+	/* The dialog is as wide as the window less its border. */
+	wx = c->session->curw->window->sx;
+	width = (wx > 6) ? wx - 6 : 1;
+	count = todo_dialog_entries(c->session, &card, &gc, &list);
+	if (count != 0) {
+		todo_dialog_add_row(&items, &rows, &n, xstrdup("-会話"),
+		    TODO_DIALOG_NONE);
+	}
+	shown = count;
+	if (!all && shown > TODO_DIALOG_CONVERSATIONS)
+		shown = TODO_DIALOG_CONVERSATIONS;
+	for (i = 0; i < shown; i++) {
+		todo_dialog_add_row(&items, &rows, &n,
+		    todo_dialog_entry_text(&list[i], width),
+		    TODO_DIALOG_CONVERSATION);
+		if (list[i].conv != NULL) {
+			rows[n - 1].session_id =
+			    xstrdup(list[i].conv->session_id);
+		} else
+			rows[n - 1].window = list[i].wl->window->id;
+	}
+	if (shown < count) {
+		xasprintf(&text, "すべての会話（%u件）…", count);
+		todo_dialog_add_row(&items, &rows, &n, text, TODO_DIALOG_ALL);
+	}
+	free(list);
+
+	if (card.kind != TODO_CARD_TODO) {
+		todo_dialog_add_row(&items, &rows, &n, xstrdup("-操作"),
+		    TODO_DIALOG_NONE);
+		if (card.kind == TODO_CARD_PR) {
+			todo_dialog_add_row(&items, &rows, &n,
+			    xstrdup("Approve"), TODO_DIALOG_ACTION);
+			rows[n - 1].name = "approve";
+			todo_dialog_add_row(&items, &rows, &n,
+			    xstrdup("マージ"), TODO_DIALOG_ACTION);
+			rows[n - 1].name = "merge";
+		}
+		todo_dialog_add_row(&items, &rows, &n, xstrdup("クローズ"),
+		    TODO_DIALOG_ACTION);
+		rows[n - 1].name = "close";
+		states = todo_column_states[c->todo_column];
+		for (i = 0; states[i] != NULL; i++) {
+			if ((info = todo_state_find(states[i])) == NULL)
+				continue;
+			todo_dialog_add_row(&items, &rows, &n,
+			    xstrdup(info->text), TODO_DIALOG_STATE);
+			rows[n - 1].name = info->name;
+		}
+	}
+
+	dd = xcalloc(1, sizeof *dd);
+	dd->c = c;
+	c->references++;
+	dd->card = card;
+	dd->project_id = project_id;
+	dd->rows = rows;
+	dd->n = n;
+	amux_dialog_open(c, title, items, n, MENU_NOMOUSE, 1,
+	    todo_dialog_callback, dd);
+	/* After opening: a dialog it replaced clears the flag as it closes. */
+	c->flags |= (CLIENT_TODO_DIALOG|CLIENT_REDRAWSTATUS);
+	for (i = 0; i < n; i++)
+		free(items[i]);
+	free(items);
+	free(title);
+}
+
+static void
+todo_menu(struct client *c)
+{
+	todo_dialog_open(c, 0);
+}
+
+static void
+todo_settings_add(struct todo_settings_row **rows, u_int *n,
+    enum todo_settings_kind kind, char *label, char *value, u_int index)
+{
+	struct todo_settings_row	*row;
+
+	*rows = xreallocarray(*rows, *n + 1, sizeof **rows);
+	row = &(*rows)[(*n)++];
+	row->kind = kind;
+	row->label = label;
+	row->value = value;
+	row->index = index;
+}
+
+static void
+todo_settings_free(struct todo_settings_row *rows, u_int n)
+{
+	u_int	i;
+
+	for (i = 0; i < n; i++) {
+		free(rows[i].label);
+		free(rows[i].value);
 	}
 	free(rows);
+}
+
+static char *
+todo_action_keys(enum todo_action action)
+{
+	char	*keys = NULL, *next;
+	u_int	 i;
+
+	for (i = 0; i < TODO_KEYS_MAX; i++) {
+		if (todo_settings.keys[action][i] == KEYC_NONE)
+			continue;
+		xasprintf(&next, "%s%s%s", keys == NULL ? "" : keys,
+		    keys == NULL ? "" : " ",
+		    key_string_lookup_key(todo_settings.keys[action][i], 0));
+		free(keys);
+		keys = next;
+	}
+	return (keys == NULL ? xstrdup("") : keys);
+}
+
+/* The rows of a settings category, shared by drawing and the keys. */
+static u_int
+todo_settings_rows(u_int category, struct todo_settings_row **rowsp)
+{
+	struct todo_settings_row	*rows = NULL;
+	const struct todo_key_row	*kr;
+	struct todo_project		**list;
+	const char			*name;
+	char				*label, *value, *dir, *trigger;
+	int				 enabled;
+	u_int				 n = 0, i, count;
+
+	switch (category) {
+	case TODO_SETTINGS_DISPLAY:
+		todo_settings_add(&rows, &n, TODO_SETTINGS_THEME,
+		    xstrdup("テーマ"), xstrdup(todo_theme_current()), 0);
+		xasprintf(&value, "%u%%", todo_settings.width_percent);
+		todo_settings_add(&rows, &n, TODO_SETTINGS_WIDTH,
+		    xstrdup("TODO 欄の幅"), value, 0);
+		break;
+	case TODO_SETTINGS_PROJECTS:
+		count = todo_ordered_projects(&list);
+		for (i = 0; i < count; i++) {
+			dir = todo_short_dir(list[i]->dir == NULL ? "" :
+			    list[i]->dir);
+			xasprintf(&label, "%u  %s  %s", i + 1, list[i]->name,
+			    dir);
+			free(dir);
+			todo_settings_add(&rows, &n, TODO_SETTINGS_PROJECT,
+			    label, NULL, i);
+		}
+		free(list);
+		break;
+	case TODO_SETTINGS_SCHEDULES:
+		for (i = 0; schedule_get(i, &name, &trigger, &enabled) == 0;
+		    i++) {
+			xasprintf(&label, "%s  %s  %s",
+			    enabled ? "ON" : "OFF", name, trigger);
+			free(trigger);
+			todo_settings_add(&rows, &n, TODO_SETTINGS_SCHEDULE,
+			    label, NULL, i);
+		}
+		break;
+	case TODO_SETTINGS_KEYS:
+		for (i = 0; i < nitems(todo_key_rows); i++) {
+			kr = &todo_key_rows[i];
+			if (kr->action == TODO_ACTION_COUNT &&
+			    kr->key == NULL) {
+				todo_settings_add(&rows, &n,
+				    TODO_SETTINGS_HEADING, xstrdup(kr->text),
+				    NULL, i);
+				continue;
+			}
+			if (kr->key != NULL)
+				value = xstrdup(kr->key);
+			else
+				value = todo_action_keys(kr->action);
+			xasprintf(&label, "  %s%*s%s", kr->text,
+			    (int)(20 - utf8_cstrwidth(kr->text)), "", value);
+			free(value);
+			todo_settings_add(&rows, &n, TODO_SETTINGS_KEY, label,
+			    NULL, i);
+		}
+		break;
+	}
+	*rowsp = rows;
+	return (n);
+}
+
+/* Keep the selected row in the list and off the headings. */
+static void
+todo_settings_clamp(struct client *c, struct todo_settings_row *rows, u_int n)
+{
+	u_int	row = c->todo_settings_row;
+
+	if (n == 0) {
+		c->todo_settings_row = 0;
+		return;
+	}
+	if (row >= n)
+		row = n - 1;
+	while (row < n && rows[row].kind == TODO_SETTINGS_HEADING)
+		row++;
+	while (row >= n || rows[row].kind == TODO_SETTINGS_HEADING) {
+		if (row == 0)
+			break;
+		row--;
+	}
+	c->todo_settings_row = row;
+}
+
+/*
+ * Draw the settings screen: the categories on the left, a line, then the
+ * selected category's rows. The selection background is on the side the
+ * keys are on; the category keeps the accent while the keys are on its rows.
+ */
+static void
+todo_add_settings(struct evbuffer *buffer, struct client *c, u_int width)
+{
+	struct todo_settings_row	*rows, *r;
+	struct evbuffer			*line;
+	u_int				 n, i, lines, left, right;
+	u_int				 first = 0;
+	int				 selected;
+
+	n = todo_settings_rows(c->todo_settings_category, &rows);
+	todo_settings_clamp(c, rows, n);
+	if ((lines = status_side_rows(c)) == 0)
+		lines = 1;
+	left = TODO_SETTINGS_LEFT;
+	if (left + 1 > width)
+		left = width - 1;
+	right = width - left - 1;
+	if (c->todo_settings_row >= lines)
+		first = c->todo_settings_row - lines + 1;
+
+	todo_add_fg(buffer, TODO_ROLE_TEXT);
+	for (i = 0; i < lines; i++) {
+		if (i != 0)
+			evbuffer_add(buffer, "#[nl]", strlen("#[nl]"));
+		line = evbuffer_new();
+		if (line == NULL)
+			fatalx("out of memory");
+		if (i < TODO_SETTINGS_COUNT) {
+			selected = (i == c->todo_settings_category);
+			if (selected && !c->todo_settings_right)
+				evbuffer_add_printf(buffer, "#[bg=%s]",
+				    todo_colour(TODO_ROLE_SELECTION_BG));
+			todo_on_selection = selected &&
+			    !c->todo_settings_right;
+			todo_add_fg(line, selected ? TODO_ROLE_ACCENT :
+			    TODO_ROLE_TEXT);
+			evbuffer_add_printf(line, " %s",
+			    todo_settings_categories[i]);
+		}
+		todo_add_formatted(buffer, line, left);
+		evbuffer_drain(line, EVBUFFER_LENGTH(line));
+		todo_on_selection = 0;
+		evbuffer_add(buffer, "#[bg=default]", strlen("#[bg=default]"));
+		todo_add_separator(buffer, 0);
+
+		if (first + i < n) {
+			r = &rows[first + i];
+			selected = (c->todo_settings_right &&
+			    first + i == c->todo_settings_row);
+			if (selected)
+				evbuffer_add_printf(buffer, "#[bg=%s]",
+				    todo_colour(TODO_ROLE_SELECTION_BG));
+			todo_on_selection = selected;
+			todo_add_fg(line, r->kind == TODO_SETTINGS_HEADING ?
+			    TODO_ROLE_TEXT_DIM : TODO_ROLE_TEXT);
+			evbuffer_add(line, " ", 1);
+			todo_add_escaped(line, r->label);
+			if (r->value != NULL) {
+				evbuffer_add(line, "  ‹ ", strlen("  ‹ "));
+				todo_add_escaped(line, r->value);
+				evbuffer_add(line, " ›", strlen(" ›"));
+			}
+		}
+		todo_add_formatted(buffer, line, right);
+		evbuffer_free(line);
+		todo_on_selection = 0;
+		evbuffer_add(buffer, "#[bg=default]", strlen("#[bg=default]"));
+		todo_add_fg(buffer, TODO_ROLE_TEXT);
+	}
+	todo_settings_free(rows, n);
+}
+
+static void
+todo_settings_open(struct client *c)
+{
+	c->todo_mode = TODO_MODE_SETTINGS;
+	c->todo_settings_category = TODO_SETTINGS_DISPLAY;
+	c->todo_settings_row = 0;
+	c->todo_settings_right = 0;
+	c->flags |= CLIENT_REDRAWSTATUS;
+}
+
+static void
+todo_redraw_clients(void)
+{
+	struct client	*c;
+
+	TAILQ_FOREACH(c, &clients, entry) {
+		if (c->session != NULL)
+			server_redraw_client(c);
+	}
+}
+
+/*
+ * Tell the clients on the settings screen why a value could not be saved.
+ * A save runs after the key, so it has no client of its own.
+ */
+void
+todo_settings_message(const char *message)
+{
+	struct client	*c;
+
+	TAILQ_FOREACH(c, &clients, entry) {
+		if (c->session != NULL && c->todo_mode == TODO_MODE_SETTINGS)
+			status_message_set(c, -1, 1, 0, 0, "%s", message);
+	}
+}
+
+static void
+todo_save_soon(int flag)
+{
+	struct timeval	tv = { 0 };
+
+	todo_save_flags |= flag;
+	if (!evtimer_pending(&todo_save_timer, NULL))
+		evtimer_add(&todo_save_timer, &tv);
+}
+
+/* Write what the settings screen changed, keeping the rest of the file. */
+static void
+todo_save_callback(__unused int fd, __unused short events,
+    __unused void *data)
+{
+	const char		*home = find_home();
+	struct json_node	*root;
+	char			*dir, *path, *input, *output, *cause = NULL, *message;
+
+	if (home == NULL)
+		return;
+	xasprintf(&dir, "%s/.config/amux", home);
+	xasprintf(&path, "%s/settings.json", dir);
+	input = todo_read_file(path);
+	if (input == NULL) {
+		if (access(path, F_OK) == 0) {
+			todo_settings_message("settings.json is not readable");
+			goto out;
+		}
+		root = json_parse("{}", NULL);
+	} else {
+		root = json_parse_extended(input, &cause);
+		free(input);
+		if (root == NULL) {
+			xasprintf(&message,
+			    "settings.json is not valid JSON: %s",
+			    cause == NULL ? "" : cause);
+			todo_settings_message(message);
+			free(message);
+			free(cause);
+			goto out;
+		}
+	}
+	if (todo_save_flags & TODO_SAVE_THEME) {
+		json_set_string(root, "theme", todo_theme_current());
+	}
+	if (todo_save_flags & TODO_SAVE_WIDTH) {
+		json_set_number(root, "todo_width_percent",
+		    todo_settings.width_percent);
+	}
+	output = json_to_string_pretty(root);
+	todo_make_dir(dir);
+	if (todo_write_file(path, output) != 0)
+		todo_settings_message("settings.json could not be written");
+	free(output);
+	json_destroy_node(root);
+out:
+	todo_save_flags = 0;
+	free(path);
+	free(dir);
+}
+
+static int
+todo_name_cmp(const void *a, const void *b)
+{
+	return (strcmp(*(char * const *)a, *(char * const *)b));
+}
+
+/* The theme in use: the one settings.json names, or the default. */
+static const char *
+todo_theme_current(void)
+{
+	if (todo_settings.theme == NULL || *todo_settings.theme == '\0')
+		return (TODO_THEME_DEFAULT);
+	return (todo_settings.theme);
+}
+
+/*
+ * The theme names the theme row cycles through: the built-in themes in their
+ * order, then the other theme files by name. Kept between Enters so a key
+ * does not read the folder.
+ */
+static char **
+todo_theme_names(u_int *countp)
+{
+	const char	*home = find_home();
+	struct dirent	*de;
+	DIR		*d;
+	char		*path, **names, *name;
+	size_t		 len;
+	u_int		 n, first, i;
+
+	if (todo_theme_list == NULL) {
+		names = xreallocarray(NULL, nitems(todo_themes),
+		    sizeof *names);
+		for (n = 0; n < nitems(todo_themes); n++)
+			names[n] = xstrdup(todo_themes[n].name);
+		first = n;
+		if (home != NULL) {
+			xasprintf(&path, "%s/.config/amux/themes", home);
+			if ((d = opendir(path)) != NULL) {
+				while ((de = readdir(d)) != NULL) {
+					len = strlen(de->d_name);
+					if (len <= 5 || strcmp(de->d_name +
+					    len - 5, ".json") != 0)
+						continue;
+					name = xstrndup(de->d_name, len - 5);
+					for (i = 0; i < first; i++) {
+						if (strcmp(names[i], name) == 0)
+							break;
+					}
+					if (i < first) {
+						free(name);
+						continue;
+					}
+					names = xreallocarray(names, n + 1,
+					    sizeof *names);
+					names[n++] = name;
+				}
+				closedir(d);
+			}
+			free(path);
+		}
+		qsort(names + first, n - first, sizeof *names, todo_name_cmp);
+		todo_theme_list = names;
+		todo_theme_count = n;
+	}
+	*countp = todo_theme_count;
+	return (todo_theme_list);
+}
+
+/* Use the next theme: the built-in ones, then the theme files by name. */
+static void
+todo_settings_next_theme(struct client *c)
+{
+	const char	*current;
+	char		**names;
+	u_int		 n, i;
+
+	names = todo_theme_names(&n);
+	current = todo_theme_current();
+	for (i = 0; i < n; i++) {
+		if (strcmp(names[i], current) == 0)
+			break;
+	}
+	free(todo_settings.theme);
+	todo_settings.theme = xstrdup(names[i < n ? (i + 1) % n : 0]);
+
+	todo_theme_defaults();
+	todo_theme_load(c);
+	todo_save_soon(TODO_SAVE_THEME);
+	todo_redraw_clients();
+}
+
+/* Use the next wider preset width, back to the narrowest after the widest. */
+static void
+todo_settings_next_width(void)
+{
+	u_int	i;
+
+	for (i = 0; i < nitems(todo_width_presets); i++) {
+		if (todo_width_presets[i] > todo_settings.width_percent)
+			break;
+	}
+	if (i == nitems(todo_width_presets))
+		i = 0;
+	todo_settings.width_percent = todo_width_presets[i];
+	todo_save_soon(TODO_SAVE_WIDTH);
+	recalculate_sizes();
+	todo_redraw_clients();
+}
+
+/* Move the selected project along the project row; amux-todo follows. */
+static void
+todo_settings_move_project(struct client *c, int delta)
+{
+	struct todo_project	**list, *p;
+	struct evbuffer		 *buffer;
+	u_int			  n, i, to;
+
+	n = todo_ordered_projects(&list);
+	i = c->todo_settings_row;
+	if (i >= n || (delta < 0 && i == 0) || (delta > 0 && i + 1 >= n)) {
+		free(list);
+		return;
+	}
+	to = i + delta;
+	p = list[i];
+	list[i] = list[to];
+	list[to] = p;
+
+	buffer = evbuffer_new();
+	if (buffer == NULL)
+		fatalx("out of memory");
+	for (i = 0; i < n; i++) {
+		list[i]->position = i;
+		evbuffer_add_printf(buffer, "%s%lld", i == 0 ? "" : ",",
+		    (long long)list[i]->project_id);
+	}
+	free(list);
+	todo_send("{\"op\":\"set_project_order\",\"project_ids\":[%.*s]}\n",
+	    (int)EVBUFFER_LENGTH(buffer), EVBUFFER_DATA(buffer));
+	evbuffer_free(buffer);
+	c->todo_settings_row = to;
+	todo_redraw(0, 1);
+}
+
+static enum cmd_retval
+todo_close_session_callback(__unused struct cmdq_item *item, void *data)
+{
+	int64_t			*project_id = data;
+	struct todo_project	*p;
+	struct session		*s, *to;
+	struct client		*c;
+
+	p = todo_find_project(*project_id);
+	if (p != NULL && p->archived &&
+	    (s = todo_project_session(*project_id)) != NULL) {
+		if ((to = todo_first_project_session()) != NULL) {
+			TAILQ_FOREACH(c, &clients, entry) {
+				if (c->session == s)
+					server_client_set_session(c, to);
+			}
+		}
+		server_destroy_session(s);
+		session_destroy(s, 1, __func__);
+	}
+	free(project_id);
+	return (CMD_RETURN_NORMAL);
+}
+
+/*
+ * Close a project's session once it is taken off the row, moving its clients
+ * to the first project. Later on the queue, as a key or event handler may
+ * still use the session.
+ */
+static void
+todo_close_session_soon(int64_t project_id)
+{
+	int64_t	*data;
+
+	data = xmalloc(sizeof *data);
+	*data = project_id;
+	cmdq_append(NULL, cmdq_get_callback(todo_close_session_callback, data));
+}
+
+static enum prompt_result
+todo_settings_remove_callback(struct client *c, void *data, const char *s,
+    __unused enum prompt_key_result key)
+{
+	int64_t			*project_id = data;
+	struct todo_project	*p;
+
+	if ((c->flags & CLIENT_DEAD) || s == NULL || s[0] != 'y' ||
+	    (p = todo_find_project(*project_id)) == NULL)
+		return (PROMPT_CLOSE);
+	p->archived = 1;
+	todo_send("{\"op\":\"archive_project\",\"project_id\":%lld}\n",
+	    (long long)*project_id);
+	todo_close_session_soon(*project_id);
+	todo_redraw(0, 1);
+	return (PROMPT_CLOSE);
+}
+
+static void
+todo_settings_remove(struct client *c)
+{
+	struct todo_project	**list;
+	int64_t			 *project_id;
+	char			 *prompt;
+	u_int			  n;
+
+	n = todo_ordered_projects(&list);
+	if (c->todo_settings_row < n) {
+		project_id = xmalloc(sizeof *project_id);
+		*project_id = list[c->todo_settings_row]->project_id;
+		xasprintf(&prompt, "%s を一覧から外す？ 会話も閉じます (y/n) ",
+		    list[c->todo_settings_row]->name);
+		status_prompt_set(c, NULL, prompt, NULL,
+		    todo_settings_remove_callback, free, project_id,
+		    PROMPT_SINGLE, PROMPT_TYPE_COMMAND);
+		free(prompt);
+	}
+	free(list);
+}
+
+static void
+todo_settings_change(struct client *c, struct todo_settings_row *row)
+{
+	switch (row->kind) {
+	case TODO_SETTINGS_THEME:
+		todo_settings_next_theme(c);
+		break;
+	case TODO_SETTINGS_WIDTH:
+		todo_settings_next_width();
+		break;
+	case TODO_SETTINGS_SCHEDULE:
+		schedule_toggle(row->index);
+		break;
+	case TODO_SETTINGS_HEADING:
+	case TODO_SETTINGS_PROJECT:
+	case TODO_SETTINGS_KEY:
+		break;
+	}
+}
+
+/*
+ * Handle a key on the settings screen. On the left, j and k pick a category
+ * and l or Enter go into its rows; on the rows, h comes back and Enter or l
+ * change the row in place.
+ */
+static int
+todo_settings_key(struct client *c, key_code key)
+{
+	struct todo_settings_row	*rows;
+	u_int				 n, row;
+	int				 handled = 1;
+
+	n = todo_settings_rows(c->todo_settings_category, &rows);
+	todo_settings_clamp(c, rows, n);
+	row = c->todo_settings_row;
+	if (key == '\033') {
+		c->todo_mode = TODO_MODE_BOARD;
+		todo_show_card(c);
+	} else if (!c->todo_settings_right) {
+		if (todo_is_action_key(TODO_ACTION_DOWN, key)) {
+			c->todo_settings_category = (c->todo_settings_category +
+			    1) % TODO_SETTINGS_COUNT;
+			c->todo_settings_row = 0;
+		} else if (todo_is_action_key(TODO_ACTION_UP, key)) {
+			c->todo_settings_category = (c->todo_settings_category +
+			    TODO_SETTINGS_COUNT - 1) % TODO_SETTINGS_COUNT;
+			c->todo_settings_row = 0;
+		} else if (todo_is_action_key(TODO_ACTION_RIGHT, key) ||
+		    todo_is_action_key(TODO_ACTION_OPEN, key))
+			c->todo_settings_right = (n != 0);
+		else
+			handled = 0;
+	} else if (n == 0)
+		c->todo_settings_right = 0;
+	else if (todo_is_action_key(TODO_ACTION_DOWN, key)) {
+		while (++row < n && rows[row].kind == TODO_SETTINGS_HEADING)
+			;
+		if (row < n)
+			c->todo_settings_row = row;
+	} else if (todo_is_action_key(TODO_ACTION_UP, key)) {
+		while (row-- > 0 && rows[row].kind == TODO_SETTINGS_HEADING)
+			;
+		if (row < n)
+			c->todo_settings_row = row;
+	} else if (todo_is_action_key(TODO_ACTION_LEFT, key))
+		c->todo_settings_right = 0;
+	else if (todo_is_action_key(TODO_ACTION_RIGHT, key) ||
+	    todo_is_action_key(TODO_ACTION_OPEN, key))
+		todo_settings_change(c, &rows[row]);
+	else if (c->todo_settings_category == TODO_SETTINGS_PROJECTS &&
+	    key == 'J')
+		todo_settings_move_project(c, 1);
+	else if (c->todo_settings_category == TODO_SETTINGS_PROJECTS &&
+	    key == 'K')
+		todo_settings_move_project(c, -1);
+	else if (c->todo_settings_category == TODO_SETTINGS_PROJECTS &&
+	    key == 'd')
+		todo_settings_remove(c);
+	else
+		handled = 0;
+	todo_settings_free(rows, n);
+	if (handled)
+		c->flags |= CLIENT_REDRAWSTATUS;
 	return (handled);
 }
 
@@ -4871,11 +5937,13 @@ todo_set_card_state(struct client *c, const char *state)
 static void
 todo_switch_project(struct client *c, int delta)
 {
-	struct todo_project	*p;
+	struct todo_project	**list;
 	struct todo_switch	*ts, *ts1;
 	struct session		*s, *first = NULL, *prev = NULL;
+	struct session		*to = NULL;
 	int64_t			 project_id;
 	int			 found = 0;
+	u_int			 n, i;
 
 	if (!todo_project_id(c->session, &project_id))
 		return;
@@ -4883,19 +5951,18 @@ todo_switch_project(struct client *c, int delta)
 		if (ts->c == c || (ts->c->flags & CLIENT_DEAD))
 			todo_switch_free(ts);
 	}
-	RB_FOREACH(p, todo_projects, &todo_projects) {
-		if (p->name == NULL || *p->name == '\0')
-			continue;
-		if ((s = todo_project_session(p->project_id)) == NULL)
+	n = todo_ordered_projects(&list);
+	for (i = 0; i < n; i++) {
+		if ((s = todo_project_session(list[i]->project_id)) == NULL)
 			continue;
 		if (found && delta > 0) {
-			server_client_set_session(c, s);
-			return;
+			to = s;
+			break;
 		}
-		if (p->project_id == project_id) {
+		if (list[i]->project_id == project_id) {
 			if (delta < 0 && prev != NULL) {
-				server_client_set_session(c, prev);
-				return;
+				to = prev;
+				break;
 			}
 			found = 1;
 		}
@@ -4903,11 +5970,11 @@ todo_switch_project(struct client *c, int delta)
 			first = s;
 		prev = s;
 	}
-	if (!found)
-		return;
-	s = (delta > 0) ? first : prev;
-	if (s != c->session)
-		server_client_set_session(c, s);
+	free(list);
+	if (to == NULL && found)
+		to = (delta > 0) ? first : prev;
+	if (to != NULL && to != c->session)
+		server_client_set_session(c, to);
 }
 
 static void
@@ -4928,9 +5995,11 @@ cmd_todo_exec(struct cmd *self, struct cmdq_item *item)
 	struct client	*c = cmdq_get_client(item);
 	const char	*action, *state;
 
+	action = args_string(args, 0);
+	if (strcmp(action, "list") == 0 || strcmp(action, "show") == 0)
+		return (api_exec(item, "todo", args));
 	if (c == NULL || c->session == NULL)
 		return (CMD_RETURN_NORMAL);
-	action = args_string(args, 0);
 	if (strcmp(action, "down") == 0)
 		todo_move(c, 0, 1);
 	else if (strcmp(action, "up") == 0)
@@ -4959,6 +6028,8 @@ cmd_todo_exec(struct cmd *self, struct cmdq_item *item)
 		todo_switch_project(c, 1);
 	else if (strcmp(action, "quit") == 0)
 		server_client_detach(c, MSG_DETACH);
+	else if (strcmp(action, "settings") == 0)
+		todo_settings_open(c);
 	else if (strcmp(action, "new") == 0)
 		todo_new(c, item, 0);
 	else if (strcmp(action, "shell") == 0)
@@ -4986,50 +6057,872 @@ const struct cmd_entry cmd_todo_entry = {
 	.description = "Control the TODO side status.",
 	.alias = NULL,
 
-	.args = { "", 1, 2, NULL },
-	.usage = "action [state]",
+	.args = { "", 1, -1, NULL },
+	.usage = "action [state] | list | show id [--json]",
 
 	.flags = 0,
 	.exec = cmd_todo_exec
 };
 
 static char *
-todo_server_path(void)
+todo_helper_path(const char *name)
 {
-	char	*path;
+	const char	*path, *look;
+	char		*copy, *dir, *next;
+	char		*program;
 
-	if ((path = todo_sibling_path("amux-todo")) != NULL)
-		return (path);
-	return (xstrdup("amux-todo"));
+	if ((program = todo_sibling_path(name)) != NULL)
+		return (program);
+
+	path = getenv("PATH");
+	if (path == NULL)
+		return (NULL);
+	copy = xstrdup(path);
+	for (dir = copy; (next = strsep(&dir, ":")) != NULL; ) {
+		look = next;
+		if (*look == '\0')
+			look = ".";
+		xasprintf(&program, "%s/%s", look, name);
+		if (access(program, X_OK) == 0) {
+			free(copy);
+			return (program);
+		}
+		free(program);
+	}
+	free(copy);
+	return (NULL);
 }
 
-static void
-todo_spawn_server(void)
+/*
+ * Not a job, so that job_kill_all leaves it running for the other amux
+ * servers in this HOME; it ends by itself when the last one disconnects.
+ */
+pid_t
+todo_spawn_helper(const char *name)
 {
-	char	*path;
-	char	*argv[3];
+	char	*program;
+	pid_t	 pid;
 
-	path = todo_server_path();
-	argv[0] = path;
-	argv[1] = (char *)"serve";
-	argv[2] = NULL;
-	if (job_run(NULL, 2, argv, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-	    JOB_NOWAIT, -1, -1) == NULL)
-		log_debug("could not start amux-todo");
-	free(path);
+	if ((program = todo_helper_path(name)) == NULL)
+		return (-1);
+	switch (pid = fork()) {
+	case -1:
+		log_debug("could not start %s", name);
+		break;
+	case 0:
+		closefrom(STDERR_FILENO + 1);
+		execl(program, program, "serve", (char *)NULL);
+		_exit(127);
+	}
+	free(program);
+	return (pid);
+}
+
+/*
+ * A helper this server started but never reached was never subscribed, so it
+ * would not see a last disconnect and end by itself.
+ */
+void
+todo_stop(void)
+{
+	if (todo_helper_pid != -1)
+		kill(todo_helper_pid, SIGTERM);
 }
 
 void
 todo_start(void)
 {
 	evtimer_set(&todo_retry, todo_retry_callback, NULL);
+	evtimer_set(&todo_save_timer, todo_save_callback, NULL);
 	todo_reload_settings(NULL);
-	todo_spawn_server();
-	todo_connect();
+	todo_retry_callback(-1, 0, NULL);
 	events_add_sink("client-session-changed", todo_session_changed, NULL);
 	events_add_sink("client-session-changed", todo_start_callback, NULL);
 	evtimer_set(&todo_reshow_timer, todo_reshow_callback, NULL);
 	evtimer_set(&todo_spin_timer, todo_spin_callback, NULL);
 	events_add_sink("window-unlinked", todo_reshow_soon, NULL);
 	events_add_sink("window-resized", todo_reshow_soon, NULL);
+}
+
+static const char *todo_api_columns[TODO_COLUMNS] = {
+	"todo",
+	"implementation",
+	"review",
+	"approved"
+};
+
+static struct todo_project *
+todo_api_find_project(const char *value)
+{
+	struct todo_project	*p;
+	char			 id[32];
+
+	RB_FOREACH(p, todo_projects, &todo_projects) {
+		if (p->name == NULL || p->dir == NULL)
+			continue;
+		xsnprintf(id, sizeof id, "%lld", (long long)p->project_id);
+		if (strcmp(p->name, value) == 0 || strcmp(id, value) == 0)
+			return (p);
+	}
+	return (NULL);
+}
+
+/* A project's name from its name or id. */
+int
+todo_api_project_name(const char *value, const char **name)
+{
+	struct todo_project	*p;
+
+	if ((p = todo_api_find_project(value)) == NULL)
+		return (0);
+	*name = p->name;
+	return (1);
+}
+
+/* The project --project names; NULL after an error. */
+static struct todo_project *
+todo_api_project(struct cmdq_item *item, struct api_call *call)
+{
+	const char		*value = api_get(call, "--project");
+	struct todo_project	*p;
+
+	if ((p = todo_api_find_project(value)) == NULL) {
+		api_error(item, call, "project_not_found", "no project: %s",
+		    value);
+	}
+	return (p);
+}
+
+static void
+todo_api_add_project(struct evbuffer *evb, struct todo_project *p, int full)
+{
+	evbuffer_add_printf(evb, "{\"id\":\"%lld\",\"name\":",
+	    (long long)p->project_id);
+	api_string(evb, p->name);
+	if (full) {
+		evbuffer_add(evb, ",\"workspace\":", 13);
+		api_string(evb, p->dir);
+	}
+	evbuffer_add(evb, "}", 1);
+}
+
+static void
+todo_api_add_ai(struct evbuffer *evb, struct window *w)
+{
+	const char	*state = NULL;
+
+	if (w != NULL && options_get_only(w->options, "@ai_state") != NULL) {
+		state = options_get_string(w->options, "@ai_state");
+		if (strcmp(state, "waiting") == 0)
+			state = "needs_confirmation";
+		else if (strcmp(state, "replied") == 0)
+			state = "done";
+		else if (strcmp(state, "working") != 0)
+			state = NULL;
+	}
+	if (state == NULL) {
+		evbuffer_add(evb, "null", 4);
+		return;
+	}
+	evbuffer_add_printf(evb, "{\"state\":\"%s\",\"session_id\":\"@%u\"}",
+	    state, w->id);
+}
+
+static int
+todo_api_is_session(struct window *w, struct todo_card *card)
+{
+	return (todo_window_card(w, card) &&
+	    options_get_only(w->options, "@card_shell") == NULL);
+}
+
+static void
+todo_api_add_screen(struct evbuffer *evb, struct window_pane *wp)
+{
+	struct grid	*gd = wp->base.grid;
+	struct evbuffer	*screen;
+	char		*line;
+	u_int		 i;
+
+	screen = evbuffer_new();
+	for (i = 0; i < gd->sy; i++) {
+		line = grid_string_cells(gd, 0, gd->hsize + i,
+		    screen_size_x(&wp->base), NULL, GRID_STRING_TRIM_SPACES,
+		    &wp->base);
+		evbuffer_add_printf(screen, "%s\n", line);
+		free(line);
+	}
+	evbuffer_add(screen, "", 1);
+	api_string(evb, EVBUFFER_DATA(screen));
+	evbuffer_free(screen);
+}
+
+/*
+ * Find a card by number. An Issue folded into a PR is found through the PR's
+ * issues; the PR's title and column stand in because its own card is gone.
+ */
+static int
+todo_api_github_find(struct session *s, int is_pr, int64_t number,
+    struct github_card *out, u_int *column)
+{
+	struct github_card	 gc;
+	u_int			 c, row, i;
+
+	for (c = 1; c < TODO_COLUMNS; c++) {
+		for (row = 0; github_card_at(s, c, row, &gc); row++) {
+			if (gc.is_pr != is_pr || gc.number != number)
+				continue;
+			*out = gc;
+			*column = c;
+			return (1);
+		}
+	}
+	if (is_pr)
+		return (0);
+	for (c = 1; c < TODO_COLUMNS; c++) {
+		for (row = 0; github_card_at(s, c, row, &gc); row++) {
+			if (!gc.is_pr)
+				continue;
+			for (i = 0; i < gc.nissues; i++) {
+				if (gc.issues[i] != number)
+					continue;
+				*out = gc;
+				out->is_pr = 0;
+				out->number = number;
+				*column = c;
+				return (1);
+			}
+		}
+	}
+	return (0);
+}
+
+/* The pane the conversation was started in; NULL once it has closed. */
+static struct window_pane *
+todo_api_card_pane(struct window *w)
+{
+	const char	*value, *errstr;
+	u_int		 id;
+
+	if (options_get_only(w->options, "@card_pane") == NULL)
+		return (NULL);
+	value = options_get_string(w->options, "@card_pane");
+	id = strtonum(value, 0, UINT_MAX, &errstr);
+	if (errstr != NULL)
+		return (NULL);
+	return (window_pane_find_by_id(id));
+}
+
+static void
+todo_api_add_session(struct evbuffer *evb, struct winlink *wl,
+    struct window_pane *wp)
+{
+	struct window		*w = wl->window;
+	struct todo_project	*p = NULL;
+	struct todo_card	 card;
+	struct github_card	 gc;
+	const char		*title = NULL, *agent = NULL;
+	int64_t			 project_id;
+	u_int			 column;
+
+	todo_window_card(w, &card);
+	if (todo_project_id(wl->session, &project_id))
+		p = todo_find_project(project_id);
+	evbuffer_add_printf(evb, "{\"id\":\"@%u\",\"project\":", w->id);
+	if (p != NULL)
+		todo_api_add_project(evb, p, 0);
+	else
+		evbuffer_add(evb, "null", 4);
+	evbuffer_add_printf(evb, ",\"about\":{\"kind\":\"%s\",",
+	    todo_card_kind_names[card.kind]);
+	if (card.kind == TODO_CARD_TODO) {
+		evbuffer_add_printf(evb, "\"id\":\"%lld\"", (long long)card.id);
+		if (p != NULL)
+			title = todo_todo_title(p->project_id, card.id);
+	} else {
+		evbuffer_add_printf(evb, "\"number\":%lld",
+		    (long long)card.id);
+		if (p != NULL && github_card_find(p->project_id,
+		    card.kind == TODO_CARD_PR, card.id, &gc))
+			title = gc.title;
+		else if (p != NULL && card.kind == TODO_CARD_ISSUE &&
+		    todo_api_github_find(wl->session, 0, card.id, &gc, &column))
+			title = gc.title;
+	}
+	evbuffer_add(evb, ",\"title\":", 9);
+	api_string(evb, title);
+	if (options_get_only(w->options, "@card_agent") != NULL)
+		agent = options_get_string(w->options, "@card_agent");
+	evbuffer_add(evb, "},\"agent\":", 10);
+	api_string(evb, agent);
+	evbuffer_add(evb, ",\"ai\":", 6);
+	todo_api_add_ai(evb, w);
+	evbuffer_add(evb, ",\"can_send\":true,\"can_stop\":true", 32);
+	if (wp != NULL) {
+		evbuffer_add(evb, ",\"screen\":", 10);
+		todo_api_add_screen(evb, wp);
+	}
+	evbuffer_add(evb, "}", 1);
+}
+
+static void
+todo_api_add_text(struct evbuffer *text, const char *fmt, ...)
+{
+	va_list	ap;
+
+	if (EVBUFFER_LENGTH(text) != 0)
+		evbuffer_add(text, "\n", 1);
+	va_start(ap, fmt);
+	evbuffer_add_vprintf(text, fmt, ap);
+	va_end(ap);
+}
+
+/* The card's conversations, newest first. */
+static void
+todo_api_add_sessions(struct evbuffer *evb, struct session *s,
+    struct todo_card *card, const struct github_card *gc)
+{
+	struct winlink		**wlp;
+	struct todo_card	 card1;
+	u_int			 i, n = 0;
+	int			 comma = 0;
+
+	evbuffer_add(evb, ",\"sessions\":[", 13);
+	if (s != NULL)
+		n = todo_card_windows(s, card, gc, &wlp);
+	for (i = 0; i < n; i++) {
+		if (!todo_api_is_session(wlp[i]->window, &card1))
+			continue;
+		if (comma)
+			evbuffer_add(evb, ",", 1);
+		todo_api_add_session(evb, wlp[i], NULL);
+		comma = 1;
+	}
+	if (n != 0)
+		free(wlp);
+	evbuffer_add(evb, "]", 1);
+}
+
+static void
+todo_api_add_todo(struct api_call *call, struct todo_project *p,
+    struct todo *t, int show)
+{
+	static const char	*statuses[] = { "todo", "implementing", "done" };
+	struct evbuffer		*evb = call->json;
+	struct session		*s = todo_project_session(p->project_id);
+	struct winlink		*wl = NULL;
+	struct todo_card	 card;
+	const char		*status;
+
+	card.kind = TODO_CARD_TODO;
+	card.id = t->id;
+	if ((status = schedule_todo_state(p->project_id, t->id)) == NULL)
+		status = statuses[t->status];
+	if (s != NULL)
+		wl = todo_card_ai_window(s, &card, NULL);
+	evbuffer_add_printf(evb, "{\"id\":\"%lld\",\"project\":",
+	    (long long)t->id);
+	todo_api_add_project(evb, p, 0);
+	evbuffer_add(evb, ",\"title\":", 9);
+	api_string(evb, t->title);
+	evbuffer_add_printf(evb, ",\"board\":{\"column\":\"todo\","
+	    "\"status\":\"%s\"},\"ai\":", status);
+	todo_api_add_ai(evb, wl == NULL ? NULL : wl->window);
+	if (show)
+		todo_api_add_sessions(evb, s, &card, NULL);
+	evbuffer_add(evb, "}", 1);
+	todo_api_add_text(call->text, "%lld\t%s\t%s\t%s", (long long)t->id,
+	    p->name, status, t->title);
+}
+
+static void
+todo_api_add_github(struct api_call *call, struct session *s,
+    struct todo_project *p, struct github_card *gc, u_int column, int show)
+{
+	const struct todo_state_info	*info;
+	struct evbuffer			*evb = call->json;
+	struct winlink			*wl;
+	struct todo_card		 card;
+	const char			*status = NULL;
+
+	card.kind = gc->is_pr ? TODO_CARD_PR : TODO_CARD_ISSUE;
+	card.id = gc->number;
+	info = todo_card_state(s, gc->is_pr, gc->number, gc->state);
+	if (info != NULL)
+		status = info->name;
+	wl = todo_card_ai_window(s, &card, gc);
+	evbuffer_add_printf(evb, "{\"number\":%lld,\"project\":",
+	    (long long)gc->number);
+	todo_api_add_project(evb, p, 0);
+	evbuffer_add(evb, ",\"title\":", 9);
+	api_string(evb, gc->title);
+	evbuffer_add_printf(evb, ",\"board\":{\"column\":\"%s\",\"status\":",
+	    todo_api_columns[column]);
+	api_string(evb, status);
+	evbuffer_add(evb, "},\"ai\":", 7);
+	todo_api_add_ai(evb, wl == NULL ? NULL : wl->window);
+	if (gc->is_pr) {
+		evbuffer_add(evb, ",\"checks\":{\"conflict\":", 22);
+		api_string(evb, gc->conflict);
+		evbuffer_add(evb, ",\"ci\":", 6);
+		api_string(evb, gc->ci);
+		evbuffer_add(evb, "}", 1);
+	}
+	if (show)
+		todo_api_add_sessions(evb, s, &card, gc);
+	evbuffer_add(evb, "}", 1);
+	todo_api_add_text(call->text, "#%lld\t%s\t%s\t%s",
+	    (long long)gc->number, p->name, status == NULL ? "-" : status,
+	    gc->title);
+}
+
+/* List the Issues, including those folded into a PR. */
+static void
+todo_api_list_issues(struct api_call *call, struct session *s,
+    struct todo_project *p, int *comma)
+{
+	struct github_card	 gc, gc1;
+	int64_t			*seen = NULL;
+	u_int			 nseen = 0, c, row, i, j;
+
+	for (c = 1; c < TODO_COLUMNS; c++) {
+		for (row = 0; github_card_at(s, c, row, &gc); row++) {
+			if (gc.is_pr) {
+				for (i = 0; i < gc.nissues; i++) {
+					for (j = 0; j < nseen; j++) {
+						if (seen[j] == gc.issues[i])
+							break;
+					}
+					if (j != nseen)
+						continue;
+					gc1 = gc;
+					gc1.is_pr = 0;
+					gc1.number = gc.issues[i];
+					if ((*comma)++)
+						evbuffer_add(call->json, ",", 1);
+					todo_api_add_github(call, s, p, &gc1, c, 0);
+					seen = xreallocarray(seen, nseen + 1,
+					    sizeof *seen);
+					seen[nseen++] = gc1.number;
+				}
+				continue;
+			}
+			for (j = 0; j < nseen; j++) {
+				if (seen[j] == gc.number)
+					break;
+			}
+			if (j != nseen)
+				continue;
+			if ((*comma)++)
+				evbuffer_add(call->json, ",", 1);
+			todo_api_add_github(call, s, p, &gc, c, 0);
+			seen = xreallocarray(seen, nseen + 1, sizeof *seen);
+			seen[nseen++] = gc.number;
+		}
+	}
+	free(seen);
+}
+
+/* The cards of a kind in --project, or in every project. */
+static void
+todo_api_list(struct cmdq_item *item, struct api_call *call,
+    enum todo_card_kind kind)
+{
+	struct todo_project	*p, *only = NULL;
+	struct session		*s;
+	struct todo		*t;
+	struct github_card	 gc;
+	u_int			 column, row;
+	int			 comma = 0;
+
+	if (api_get(call, "--project") != NULL &&
+	    (only = todo_api_project(item, call)) == NULL)
+		return;
+	evbuffer_add(call->json, "{\"items\":[", 10);
+	RB_FOREACH(p, todo_projects, &todo_projects) {
+		if (p->name == NULL || p->dir == NULL ||
+		    (only != NULL && p != only))
+			continue;
+		s = todo_project_session(p->project_id);
+		if (kind == TODO_CARD_TODO) {
+			TAILQ_FOREACH(t, &p->todos, entry) {
+				if (comma++)
+					evbuffer_add(call->json, ",", 1);
+				todo_api_add_todo(call, p, t, 0);
+			}
+			continue;
+		}
+		if (s == NULL)
+			continue;
+		if (kind == TODO_CARD_ISSUE) {
+			todo_api_list_issues(call, s, p, &comma);
+			continue;
+		}
+		for (column = 1; column < TODO_COLUMNS; column++) {
+			for (row = 0; github_card_at(s, column, row, &gc);
+			    row++) {
+				if (gc.is_pr != (kind == TODO_CARD_PR))
+					continue;
+				if (comma++)
+					evbuffer_add(call->json, ",", 1);
+				todo_api_add_github(call, s, p, &gc, column, 0);
+			}
+		}
+	}
+	evbuffer_add(call->json, "],\"next_cursor\":null}", 21);
+}
+
+static void
+todo_api_show(struct cmdq_item *item, struct api_call *call, int is_pr)
+{
+	struct todo_project	*p;
+	struct session		*s;
+	struct github_card	 gc;
+	const char		*value = api_get(call, "NUMBER"), *errstr;
+	const char		*kind = is_pr ? "pr" : "issue";
+	int64_t			 number;
+	u_int			 column;
+
+	number = strtonum(value, 1, LLONG_MAX, &errstr);
+	if (errstr != NULL) {
+		api_error(item, call, "invalid_argument", "bad number: %s",
+		    value);
+		return;
+	}
+	if ((p = todo_api_project(item, call)) == NULL)
+		return;
+	if ((s = todo_project_session(p->project_id)) != NULL &&
+	    todo_api_github_find(s, is_pr, number, &gc, &column)) {
+		todo_api_add_github(call, s, p, &gc, column, 1);
+		return;
+	}
+	api_error(item, call, is_pr ? "pr_not_found" : "issue_not_found",
+	    "no %s #%lld in %s", kind, (long long)number, p->name);
+}
+
+void
+todo_api_project_list(__unused struct cmdq_item *item, struct api_call *call)
+{
+	struct todo_project	*p;
+	int			 comma = 0;
+
+	evbuffer_add(call->json, "{\"items\":[", 10);
+	RB_FOREACH(p, todo_projects, &todo_projects) {
+		if (p->name == NULL || p->dir == NULL)
+			continue;
+		if (comma++)
+			evbuffer_add(call->json, ",", 1);
+		todo_api_add_project(call->json, p, 1);
+		todo_api_add_text(call->text, "%lld\t%s\t%s",
+		    (long long)p->project_id, p->name, p->dir);
+	}
+	evbuffer_add(call->json, "],\"next_cursor\":null}", 21);
+}
+
+/* The project may be registered later; say what is known now. */
+void
+todo_api_project_add(struct cmdq_item *item, struct api_call *call)
+{
+	struct todo_project	*p;
+	const char		*dir = api_get(call, "DIR"), *name;
+	char			*path;
+
+	if ((path = todo_project_path(cmdq_get_client(item), dir)) == NULL) {
+		api_error(item, call, "invalid_argument",
+		    "no such directory: %s", dir);
+		return;
+	}
+	p = todo_find_project_dir(path);
+	todo_add_project(path);
+	if (call->as_json) {
+		if (p != NULL) {
+			evbuffer_add_printf(call->json, "{\"id\":\"%lld\"",
+			    (long long)p->project_id);
+			name = p->name;
+		} else {
+			evbuffer_add(call->json, "{\"id\":null", 10);
+			name = (name = strrchr(path, '/')) == NULL ? path :
+			    name + 1;
+		}
+		evbuffer_add(call->json, ",\"name\":", 8);
+		api_string(call->json, name);
+		evbuffer_add(call->json, ",\"workspace\":", 13);
+		api_string(call->json, path);
+		evbuffer_add_printf(call->json, ",\"created\":%s}",
+		    p == NULL ? "true" : "false");
+	}
+	free(path);
+}
+
+void
+todo_api_todo_list(struct cmdq_item *item, struct api_call *call)
+{
+	todo_api_list(item, call, TODO_CARD_TODO);
+}
+
+void
+todo_api_todo_show(struct cmdq_item *item, struct api_call *call)
+{
+	struct todo_project	*p;
+	struct todo		*t;
+	const char		*value = api_get(call, "ID"), *errstr;
+	int64_t			 id;
+
+	id = strtonum(value, 1, LLONG_MAX, &errstr);
+	if (errstr == NULL) {
+		RB_FOREACH(p, todo_projects, &todo_projects) {
+			if (p->name == NULL || p->dir == NULL)
+				continue;
+			TAILQ_FOREACH(t, &p->todos, entry) {
+				if (t->id == id) {
+					todo_api_add_todo(call, p, t, 1);
+					return;
+				}
+			}
+		}
+	}
+	api_error(item, call, "todo_not_found", "no TODO: %s", value);
+}
+
+void
+todo_api_issue_list(struct cmdq_item *item, struct api_call *call)
+{
+	todo_api_list(item, call, TODO_CARD_ISSUE);
+}
+
+void
+todo_api_issue_show(struct cmdq_item *item, struct api_call *call)
+{
+	todo_api_show(item, call, 0);
+}
+
+void
+todo_api_pr_list(struct cmdq_item *item, struct api_call *call)
+{
+	todo_api_list(item, call, TODO_CARD_PR);
+}
+
+void
+todo_api_pr_show(struct cmdq_item *item, struct api_call *call)
+{
+	todo_api_show(item, call, 1);
+}
+
+void
+todo_api_session_list(struct cmdq_item *item, struct api_call *call)
+{
+	struct todo_project	*p, *only = NULL;
+	struct session		*s;
+	struct winlink		*wl;
+	struct todo_card	 card;
+	int			 comma = 0;
+
+	if (api_get(call, "--project") != NULL &&
+	    (only = todo_api_project(item, call)) == NULL)
+		return;
+	evbuffer_add(call->json, "{\"items\":[", 10);
+	RB_FOREACH(p, todo_projects, &todo_projects) {
+		if (only != NULL && p != only)
+			continue;
+		if ((s = todo_project_session(p->project_id)) == NULL)
+			continue;
+		RB_FOREACH(wl, winlinks, &s->windows) {
+			if (!todo_api_is_session(wl->window, &card))
+				continue;
+			if (comma++)
+				evbuffer_add(call->json, ",", 1);
+			todo_api_add_session(call->json, wl, NULL);
+			todo_api_add_text(call->text, "@%u\t%s\t%s:%lld",
+			    wl->window->id, p->name,
+			    todo_card_kind_names[card.kind],
+			    (long long)card.id);
+		}
+	}
+	evbuffer_add(call->json, "],\"next_cursor\":null}", 21);
+}
+
+/* The conversation the ID names; NULL after an error. */
+static struct winlink *
+todo_api_session(struct cmdq_item *item, struct api_call *call)
+{
+	const char		*id = api_get(call, "ID");
+	struct window		*w;
+	struct todo_card	 card;
+
+	w = window_find_by_id_str(id);
+	if (w == NULL || !todo_api_is_session(w, &card) ||
+	    TAILQ_EMPTY(&w->winlinks)) {
+		api_error(item, call, "session_not_found",
+		    "no conversation: %s", id);
+		return (NULL);
+	}
+	return (TAILQ_FIRST(&w->winlinks));
+}
+
+/* The pane to send to, or NULL after an error when it has closed. */
+static struct window_pane *
+todo_api_session_pane(struct cmdq_item *item, struct api_call *call,
+    struct winlink *wl)
+{
+	struct window_pane	*wp;
+
+	if ((wp = todo_api_card_pane(wl->window)) == NULL) {
+		api_error(item, call, "session_not_found",
+		    "the pane of conversation %s is gone", api_get(call, "ID"));
+	}
+	return (wp);
+}
+
+void
+todo_api_session_show(struct cmdq_item *item, struct api_call *call)
+{
+	struct winlink		*wl;
+	struct window_pane	*wp;
+
+	if ((wl = todo_api_session(item, call)) == NULL)
+		return;
+	if ((wp = todo_api_session_pane(item, call, wl)) != NULL)
+		todo_api_add_session(call->json, wl, wp);
+}
+
+/* Start Claude Code on a card in the background, like a schedule does. */
+void
+todo_api_session_start(struct cmdq_item *item, struct api_call *call)
+{
+	struct todo_project	*p;
+	struct session		*s;
+	struct winlink		*wl;
+	struct todo_card	 card;
+	struct options		*oo;
+	const char		*about = api_get(call, "--about"), *errstr;
+	const char		*error;
+	char			*kind;
+	u_int			 i;
+
+	kind = xstrndup(about, strcspn(about, ":"));
+	for (i = 0; i < nitems(todo_card_kind_names); i++) {
+		if (strcmp(kind, todo_card_kind_names[i]) == 0)
+			break;
+	}
+	free(kind);
+	errstr = "missing";
+	if (strchr(about, ':') != NULL)
+		card.id = strtonum(strchr(about, ':') + 1, 1, LLONG_MAX,
+		    &errstr);
+	if (i == nitems(todo_card_kind_names) || errstr != NULL) {
+		api_error(item, call, "invalid_argument",
+		    "--about is issue:N, pr:N or todo:ID, not %s", about);
+		return;
+	}
+	card.kind = i;
+	if (call->input == NULL || *call->input == '\0') {
+		api_error(item, call, "missing_argument",
+		    "no message on stdin");
+		return;
+	}
+	if ((p = todo_api_project(item, call)) == NULL)
+		return;
+	if ((s = todo_project_session(p->project_id)) == NULL) {
+		api_error(item, call, "project_not_found",
+		    "project %s has no session", p->name);
+		return;
+	}
+	error = NULL;
+	if (card.kind == TODO_CARD_TODO) {
+		if (todo_todo_title(p->project_id, card.id) == NULL)
+			error = "todo_not_found";
+	} else if (!github_card_exists_project(p->project_id,
+	    card.kind == TODO_CARD_PR, card.id))
+		error = card.kind == TODO_CARD_PR ? "pr_not_found" :
+		    "issue_not_found";
+	if (error != NULL) {
+		api_error(item, call, error, "no %s in %s", about, p->name);
+		return;
+	}
+	wl = todo_spawn_card_common(s, NULL, NULL, &card, 0, TODO_AGENT_CLAUDE,
+	    call->input, NULL, 1);
+	if (wl == NULL) {
+		api_error(item, call, "unexpected", "could not start %s", about);
+		return;
+	}
+	/* Show it working now; Claude Code's hooks take over from here. */
+	oo = wl->window->options;
+	options_set_string(oo, "@ai_state", 0, "working");
+	window_ai_state_changed(oo, s, wl->window, NULL, "working", 1);
+	todo_api_add_session(call->json, wl, NULL);
+	todo_api_add_text(call->text, "@%u", wl->window->id);
+}
+
+/* Type text into a conversation as a paste, then Enter. */
+void
+todo_api_session_send(struct cmdq_item *item, struct api_call *call)
+{
+	struct winlink		*wl;
+	struct window_pane	*wp;
+	const char		*data, *end, *line;
+	char			*cp;
+	size_t			 n;
+	int			 bracket;
+
+	if (call->input == NULL || *call->input == '\0') {
+		api_error(item, call, "missing_argument",
+		    "no message on stdin");
+		return;
+	}
+	if ((wl = todo_api_session(item, call)) == NULL)
+		return;
+	if ((wp = todo_api_session_pane(item, call, wl)) == NULL)
+		return;
+	if (wp->fd != -1 && (~wp->flags & PANE_INPUTOFF)) {
+		bracket = (wp->screen->mode & MODE_BRACKETPASTE);
+		if (bracket)
+			bufferevent_write(wp->event, "\033[200~", 6);
+		data = call->input;
+		end = data + strlen(data);
+		for (;;) {
+			line = memchr(data, '\n', end - data);
+			n = utf8_stravisx(&cp, data,
+			    (line == NULL ? end : line) - data,
+			    VIS_SAFE|VIS_NOSLASH);
+			bufferevent_write(wp->event, cp, n);
+			free(cp);
+			if (line == NULL)
+				break;
+			bufferevent_write(wp->event, "\r", 1);
+			data = line + 1;
+		}
+		if (bracket)
+			bufferevent_write(wp->event, "\033[201~", 6);
+		bufferevent_write(wp->event, "\r", 1);
+	}
+	todo_api_add_session(call->json, wl, NULL);
+	todo_api_add_text(call->text, "@%u", wl->window->id);
+}
+
+/* Escape interrupts the turn; the conversation stays. */
+void
+todo_api_session_stop(struct cmdq_item *item, struct api_call *call)
+{
+	struct winlink		*wl;
+	struct window_pane	*wp;
+	struct options		*oo;
+	struct options_entry	*o;
+	char			*old;
+
+	if ((wl = todo_api_session(item, call)) == NULL)
+		return;
+	if ((wp = todo_api_session_pane(item, call, wl)) == NULL)
+		return;
+	if (wp->fd != -1 && (~wp->flags & PANE_INPUTOFF))
+		bufferevent_write(wp->event, "\033", 1);
+	/* Claude Code runs no hook when interrupted, so clear the state here. */
+	oo = wl->window->options;
+	if ((o = options_get_only(oo, "@ai_state")) != NULL) {
+		old = xstrdup(options_get_string(oo, "@ai_state"));
+		options_remove_or_default(o, NULL, NULL);
+		window_ai_state_changed(oo, wl->session, wl->window, old, NULL,
+		    1);
+		free(old);
+	}
+	todo_api_add_session(call->json, wl, NULL);
+	todo_api_add_text(call->text, "@%u", wl->window->id);
 }

@@ -875,3 +875,308 @@ fn subscriber_gets_card_states_then_changes() {
     let ev = recv_card_states(&mut sub);
     assert_eq!(ev["states"], json!([{"kind": "pr", "number": 31, "state": "fixing"}]), "{ev}");
 }
+
+fn recv_conversations(sub: &mut Conn) -> Value {
+    for _ in 0..20 {
+        let ev = sub.recv();
+        if ev["event"] == "conversations" {
+            return ev;
+        }
+    }
+    panic!("no conversations event");
+}
+
+const S1: &str = "11111111-1111-4111-8111-111111111111";
+const S2: &str = "22222222-2222-4222-8222-222222222222";
+const S3: &str = "33333333-3333-4333-8333-333333333333";
+const S4: &str = "44444444-4444-4444-8444-444444444444";
+
+// The UserPromptSubmit hook amux gives Claude Code for a card's conversation.
+fn prompt_hook(env: &Env, card: &[&str], session_id: &str, prompt: &str) {
+    let mut child = env
+        .command()
+        .arg("conversation-title")
+        .args(card)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = json!({"session_id": session_id, "hook_event_name": "UserPromptSubmit", "prompt": prompt});
+    child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "conversation-title failed");
+    assert!(out.stdout.is_empty(), "the hook's output would be added to the prompt");
+}
+
+// The SessionStart hook amux gives Claude Code when /clear or /resume changes
+// the conversation of a card.
+fn session_start_hook(
+    env: &Env,
+    card: &[&str],
+    session_id: &str,
+    source: &str,
+) -> Output {
+    let mut child = env
+        .command()
+        .arg("conversation-session")
+        .args(card)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = json!({"session_id": session_id, "hook_event_name": "SessionStart", "source": source});
+    child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+#[test]
+fn a_conversation_is_kept_from_its_first_prompt_and_survives_restart() {
+    let env = Env::new("conv");
+    {
+        let mut server = env.start();
+        let mut c = server.connect();
+        let before = now_secs();
+        prompt_hook(&env, &["1", "todo", "4"], S1, "一覧の列幅を直す\n細かい説明");
+        prompt_hook(&env, &["1", "todo", "4"], S1, "二つめの依頼");
+        prompt_hook(&env, &["2", "pr", "7"], S2, "PR を直す");
+
+        let l = c.call(json!({"op": "list_conversations", "project_id": 1}));
+        assert_eq!(l["ok"], true, "{l}");
+        let list = l["conversations"].as_array().unwrap();
+        assert_eq!(list.len(), 1, "only project 1: {l}");
+        let conv = &list[0];
+        assert_eq!(conv["kind"], "todo", "{l}");
+        assert_eq!(conv["number"], 4, "{l}");
+        assert_eq!(conv["session_id"], S1, "{l}");
+        assert_eq!(conv["title"], "一覧の列幅を直す", "named by the first line of the first prompt: {l}");
+        let at = conv["created_at"].as_u64().unwrap();
+        assert!(at >= before && at <= now_secs(), "created when the first prompt came: {l}");
+        thread::sleep(Duration::from_millis(300));
+        server.kill();
+    }
+    let server = env.start();
+    let l = server.connect().call(json!({"op": "list_conversations", "project_id": 2}));
+    let list = l["conversations"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{l}");
+    assert_eq!(list[0]["session_id"], S2, "{l}");
+    assert_eq!(list[0]["title"], "PR を直す", "{l}");
+}
+
+#[test]
+fn session_start_keeps_the_old_conversation_and_records_the_new_one() {
+    let env = Env::new("convsession");
+    let first_at;
+    let new_at;
+    {
+        let mut server = env.start();
+        let mut c = server.connect();
+        prompt_hook(&env, &["1", "todo", "4"], S1, "ログインを直す\n細かい説明");
+        let l = c.call(json!({"op": "list_conversations", "project_id": 1}));
+        first_at = l["conversations"][0]["created_at"].as_u64().unwrap();
+        assert_eq!(l["conversations"][0]["title"], "ログインを直す", "{l}");
+
+        let before = now_secs();
+        let out = session_start_hook(&env, &["1", "todo", "4"], S2, "clear");
+        assert!(out.status.success(), "conversation-session failed: {out:?}");
+        assert!(out.stdout.is_empty(), "the record hook writes nothing to the conversation: {out:?}");
+        let l = c.call(json!({"op": "list_conversations", "project_id": 1}));
+        let list = l["conversations"].as_array().unwrap();
+        assert_eq!(list.len(), 2, "the old and the new conversation are separate rows: {l}");
+        let old = list.iter().find(|v| v["session_id"] == S1).unwrap();
+        assert_eq!(old["title"], "ログインを直す", "the old conversation is kept: {l}");
+        assert_eq!(old["created_at"].as_u64().unwrap(), first_at, "the old time is kept: {l}");
+        let new = list.iter().find(|v| v["session_id"] == S2).unwrap();
+        assert!(new["title"].is_null(), "the new conversation has no title until its first prompt: {l}");
+        new_at = new["created_at"].as_u64().unwrap();
+        assert!(new_at >= before && new_at <= now_secs(), "created when /clear came: {l}");
+
+        prompt_hook(&env, &["1", "todo", "4"], S2, "一覧を直す\n細かい説明");
+        let l = c.call(json!({"op": "list_conversations", "project_id": 1}));
+        let list = l["conversations"].as_array().unwrap();
+        assert_eq!(list.len(), 2, "{l}");
+        let new = list.iter().find(|v| v["session_id"] == S2).unwrap();
+        assert_eq!(new["title"], "一覧を直す", "the first prompt names the new conversation: {l}");
+        assert_eq!(new["created_at"].as_u64().unwrap(), new_at, "the first prompt keeps the time it began: {l}");
+
+        let out = session_start_hook(&env, &["1", "todo", "4"], S3, "compact");
+        assert!(out.status.success(), "conversation-session failed: {out:?}");
+        assert!(out.stdout.is_empty(), "{out:?}");
+        let l = c.call(json!({"op": "list_conversations", "project_id": 1}));
+        let list = l["conversations"].as_array().unwrap();
+        assert_eq!(list.len(), 2, "another source records nothing: {l}");
+        assert!(list.iter().all(|v| v["session_id"] != S3), "{l}");
+
+        let out = session_start_hook(&env, &["1", "todo", "4"], S4, "resume");
+        assert!(out.status.success(), "conversation-session failed: {out:?}");
+        assert!(out.stdout.is_empty(), "{out:?}");
+        let l = c.call(json!({"op": "list_conversations", "project_id": 1}));
+        let list = l["conversations"].as_array().unwrap();
+        assert_eq!(list.len(), 3, "resume records the conversation it goes to: {l}");
+        let resumed = list.iter().find(|v| v["session_id"] == S4).unwrap();
+        assert!(resumed["title"].is_null(), "{l}");
+        assert!(resumed["created_at"].as_u64().unwrap() >= new_at, "{l}");
+
+        thread::sleep(Duration::from_millis(300));
+        server.kill();
+    }
+    let server = env.start();
+    let l = server.connect().call(json!({"op": "list_conversations", "project_id": 1}));
+    let list = l["conversations"].as_array().unwrap();
+    assert_eq!(list.len(), 3, "every conversation is saved: {l}");
+    let old = list.iter().find(|v| v["session_id"] == S1).unwrap();
+    assert_eq!(old["title"], "ログインを直す", "{l}");
+    assert_eq!(old["created_at"].as_u64().unwrap(), first_at, "{l}");
+    let new = list.iter().find(|v| v["session_id"] == S2).unwrap();
+    assert_eq!(new["title"], "一覧を直す", "{l}");
+    assert_eq!(new["created_at"].as_u64().unwrap(), new_at, "{l}");
+}
+
+#[test]
+fn subscriber_gets_conversations_then_changes() {
+    let env = Env::new("convsub");
+    let server = env.start();
+    let r = server.connect().call(json!({"op": "add_conversation", "project_id": 1, "kind": "issue", "number": 3, "session_id": S1, "title": "ログインを直す"}));
+    assert_eq!(r["ok"], true, "{r}");
+
+    let mut sub = server.connect();
+    sub.send(&json!({"op": "subscribe"}));
+    let ev = recv_conversations(&mut sub);
+    assert_eq!(ev["project_id"], 1, "{ev}");
+    assert_eq!(ev["conversations"][0]["session_id"], S1, "{ev}");
+    assert_eq!(ev["conversations"][0]["title"], "ログインを直す", "{ev}");
+
+    sub.send(&json!({"op": "add_conversation", "project_id": 1, "kind": "issue", "number": 3, "session_id": S2, "title": "二つめ"}));
+    let ev = recv_conversations(&mut sub);
+    assert_eq!(ev["conversations"].as_array().unwrap().len(), 2, "{ev}");
+}
+
+fn project_names(list: &Value) -> Vec<String> {
+    list["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["archived"] != true)
+        .map(|p| p["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn project_order_is_listed_and_survives_restart() {
+    let env = Env::new("projorder");
+    {
+        let mut server = env.start();
+        let mut c = server.connect();
+        let a = c.call(json!({"op": "add_project", "dir": "/tmp/projorder-a"}));
+        let b = c.call(json!({"op": "add_project", "dir": "/tmp/projorder-b"}));
+        let order = json!([b["project"]["id"], a["project"]["id"]]);
+        let r = c.call(json!({"op": "set_project_order", "project_ids": order}));
+        assert_eq!(r["ok"], true, "{r}");
+        let l = c.call(json!({"op": "list_projects"}));
+        assert_eq!(project_names(&l), vec!["projorder-b", "projorder-a"], "{l}");
+        thread::sleep(Duration::from_millis(300));
+        server.kill();
+    }
+    let server = env.start();
+    let l = server.connect().call(json!({"op": "list_projects"}));
+    assert_eq!(project_names(&l), vec!["projorder-b", "projorder-a"], "{l}");
+}
+
+#[test]
+fn archived_project_comes_back_last_with_its_id() {
+    let env = Env::new("projarchive");
+    let server = env.start();
+    let mut c = server.connect();
+    let a = c.call(json!({"op": "add_project", "dir": "/tmp/projarchive-a"}));
+    c.call(json!({"op": "add_project", "dir": "/tmp/projarchive-b"}));
+    let id = a["project"]["id"].clone();
+
+    let r = c.call(json!({"op": "archive_project", "project_id": id}));
+    assert_eq!(r["ok"], true, "{r}");
+    let l = c.call(json!({"op": "list_projects"}));
+    assert_eq!(project_names(&l), vec!["projarchive-b"], "{l}");
+    assert_eq!(l["projects"].as_array().unwrap().len(), 2, "{l}");
+
+    let again = c.call(json!({"op": "add_project", "dir": "/tmp/projarchive-a"}));
+    assert_eq!(again["project"]["id"], id, "{again}");
+    assert_eq!(again["project"]["archived"], false, "{again}");
+    let l = c.call(json!({"op": "list_projects"}));
+    assert_eq!(project_names(&l), vec!["projarchive-b", "projarchive-a"], "{l}");
+}
+
+#[test]
+fn projects_table_without_order_columns_gets_them() {
+    let env = Env::new("projold");
+    std::fs::create_dir_all(env.db().parent().unwrap()).unwrap();
+    {
+        let conn = rusqlite::Connection::open(env.db()).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE projects (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                dir TEXT NOT NULL UNIQUE
+            );
+            INSERT INTO projects (id, name, dir) VALUES (1, 'old', '/tmp/projold-old');",
+        )
+        .unwrap();
+    }
+    let server = env.start();
+    let mut c = server.connect();
+    let l = c.call(json!({"op": "list_projects"}));
+    assert_eq!(l["projects"][0]["name"], "old", "{l}");
+    assert_eq!(l["projects"][0]["position"], 0, "{l}");
+    assert_eq!(l["projects"][0]["archived"], false, "{l}");
+    let r = c.call(json!({"op": "archive_project", "project_id": 1}));
+    assert_eq!(r["ok"], true, "{r}");
+}
+
+fn still_running(child: &mut Child) -> bool {
+    thread::sleep(Duration::from_millis(300));
+    child.try_wait().unwrap().is_none()
+}
+
+fn wait_exit(child: &mut Child, what: &str) -> std::process::ExitStatus {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        assert!(Instant::now() < deadline, "{what}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+// Every amux server in one HOME shares one amux-todo, which ends with the last
+// of them instead of with the one that started it (#55).
+#[test]
+fn serve_ends_when_the_last_subscriber_leaves_and_keeps_its_writes() {
+    let env = Env::new("lifetime");
+    let mut server = env.start();
+
+    let out = env.run(&["add", "1", "from the cli"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(still_running(&mut server.child), "a CLI connection ended it");
+
+    let mut a = server.connect();
+    a.send(&json!({"op": "subscribe"}));
+    let mut b = server.connect();
+    b.send(&json!({"op": "subscribe"}));
+    a.send(&json!({"op": "add", "project_id": 1, "title": "last words"}));
+    while titles(&b.recv_todos()["todos"]).len() < 2 {}
+
+    drop(a);
+    assert!(still_running(&mut server.child), "it ended while a subscriber remained");
+    drop(b);
+    let status = wait_exit(&mut server.child, "it kept running after the last subscriber left");
+    assert!(status.success(), "{status:?}");
+
+    let again = env.start();
+    let l = again.connect().call(json!({"op": "list", "project_id": 1}));
+    assert_eq!(titles(&l["todos"]), vec!["from the cli", "last words"]);
+}

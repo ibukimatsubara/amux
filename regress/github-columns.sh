@@ -2,7 +2,7 @@
 
 # The amux server hands its projects to amux-github, shows the GitHub cards in
 # the 実装, レビュー and 承認済み columns with the banner above them, and m on a
-# card opens a menu whose choice is sent to amux-github as an action. A fake
+# card opens a dialog whose action is sent to amux-github. A fake
 # amux-github stands in for the real one.
 
 PATH=/bin:/usr/bin
@@ -138,8 +138,7 @@ $INNER set -g status-interval 0 || exit 1
 $OUTER new-session -d -s outer -x 160 -y 14 "$INNER attach -t proj" || exit 1
 $OUTER set -g status off || exit 1
 
-wait_for 'grep -q "\"set_projects\"" "$DIR/requests" &&
-	grep "\"set_projects\"" "$DIR/requests" | tail -1 |
+wait_for 'grep "\"set_projects\"" "$DIR/requests" |
 	grep -q "\"id\":\"1\",\"dir\":\"$HOME/proj\""' \
 	"amux did not hand the project to amux-github"
 
@@ -179,10 +178,11 @@ import re, sys
 line = sys.stdin.read()
 sys.exit(0 if re.search("\x1b\\[(?:[0-9;]*;)?(?:4[0-7]|10[0-7]|48;[25];[0-9;]+)m[^\x1b]*#11", line) else 1)
 ' || fail "the selected GitHub card is not highlighted"
+# From the new conversation row: the other agents, shell, Approve, マージ.
 keys m
-wait_for 'screen | grep -q "マージ"' "m does not open the action menu"
-screen | grep -q "(m).*(m)" && fail "the menu shows its keys twice"
-keys m
+wait_for 'screen | grep -q "マージ"' "m does not open the action dialog"
+screen | grep -q "(m)" && fail "the dialog shows keys for its rows"
+keys j j j j j j Enter
 wait_for 'grep "\"action\"" "$DIR/requests" | grep "\"number\":11" |
 	grep -q "\"action\":\"merge\""' "the merge choice did not reach amux-github"
 grep "\"action\"" "$DIR/requests" | grep -q '"project":"1"' ||
