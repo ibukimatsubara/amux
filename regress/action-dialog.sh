@@ -356,6 +356,13 @@ wait_for '[ "$(screen | grep -c "old-")" -ge 6 ]' "the row for all does not list
 # always one on the screen. From the new conversation row: the shell, then the
 # 17 conversations.
 keys j j j j j j j j j j j j j j j j j j
+# A taller screen shows more of the list, still within it.
+$OUTER resize-window -t outer -y 30 || exit 1
+wait_for '[ "$(screen | grep -c "old-[0-9]\\|一覧の列幅を直す")" -eq 17 ]' \
+	"the dialog does not show the whole list on a taller screen"
+$INNER has-session -t proj 2>/dev/null || fail "the server died when the screen grew"
+$OUTER resize-window -t outer -y 16 || exit 1
+wait_for '[ "$(screen | wc -l)" -le 16 ]' "the screen did not shrink back"
 last=$(screen | grep -o "old-[0-9]*\\|一覧の列幅を直す" | tail -1)
 [ -n "$last" ] || fail "no conversation row is shown after scrolling"
 case $last in
