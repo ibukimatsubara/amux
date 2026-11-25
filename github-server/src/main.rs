@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(60);
 // 保存する RepoData の形を変えたら上げる。古いデータは中身を取り直す。
-const REPO_DATA_VERSION: u64 = 2;
+const REPO_DATA_VERSION: u64 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Issue {
@@ -66,10 +66,11 @@ struct PullRequest {
     review_state: Option<String>,
     #[serde(default)]
     review_verdict: Option<String>,
+    // 判定に使ったレビューを書いた時点の先頭コミットと、今の先頭コミット。
     #[serde(default)]
-    reviewed_at: Option<String>,
+    review_oid: Option<String>,
     #[serde(default)]
-    committed_at: Option<String>,
+    head_oid: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -947,7 +948,11 @@ fn task_state(pr: &PullRequest, column: &str) -> &'static str {
             "merge_waiting"
         }
     } else if let Some(verdict) = effective_verdict(pr) {
-        verdict
+        if verdict == "merge_waiting" && pr.conflict.as_deref() == Some("conflict") {
+            "action_needed"
+        } else {
+            verdict
+        }
     } else if pr.review_decision.as_deref() == Some("CHANGES_REQUESTED") {
         "fix_waiting"
     } else {
@@ -955,10 +960,9 @@ fn task_state(pr: &PullRequest, column: &str) -> &'static str {
     }
 }
 
-// レビューより後にコミットがあれば、そのレビューは今のコードを見ていない。
+// レビューした時点の先頭コミットが今と違えば、そのレビューは今のコードを見ていない。
 fn effective_verdict(pr: &PullRequest) -> Option<&'static str> {
-    let reviewed_at = pr.reviewed_at.as_deref()?;
-    if reviewed_at <= pr.committed_at.as_deref().unwrap_or("") {
+    if pr.review_oid.as_deref() != pr.head_oid.as_deref() {
         return None;
     }
     match pr.review_state.as_deref()? {
@@ -970,6 +974,15 @@ fn effective_verdict(pr: &PullRequest) -> Option<&'static str> {
             _ => "decision",
         }),
         _ => None,
+    }
+}
+
+// 判定に使うレビューか。スレッドへの返信などの空の COMMENTED と、PENDING・DISMISSED は使わない。
+fn review_counts(review: &GqlReview) -> bool {
+    match review.state.as_deref() {
+        Some("PENDING" | "DISMISSED") => false,
+        Some("COMMENTED") => !review.body.trim().is_empty(),
+        _ => true,
     }
 }
 
@@ -1446,8 +1459,8 @@ query($owner: String!, $name: String!, $since: DateTime, $issueStates: [IssueSta
         assignees(first: 10) { nodes { login } }
         reviewRequests(first: 10) { nodes { requestedReviewer { ... on User { login } } } }
         latestReviews(first: 10) { nodes { author { login } } }
-        reviews(last: 1) { nodes { state body submittedAt } }
-        commits(last: 1) { nodes { commit { committedDate } } }
+        reviews(last: 10) { nodes { state body commit { oid } } }
+        headRefOid
         closingIssuesReferences(first: 50) { nodes { number repository { nameWithOwner } } }
       }
     }
@@ -1547,26 +1560,7 @@ struct GqlPullRequest {
     #[serde(default)]
     reviews: GqlNodes<GqlReview>,
     #[serde(default)]
-    commits: GqlPrCommits,
-}
-
-#[derive(Default, Deserialize)]
-struct GqlPrCommits {
-    #[serde(default)]
-    nodes: Vec<GqlPrCommitNode>,
-}
-
-#[derive(Deserialize)]
-struct GqlPrCommitNode {
-    #[serde(default)]
-    commit: Option<GqlPrCommit>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct GqlPrCommit {
-    #[serde(default)]
-    committed_date: Option<String>,
+    head_ref_oid: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1585,7 +1579,13 @@ struct GqlReview {
     #[serde(default)]
     body: String,
     #[serde(default)]
-    submitted_at: Option<String>,
+    commit: Option<GqlReviewCommit>,
+}
+
+#[derive(Deserialize)]
+struct GqlReviewCommit {
+    #[serde(default)]
+    oid: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -2021,18 +2021,15 @@ fn apply_graphql_update(
             let reviewers = reviewers(&pr);
             let author = author_login(pr.author.as_ref());
             let author_trusted = author_trusted(pr.author_association.as_deref());
-            let latest_review = pr.reviews.nodes.last();
+            let latest_review = pr.reviews.nodes.iter().rev().find(|review| review_counts(review));
             let review_state = latest_review.and_then(|review| review.state.clone());
             let review_verdict = latest_review
                 .and_then(|review| verdict_from_body(&review.body))
                 .map(str::to_string);
-            let reviewed_at = latest_review.and_then(|review| review.submitted_at.clone());
-            let committed_at = pr
-                .commits
-                .nodes
-                .last()
-                .and_then(|node| node.commit.as_ref())
-                .and_then(|commit| commit.committed_date.clone());
+            let review_oid = latest_review
+                .and_then(|review| review.commit.as_ref())
+                .and_then(|commit| commit.oid.clone());
+            let head_oid = pr.head_ref_oid.clone();
             data.prs.insert(
                 pr.number,
                 PullRequest {
@@ -2053,8 +2050,8 @@ fn apply_graphql_update(
                     author_trusted,
                     review_state,
                     review_verdict,
-                    reviewed_at,
-                    committed_at,
+                    review_oid,
+                    head_oid,
                 },
             );
         } else {
