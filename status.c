@@ -535,6 +535,8 @@ status_side_redraw(struct client *c)
 	if (linex != -1) {
 		memcpy(&lgc, &gc, sizeof lgc);
 		lgc.attr |= GRID_ATTR_CHARSET;
+		if (todo_side_line_accent(c))
+			lgc.fg = todo_accent();
 		for (n = 0; n < rows; n++) {
 			screen_write_cursormove(&ctx, linex, n, 0);
 			screen_write_putc(&ctx, &lgc, 'x');

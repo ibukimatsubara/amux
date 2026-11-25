@@ -3219,7 +3219,14 @@ format_cb_amux_header(__unused struct format_tree *ft)
 static void *
 format_cb_amux_agent_header(struct format_tree *ft)
 {
-	return (todo_agent_header(ft->wp, ft->s));
+	return (todo_agent_header(ft->c, ft->wp, ft->s));
+}
+
+/* Callback for amux_mode_status. */
+static void *
+format_cb_amux_mode_status(struct format_tree *ft)
+{
+	return (todo_mode_status(ft->c));
 }
 
 /* Callback for session_windows. */
@@ -3777,6 +3784,9 @@ static const struct format_table_entry format_table[] = {
 	},
 	{ "amux_header", FORMAT_TABLE_STRING,
 	  format_cb_amux_header
+	},
+	{ "amux_mode_status", FORMAT_TABLE_STRING,
+	  format_cb_amux_mode_status
 	},
 	{ "bracket_paste_flag", FORMAT_TABLE_STRING,
 	  format_cb_bracket_paste_flag
