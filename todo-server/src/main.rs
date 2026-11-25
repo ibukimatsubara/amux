@@ -1,3 +1,6 @@
+mod candidates;
+
+use candidates::Candidate;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -74,6 +77,7 @@ enum Request {
 enum Change {
     Todo(Todo),
     Project(Project),
+    Candidates(Arc<Vec<Candidate>>),
 }
 
 #[derive(Serialize)]
@@ -138,12 +142,19 @@ struct TodosEvent<'a> {
     todos: ProjectTodos<'a>,
 }
 
+#[derive(Serialize)]
+struct CandidatesEvent<'a> {
+    event: &'static str,
+    candidates: &'a [Candidate],
+}
+
 struct State {
     todos: BTreeMap<i64, Todo>,
     next_todo_id: i64,
     projects: BTreeMap<i64, Project>,
     next_project_id: i64,
     subscribers: Vec<Sender<Change>>,
+    candidates: Option<Arc<Vec<Candidate>>>,
 }
 
 fn main() {
@@ -331,7 +342,19 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
         projects,
         next_project_id,
         subscribers: Vec::new(),
+        candidates: None,
     }));
+
+    {
+        let state = Arc::clone(&state);
+        let home = PathBuf::from(env::var_os("HOME").expect("HOME is not set"));
+        thread::spawn(move || {
+            let found = Arc::new(candidates::scan(&home, now()));
+            let mut guard = state.lock().unwrap();
+            guard.candidates = Some(Arc::clone(&found));
+            publish(&mut guard, &Change::Candidates(found));
+        });
+    }
 
     let listener = UnixListener::bind(&socket_path)?;
     for stream in listener.incoming() {
@@ -442,6 +465,7 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
                     ],
                 )?;
             }
+            Change::Candidates(_) => {}
             Change::Project(project) => {
                 tx.execute(
                     "INSERT INTO projects (id, name, dir)
@@ -658,17 +682,25 @@ fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) {
     let (tx, rx) = mpsc::channel::<Change>();
     // Keep a snapshot in the subscriber thread so publishing a change only clones
     // the changed item instead of the whole list on the request thread.
-    let (mut local, mut local_projects) = {
+    let (mut local, mut local_projects, found) = {
         let mut guard = state.lock().unwrap();
         let local = guard.todos.clone();
         let local_projects = guard.projects.clone();
+        let found = guard.candidates.clone();
         guard.subscribers.push(tx);
-        (local, local_projects)
+        (local, local_projects, found)
     };
 
     thread::spawn(move || {
         if send_projects(&mut stream, &local_projects).is_err() {
             return;
+        }
+        // Before the todos: a caller that waits for its own todo change must not
+        // find the candidate list arriving after it.
+        if let Some(found) = found {
+            if send_candidates(&mut stream, &found).is_err() {
+                return;
+            }
         }
         let project_ids: BTreeSet<i64> = local.values().map(|todo| todo.project_id).collect();
         for project_id in project_ids {
@@ -688,6 +720,11 @@ fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) {
                 Change::Project(project) => {
                     local_projects.insert(project.id, project);
                     if send_projects(&mut stream, &local_projects).is_err() {
+                        break;
+                    }
+                }
+                Change::Candidates(found) => {
+                    if send_candidates(&mut stream, &found).is_err() {
                         break;
                     }
                 }
@@ -713,6 +750,14 @@ fn send_todos(
         event: "todos",
         project_id,
         todos: ProjectTodos { todos, project_id },
+    };
+    send_json(stream, &event)
+}
+
+fn send_candidates(stream: &mut UnixStream, candidates: &[Candidate]) -> io::Result<()> {
+    let event = CandidatesEvent {
+        event: "candidates",
+        candidates,
     };
     send_json(stream, &event)
 }
