@@ -37,7 +37,7 @@ const char *todo_card_kind_names[] = {
 	"pr"
 };
 
-const char *todo_action_names[] = {
+const char *todo_action_names[TODO_ACTION_COUNT] = {
 	"down",
 	"up",
 	"left",

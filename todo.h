@@ -73,7 +73,7 @@ enum todo_action {
 	TODO_ACTION_COUNT
 };
 
-extern const char *todo_action_names[15];
+extern const char *todo_action_names[TODO_ACTION_COUNT];
 
 #define TODO_KEYS_MAX 3
 
