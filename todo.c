@@ -316,8 +316,10 @@ static struct session *todo_find_project_session(int64_t);
 static void	todo_move(struct client *, int, int);
 static void	todo_cycle(struct client *);
 static struct todo *todo_selected(struct client *);
-static struct winlink *todo_find_window(struct session *,
-		    enum todo_card_kind, int64_t);
+static int	todo_card_has_window(struct session *, enum todo_card_kind,
+		    int64_t);
+static u_int	todo_card_windows(struct session *, struct todo_card *,
+		    struct github_card *, struct winlink ***);
 static int	todo_window_card(struct window *, struct todo_card *);
 static int	todo_selected_card(struct client *, struct todo_card *,
 		    struct todo **, struct github_card *);
@@ -341,7 +343,14 @@ static void	todo_reshow_soon(const char *, struct event_payload *,
 static char	*todo_amux_path(void);
 static char	*todo_hook_command(const char *, const char *);
 static char	*todo_claude_settings(const char *);
+static void	todo_enter(struct client *, struct winlink *);
+static struct winlink *todo_spawn_card(struct client *, struct cmdq_item *,
+		    struct todo_card *, int);
 static void	todo_open(struct client *, struct cmdq_item *);
+static void	todo_new(struct client *, struct cmdq_item *, int);
+static void	todo_conversations(struct client *);
+static const char *todo_conversation_name(struct window *);
+static void	todo_conversation(struct client *, const char *);
 static void	todo_back(struct client *);
 static void	todo_menu(struct client *);
 static void	todo_set_card_state(struct client *, const char *);
@@ -720,14 +729,24 @@ todo_card_state(struct session *s, int is_pr, int64_t number,
 	return (todo_state_find(fallback));
 }
 
+/* The AI state of a card's newest Claude Code, not counting its shells. */
 static const char *
 todo_card_ai_state(struct session *s, struct todo_card *card,
     struct github_card *gc)
 {
-	struct winlink	*wl;
+	struct winlink	**wlp, *wl = NULL;
 	const char	*state;
+	u_int		 i, n;
 
-	wl = todo_card_window(s, card, gc);
+	n = todo_card_windows(s, card, gc, &wlp);
+	for (i = 0; i < n; i++) {
+		if (options_get_only(wlp[i]->window->options,
+		    "@card_shell") == NULL) {
+			wl = wlp[i];
+			break;
+		}
+	}
+	free(wlp);
 	if (wl == NULL ||
 	    options_get_only(wl->window->options, "@ai_state") == NULL)
 		return (NULL);
@@ -2382,8 +2401,8 @@ todo_window_card(struct window *w, struct todo_card *card)
 	return (errstr == NULL);
 }
 
-static struct winlink *
-todo_find_window(struct session *s, enum todo_card_kind kind, int64_t id)
+static int
+todo_card_has_window(struct session *s, enum todo_card_kind kind, int64_t id)
 {
 	struct winlink		*wl;
 	struct todo_card	 card;
@@ -2391,9 +2410,58 @@ todo_find_window(struct session *s, enum todo_card_kind kind, int64_t id)
 	RB_FOREACH(wl, winlinks, &s->windows) {
 		if (todo_window_card(wl->window, &card) &&
 		    card.kind == kind && card.id == id)
-			return (wl);
+			return (1);
 	}
-	return (NULL);
+	return (0);
+}
+
+/*
+ * The windows of a card, newest first. A PR without its own windows uses those
+ * of a linked Issue, the lowest-numbered one if several have windows, because
+ * the Issue's card turned into the PR's card.
+ */
+static u_int
+todo_card_windows(struct session *s, struct todo_card *card,
+    struct github_card *gc, struct winlink ***wlp)
+{
+	struct winlink		*wl, **list = NULL, *swap;
+	struct todo_card	 card1;
+	enum todo_card_kind	 kind = card->kind;
+	int64_t			 id = card->id, lowest = 0;
+	u_int			 n = 0, i, j;
+
+	if (kind == TODO_CARD_PR && gc != NULL) {
+		for (i = 0; i < gc->nissues; i++) {
+			if (!todo_card_has_window(s, TODO_CARD_ISSUE,
+			    gc->issues[i]))
+				continue;
+			if (lowest == 0 || gc->issues[i] < lowest)
+				lowest = gc->issues[i];
+		}
+	}
+	for (;;) {
+		RB_FOREACH(wl, winlinks, &s->windows) {
+			if (!todo_window_card(wl->window, &card1) ||
+			    card1.kind != kind || card1.id != id)
+				continue;
+			list = xreallocarray(list, n + 1, sizeof *list);
+			list[n++] = wl;
+		}
+		if (n != 0 || kind != TODO_CARD_PR || lowest == 0)
+			break;
+		kind = TODO_CARD_ISSUE;
+		id = lowest;
+	}
+	/* Window ids are handed out in creation order and never reused. */
+	for (i = 1; i < n; i++) {
+		swap = list[i];
+		for (j = i; j > 0 && list[j - 1]->window->id < swap->window->id;
+		    j--)
+			list[j] = list[j - 1];
+		list[j] = swap;
+	}
+	*wlp = list;
+	return (n);
 }
 
 static int
@@ -2419,31 +2487,19 @@ todo_selected_card(struct client *c, struct todo_card *card, struct todo **tp,
 	return (1);
 }
 
-/*
- * The window of a card. A PR without its own window uses the window of a linked
- * Issue, the lowest-numbered one if several have windows, because the Issue's
- * card turned into the PR's card.
- */
+/* The newest window of a card, the one the right side and Enter use. */
 static struct winlink *
 todo_card_window(struct session *s, struct todo_card *card,
     struct github_card *gc)
 {
-	struct winlink	*wl, *found = NULL;
-	int64_t		 lowest = 0;
-	u_int		 i;
+	struct winlink	**wlp, *wl = NULL;
+	u_int		 n;
 
-	if ((wl = todo_find_window(s, card->kind, card->id)) != NULL)
-		return (wl);
-	if (card->kind != TODO_CARD_PR)
-		return (NULL);
-	for (i = 0; i < gc->nissues; i++) {
-		wl = todo_find_window(s, TODO_CARD_ISSUE, gc->issues[i]);
-		if (wl != NULL && (found == NULL || gc->issues[i] < lowest)) {
-			found = wl;
-			lowest = gc->issues[i];
-		}
-	}
-	return (found);
+	n = todo_card_windows(s, card, gc, &wlp);
+	if (n != 0)
+		wl = wlp[0];
+	free(wlp);
+	return (wl);
 }
 
 /* The window showing the selected card's details, made on first use. */
@@ -2889,23 +2945,33 @@ todo_claude_settings(const char *amux)
 	return (settings);
 }
 
+/* Give the client's keys to a card's window, and show it. */
 static void
-todo_open(struct client *c, struct cmdq_item *item)
+todo_enter(struct client *c, struct winlink *wl)
+{
+	struct session	*s = c->session;
+
+	if (session_set_current(s, wl) == 0)
+		server_redraw_session(s);
+	s->curw->window->latest = c;
+	recalculate_sizes();
+	c->flags |= CLIENT_TODO_WINDOW;
+	c->todo_window = wl->window->id;
+}
+
+/* A new window for a card: Claude Code, or a shell when told to. */
+static struct winlink *
+todo_spawn_card(struct client *c, struct cmdq_item *item,
+    struct todo_card *card, int shell)
 {
 	struct session		*s = c->session;
 	struct spawn_context	 sc = { 0 };
 	struct environ		*env;
 	struct winlink		*wl;
-	struct todo_card	 card;
-	struct todo		*t;
-	struct github_card	 gc;
-	char			*amux, *settings, *cause = NULL, **argv;
+	char			*amux, *settings, *cause = NULL, **argv = NULL;
 
-	if (!todo_selected_card(c, &card, &t, &gc))
-		return;
-
-	wl = todo_card_window(s, &card, &gc);
-	if (wl == NULL) {
+	env = environ_create();
+	if (!shell) {
 		amux = todo_amux_path();
 		settings = todo_claude_settings(amux);
 		free(amux);
@@ -2913,35 +2979,141 @@ todo_open(struct client *c, struct cmdq_item *item)
 		argv[0] = xstrdup("claude");
 		argv[1] = xstrdup("--settings");
 		argv[2] = settings;
-		env = environ_create();
-		sc.item = item;
-		sc.s = s;
-		sc.tc = c;
-		sc.argc = 3;
-		sc.argv = argv;
-		sc.environ = env;
-		sc.idx = -1;
-		sc.cwd = s->cwd;
-		wl = spawn_window(&sc, &cause);
-		cmd_free_argv(sc.argc, sc.argv);
-		environ_free(env);
-		if (wl == NULL) {
-			cmdq_error(item, "create window failed: %s", cause);
-			free(cause);
-			return;
-		}
-		options_set_string(wl->window->options, "@card_kind", 0, "%s",
-		    todo_card_kind_names[card.kind]);
-		options_set_string(wl->window->options, "@card_id", 0, "%lld",
-		    (long long)card.id);
-		server_redraw_session_group(s);
-	} else if (session_set_current(s, wl) == 0)
-		server_redraw_session(s);
+	}
+	sc.item = item;
+	sc.s = s;
+	sc.tc = c;
+	sc.argc = shell ? 0 : 3;
+	sc.argv = argv;
+	sc.environ = env;
+	sc.idx = -1;
+	sc.cwd = s->cwd;
+	wl = spawn_window(&sc, &cause);
+	cmd_free_argv(sc.argc, sc.argv);
+	environ_free(env);
+	if (wl == NULL) {
+		cmdq_error(item, "create window failed: %s", cause);
+		free(cause);
+		return (NULL);
+	}
+	options_set_string(wl->window->options, "@card_kind", 0, "%s",
+	    todo_card_kind_names[card->kind]);
+	options_set_string(wl->window->options, "@card_id", 0, "%lld",
+	    (long long)card->id);
+	if (shell)
+		options_set_string(wl->window->options, "@card_shell", 0, "1");
+	server_redraw_session_group(s);
+	return (wl);
+}
 
-	s->curw->window->latest = c;
-	recalculate_sizes();
-	c->flags |= CLIENT_TODO_WINDOW;
-	c->todo_window = wl->window->id;
+static void
+todo_open(struct client *c, struct cmdq_item *item)
+{
+	struct winlink		*wl;
+	struct todo_card	 card;
+	struct todo		*t;
+	struct github_card	 gc;
+
+	if (!todo_selected_card(c, &card, &t, &gc))
+		return;
+
+	wl = todo_card_window(c->session, &card, &gc);
+	if (wl == NULL)
+		wl = todo_spawn_card(c, item, &card, 0);
+	if (wl != NULL)
+		todo_enter(c, wl);
+}
+
+/* Start another conversation for the selected card and enter it. */
+static void
+todo_new(struct client *c, struct cmdq_item *item, int shell)
+{
+	struct winlink		*wl;
+	struct todo_card	 card;
+	struct todo		*t;
+	struct github_card	 gc = { 0 };
+
+	if (!todo_selected_card(c, &card, &t, &gc))
+		return;
+	if ((wl = todo_spawn_card(c, item, &card, shell)) != NULL)
+		todo_enter(c, wl);
+}
+
+/* The card's conversations, newest first, on the number keys. */
+static void
+todo_conversations(struct client *c)
+{
+	struct winlink		**wlp, *wl;
+	struct todo_card	 card;
+	struct todo		*t;
+	struct github_card	 gc = { 0 };
+	struct evbuffer		*command;
+	char			*text, *item, *error = NULL;
+	u_int			 n, i;
+
+	if (!todo_selected_card(c, &card, &t, &gc))
+		return;
+	n = todo_card_windows(c->session, &card, &gc, &wlp);
+	if (n == 0) {
+		free(wlp);
+		return;
+	}
+	command = evbuffer_new();
+	if (command == NULL)
+		fatalx("out of memory");
+	evbuffer_add(command, "display-menu", strlen("display-menu"));
+	for (i = 0; i < n && i < 9; i++) {
+		wl = wlp[i];
+		xasprintf(&item, " \"%s\" %u \"todo conversation @%u\"",
+		    todo_conversation_name(wl->window), i + 1, wl->window->id);
+		evbuffer_add(command, item, strlen(item));
+		free(item);
+	}
+	free(wlp);
+	text = xmemdup(EVBUFFER_DATA(command), EVBUFFER_LENGTH(command));
+	evbuffer_free(command);
+	if (cmd_parse_and_append(text, NULL, c, NULL, &error) !=
+	    CMD_PARSE_SUCCESS)
+		free(error);
+	free(text);
+}
+
+/* The word for a conversation in the conversations menu. */
+static const char *
+todo_conversation_name(struct window *w)
+{
+	const char	*state;
+
+	if (options_get_only(w->options, "@card_shell") != NULL)
+		return ("シェル");
+	if (options_get_only(w->options, "@ai_state") == NULL)
+		return ("Claude Code");
+	state = options_get_string(w->options, "@ai_state");
+	if (strcmp(state, "working") == 0)
+		return ("Claude Code 作業中");
+	if (strcmp(state, "waiting") == 0)
+		return ("Claude Code 確認待ち");
+	if (strcmp(state, "replied") == 0)
+		return ("Claude Code 返答済み");
+	return ("Claude Code");
+}
+
+/* Enter the conversation a window id names, if it is still there. */
+static void
+todo_conversation(struct client *c, const char *value)
+{
+	struct winlink	*wl;
+	const char	*errstr;
+	long long	 id;
+
+	if (value == NULL || *value != '@')
+		return;
+	id = strtonum(value + 1, 0, UINT_MAX, &errstr);
+	if (errstr != NULL)
+		return;
+	wl = winlink_find_by_window_id(&c->session->windows, id);
+	if (wl != NULL)
+		todo_enter(c, wl);
 }
 
 static void
@@ -3011,46 +3183,62 @@ todo_menu(struct client *c)
 	static const char *approved[] = {
 		"merge_waiting", "action_needed", "fixing"
 	};
-	struct github_card	 card;
+	struct todo_card	 card;
+	struct todo		*t;
+	struct github_card	 gc = { 0 };
+	struct winlink		**wlp;
 	struct evbuffer		*command;
 	const struct todo_state_info *info;
 	const char		**states;
-	const char		*head = "display-menu "
-	    "\"マージ\" m \"todo merge\" "
+	const char		*head = " \"マージ\" m \"todo merge\" "
 	    "\"クローズ\" c \"todo close\" "
 	    "\"Approve\" a \"todo approve\" "
 	    "\"\"";
-	u_int			 i, count;
-	int64_t			 project_id;
+	u_int			 i, count, n;
 	char			*text, *error = NULL;
 
-	if (!todo_selected_github(c, &card, &project_id))
+	if (!todo_selected_card(c, &card, &t, &gc))
 		return;
-	if (c->todo_column == 1) {
-		states = implementation;
-		count = nitems(implementation);
-	} else if (c->todo_column == 2) {
-		states = review;
-		count = nitems(review);
-	} else {
-		states = approved;
-		count = nitems(approved);
-	}
-
 	command = evbuffer_new();
 	if (command == NULL)
 		fatalx("out of memory");
-	evbuffer_add(command, head, strlen(head));
-	for (i = 0; i < count; i++) {
-		info = todo_state_find(states[i]);
-		if (info == NULL)
-			continue;
-		evbuffer_add_printf(command,
-		    " \"%s\" %u \"todo state %s\"",
-		    info->text, i + 1, info->name);
+	evbuffer_add(command, "display-menu", strlen("display-menu"));
+	if (card.kind != TODO_CARD_TODO) {
+		if (c->todo_column == 1) {
+			states = implementation;
+			count = nitems(implementation);
+		} else if (c->todo_column == 2) {
+			states = review;
+			count = nitems(review);
+		} else {
+			states = approved;
+			count = nitems(approved);
+		}
+		evbuffer_add(command, head, strlen(head));
+		for (i = 0; i < count; i++) {
+			info = todo_state_find(states[i]);
+			if (info == NULL)
+				continue;
+			evbuffer_add_printf(command,
+			    " \"%s\" %u \"todo state %s\"",
+			    info->text, i + 1, info->name);
+		}
+		evbuffer_add(command,
+		    " \"GitHub に任せる\" 0 \"todo state\" "
+		    "\"\"", strlen(" \"GitHub に任せる\" 0 \"todo state\" "
+		    "\"\""));
 	}
-	evbuffer_add(command, " \"GitHub に任せる\" 0 \"todo state\"",
-	    strlen(" \"GitHub に任せる\" 0 \"todo state\""));
+	evbuffer_add(command,
+	    " \"新しい会話を始める\" n \"todo new\" "
+	    "\"シェルを開く\" s \"todo shell\"",
+	    strlen(" \"新しい会話を始める\" n \"todo new\" "
+	    "\"シェルを開く\" s \"todo shell\""));
+	n = todo_card_windows(c->session, &card, &gc, &wlp);
+	free(wlp);
+	if (n >= 2)
+		evbuffer_add(command,
+		    " \"会話を選ぶ\" w \"todo conversations\"",
+		    strlen(" \"会話を選ぶ\" w \"todo conversations\""));
 	text = xmemdup(EVBUFFER_DATA(command), EVBUFFER_LENGTH(command));
 	evbuffer_free(command);
 	if (cmd_parse_and_append(text, NULL, c, NULL, &error) !=
@@ -3135,6 +3323,14 @@ cmd_todo_exec(struct cmd *self, struct cmdq_item *item)
 		todo_back(c);
 	else if (strcmp(action, "menu") == 0)
 		todo_menu(c);
+	else if (strcmp(action, "new") == 0)
+		todo_new(c, item, 0);
+	else if (strcmp(action, "shell") == 0)
+		todo_new(c, item, 1);
+	else if (strcmp(action, "conversations") == 0)
+		todo_conversations(c);
+	else if (strcmp(action, "conversation") == 0)
+		todo_conversation(c, args_string(args, 1));
 	else if (strcmp(action, "merge") == 0)
 		todo_action(c, "merge");
 	else if (strcmp(action, "close") == 0)
