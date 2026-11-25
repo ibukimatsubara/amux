@@ -28,6 +28,9 @@
  * Set an option.
  */
 
+/* Orders @ai_state changes; the clock cannot separate ones in a second. */
+static long long ai_state_counter;
+
 static enum args_parse_type	cmd_set_option_args_parse(struct args *,
 				    u_int, char **);
 static enum cmd_retval		cmd_set_option_exec(struct cmd *,
@@ -238,6 +241,7 @@ cmd_set_option_exec(struct cmd *self, struct cmdq_item *item)
 	struct options_entry		*parent, *o, *po;
 	char				*name, *argument, *cause;
 	char				*expanded = NULL, *array_key = NULL;
+	char				*old_state = NULL;
 	const char			*value;
 	int				 window, already, error, ambiguous;
 	int				 scope;
@@ -294,6 +298,8 @@ cmd_set_option_exec(struct cmd *self, struct cmdq_item *item)
 	}
 	o = options_get_only(oo, name);
 	parent = options_get(oo, name);
+	if (name != NULL && strcmp(name, "@ai_state") == 0 && o != NULL)
+		old_state = xstrdup(options_get_string(oo, "@ai_state"));
 
 	/* Check that array options and keys match up. */
 	if (array_key != NULL && (*name == '@' || !options_is_array(parent))) {
@@ -390,11 +396,13 @@ out:
 		github_projects_changed();
 	if (name != NULL && strcmp(name, "@ai_state") == 0) {
 		/* The card order needs when the AI state last changed. */
-		if (value != NULL && scope == OPTIONS_TABLE_WINDOW)
+		if (value != NULL && scope == OPTIONS_TABLE_WINDOW &&
+		    (old_state == NULL || strcmp(old_state, value) != 0))
 			options_set_string(oo, "@ai_state_at", 0, "%lld",
-			    (long long)time(NULL));
+			    ++ai_state_counter);
 		github_ai_state_changed(target->s, value);
 	}
+	free(old_state);
 	free(argument);
 	free(expanded);
 	free(name);
@@ -402,6 +410,7 @@ out:
 	return (CMD_RETURN_NORMAL);
 
 fail:
+	free(old_state);
 	free(argument);
 	free(expanded);
 	free(name);
