@@ -1767,7 +1767,6 @@ char *
 todo_agent_header(struct window_pane *wp, struct session *s)
 {
 	struct evbuffer		*buffer;
-	struct client		*c;
 	struct todo_project	*p;
 	struct todo		*t;
 	struct github_card	 gc;
@@ -1780,17 +1779,6 @@ todo_agent_header(struct window_pane *wp, struct session *s)
 	if (wp == NULL || s == NULL ||
 	    options_get_only(wp->window->options, "@card_kind") == NULL ||
 	    options_get_only(wp->window->options, "@card_id") == NULL)
-		return (NULL);
-	/*
-	 * The header belongs to the conversation: the board keeps the window
-	 * on the right, and only shows the header once a client enters it.
-	 */
-	TAILQ_FOREACH(c, &clients, entry) {
-		if (c->session == s && (c->flags & CLIENT_TODO_WINDOW) &&
-		    c->todo_window == wp->window->id)
-			break;
-	}
-	if (c == NULL)
 		return (NULL);
 	kind = options_get_string(wp->window->options, "@card_kind");
 	id = strtoll(options_get_string(wp->window->options, "@card_id"),
