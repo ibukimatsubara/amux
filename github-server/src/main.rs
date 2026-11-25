@@ -15,6 +15,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(60);
+// 保存する RepoData の形を変えたら上げる。古いデータは中身を取り直す。
+const REPO_DATA_VERSION: u64 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Issue {
@@ -66,6 +68,8 @@ struct RepoData {
     cursor: Option<String>,
     #[serde(default)]
     initialized: bool,
+    #[serde(default)]
+    version: u64,
     #[serde(default)]
     last_fetched: Option<i64>,
     #[serde(default)]
@@ -378,6 +382,13 @@ fn load_state(
             let (repo, data) = row?;
             match serde_json::from_str::<RepoData>(&data) {
                 Ok(mut data) => {
+                    if data.version < REPO_DATA_VERSION {
+                        // ETag を残すと 304 で止まり、カーソルを残すと古い項目が来ない。
+                        data.version = REPO_DATA_VERSION;
+                        data.initialized = false;
+                        data.etag = None;
+                        data.cursor = None;
+                    }
                     data.banner = None;
                     data.refresh_cards(&BTreeMap::new());
                     repos.insert(repo, data);
@@ -1731,6 +1742,24 @@ fn apply_ci_update(
     repo: &str,
     fetched: Vec<CiPullRequest>,
 ) {
+    let changed = {
+        let guard = state.lock().unwrap();
+        let data = match guard.repos.get(repo) {
+            Some(data) => data,
+            None => return,
+        };
+        fetched.iter().any(|pr| {
+            let ci = ci_state(pr.commits.as_ref());
+            let conflict = conflict_state(pr.mergeable.as_deref());
+            data.prs
+                .get(&pr.number)
+                .map_or(false, |current| current.ci != ci || current.conflict != conflict)
+        })
+    };
+    if !changed {
+        return;
+    }
+
     let mut data = {
         let guard = state.lock().unwrap();
         match guard.repos.get(repo) {
@@ -1738,23 +1767,13 @@ fn apply_ci_update(
             None => return,
         }
     };
-    let mut changed = false;
     for pr in fetched {
         let ci = ci_state(pr.commits.as_ref());
         let conflict = conflict_state(pr.mergeable.as_deref());
         if let Some(current) = data.prs.get_mut(&pr.number) {
-            if current.ci != ci {
-                current.ci = ci;
-                changed = true;
-            }
-            if current.conflict != conflict {
-                current.conflict = conflict;
-                changed = true;
-            }
+            current.ci = ci;
+            current.conflict = conflict;
         }
-    }
-    if !changed {
-        return;
     }
     let actions = {
         let guard = state.lock().unwrap();
@@ -1888,6 +1907,7 @@ fn apply_graphql_update(
     data.etag = etag;
     data.cursor = max_updated;
     data.initialized = true;
+    data.version = REPO_DATA_VERSION;
     data.account = Some(login.to_string());
     data.last_fetched = Some(now_epoch());
     data.banner = None;
