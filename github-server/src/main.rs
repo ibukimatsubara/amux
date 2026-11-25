@@ -180,6 +180,7 @@ struct Card {
     ci: Option<String>,
     conflict: Option<String>,
     state: &'static str,
+    updated_at: String,
 }
 
 enum SaveOp {
@@ -852,6 +853,7 @@ fn build_cards(data: &RepoData, actions: &BTreeMap<u64, ActionStatus>) -> Vec<Ca
             ci: None,
             conflict: None,
             state: "todo",
+            updated_at: issue.updated_at.clone(),
         });
     }
     for pr in data.prs.values() {
@@ -881,6 +883,7 @@ fn build_cards(data: &RepoData, actions: &BTreeMap<u64, ActionStatus>) -> Vec<Ca
             ci: pr.ci.clone(),
             conflict: pr.conflict.clone(),
             state: task_state(pr, column),
+            updated_at: pr.updated_at.clone(),
         });
     }
     cards.sort_by_key(|card| card.number);
