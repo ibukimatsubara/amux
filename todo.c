@@ -1262,7 +1262,7 @@ todo_order_cmp(const void *pa, const void *pb)
 	if (a->when != b->when)
 		return (a->when > b->when ? -1 : 1);
 	if (a->todo->id != b->todo->id)
-		return (a->todo->id < b->todo->id ? -1 : 1);
+		return (a->todo->id > b->todo->id ? -1 : 1);
 	return (0);
 }
 
