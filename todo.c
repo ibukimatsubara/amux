@@ -5168,15 +5168,11 @@ todo_is_action_key(enum todo_action action, key_code key)
 	return (0);
 }
 
-/*
- * Whether the client's keys are on the settings screen: not while an editor
- * opened from it is on the window, which gets the keys.
- */
+/* Whether the client's keys are on the settings screen. */
 int
 todo_ops(struct client *c)
 {
-	return (c->todo_mode == TODO_MODE_SETTINGS && !todo_typing(c) &&
-	    (c->session == NULL || c->session->curw->window->modal == NULL));
+	return (c->todo_mode == TODO_MODE_SETTINGS && !todo_typing(c));
 }
 
 /* Handle a key on the settings screen; other keys go on as on the board. */
@@ -5944,8 +5940,18 @@ static void
 todo_schedule_edit_done(char *buf, __unused size_t len, void *data)
 {
 	struct todo_schedule_edit	*ed = data;
+	struct client			*c = ed->c;
 	char				*json, *error = NULL, *message;
 	int				 ok, changed;
+
+	/* The keys come back to the settings screen. */
+	if (c != NULL) {
+		if (~c->flags & CLIENT_DEAD)
+			c->flags &= ~CLIENT_TODO_WINDOW;
+		c->flags |= CLIENT_REDRAWSTATUS;
+		server_client_unref(c);
+		ed->c = NULL;
+	}
 
 	json = todo_read_file(ed->path);
 	if (buf == NULL) {
@@ -6043,8 +6049,9 @@ todo_schedule_edit_start(__unused struct cmdq_item *item, void *data)
 		goto fail;
 	}
 	free(command);
-	ed->c = NULL;
-	server_client_unref(c);
+	/* The editor is on the window: its keys go there until it closes. */
+	c->flags |= CLIENT_TODO_WINDOW;
+	c->todo_window = c->session->curw->window->id;
 	return (CMD_RETURN_NORMAL);
 
 fail:
