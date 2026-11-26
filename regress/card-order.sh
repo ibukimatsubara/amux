@@ -1,8 +1,8 @@
 #!/bin/sh
 
 # Each column puts the cards to look at on top: cards with an AI state (the
-# latest change first), then 作業中, then 未着手, then 完了, in the order they
-# were made (Issues and PRs by number) within each. The cursor follows its card when an AI state or GitHub
+# latest change first), then 作業中, then 未着手, then 完了, the newest first
+# within each (Issues and PRs by the larger number). The cursor follows its card when an AI state or GitHub
 # moves it, and stays in place when a change by hand moves its card away.
 
 PATH=/bin:/usr/bin
@@ -215,7 +215,7 @@ ai()
 }
 
 # Without AI states: 作業中, then 未着手, then 完了.
-wait_for '[ "$(order)" = "gamma alpha beta delta" ]' \
+wait_for '[ "$(order)" = "gamma beta alpha delta" ]' \
 	"作業中, 未着手 and 完了 are not in order: $(order)"
 
 # A card with an AI state goes to the top, the latest change first.
@@ -251,7 +251,7 @@ wait_for '[ "$(order)" = "gamma beta alpha delta" ]' \
 # 返答済み stays on top until the task is 完了; a change by hand keeps the
 # cursor where it was, on the card that comes up into that place.
 keys Space
-wait_for '[ "$(order)" = "beta alpha gamma delta" ]' \
+wait_for '[ "$(order)" = "beta alpha delta gamma" ]' \
 	"完了 by hand did not move gamma down to 完了: $(order)"
 [ "$(shown)" = "todo $B" ] || fail "the cursor did not stay in place after a change by hand"
 
@@ -263,49 +263,49 @@ pr()
 
 # A closed Claude Code takes its AI state with it: beta goes back to 未着手.
 $INNER kill-window -t "$WB" || exit 1
-wait_for '[ "$(order)" = "alpha beta gamma delta" ]' \
+wait_for '[ "$(order)" = "alpha beta delta gamma" ]' \
 	"closing beta's Claude Code did not move it out of the top: $(order)"
 
 # 未着手 to 作業中 by hand keeps the cursor on its card where it moves to;
 # 作業中 to 完了 and 完了 to 未着手 leave the cursor in place.
 E=$(add epsilon)
-wait_for '[ "$(order)" = "alpha beta epsilon gamma delta" ]' \
-	"a new 未着手 is not after the other: $(order)"
+wait_for '[ "$(order)" = "alpha epsilon beta delta gamma" ]' \
+	"a new 未着手 is not above the other: $(order)"
 keys k k k k k
 keys j j
-wait_for 'right | grep -q epsilon' "j j did not select epsilon"
+wait_for 'right | grep -q beta' "j j did not select beta"
 keys Space
-wait_for '[ "$(order)" = "alpha epsilon beta gamma delta" ]' \
-	"作業中 by hand did not move epsilon up: $(order)"
-wait_for 'right | grep -q epsilon' "the cursor did not stay on epsilon when it began"
+wait_for '[ "$(order)" = "alpha beta epsilon delta gamma" ]' \
+	"作業中 by hand did not move beta up: $(order)"
+wait_for 'right | grep -q beta' "the cursor did not stay on beta when it began"
 keys Space
-wait_for '[ "$(order)" = "alpha beta gamma delta epsilon" ]' \
-	"完了 by hand did not move epsilon down: $(order)"
-wait_for 'right | grep -q beta' "the cursor did not stay in place when epsilon was done"
+wait_for '[ "$(order)" = "alpha epsilon delta gamma beta" ]' \
+	"完了 by hand did not move beta down: $(order)"
+wait_for 'right | grep -q epsilon' "the cursor did not stay in place when beta was done"
 keys j j j
-wait_for 'right | grep -q epsilon' "j j j did not select epsilon"
+wait_for 'right | grep -q beta' "j j j did not select beta"
 keys Space
-wait_for '[ "$(order)" = "alpha beta epsilon gamma delta" ]' \
-	"未着手 by hand did not move epsilon up: $(order)"
-wait_for 'right | grep -q delta' "the cursor did not stay in place when epsilon was reopened"
+wait_for '[ "$(order)" = "alpha epsilon beta delta gamma" ]' \
+	"未着手 by hand did not move beta up: $(order)"
+wait_for 'right | grep -q gamma' "the cursor did not stay in place when beta was reopened"
 
-# GitHub cards: a state set by hand (作業中) comes above 未着手, which is by
-# number.
+# GitHub cards: a state set by hand (作業中) comes above 未着手, which has the
+# larger number first.
 cards "$(pr 20 "first pr" review ""),$(pr 21 "second pr" review "")"
 wait_for 'screen | grep -q "first pr"' "the PR cards are not shown"
 prs()
 {
 	board | grep -oE 'first pr|second pr' | paste -sd' ' -
 }
-[ "$(prs)" = "first pr second pr" ] || fail "PRs are not by number: $(prs)"
+[ "$(prs)" = "second pr first pr" ] || fail "PRs are not by the larger number first: $(prs)"
 keys l l j
-wait_for 'right | grep -q "second pr"' "l l j did not select the second PR"
+wait_for 'right | grep -q "first pr"' "l l j did not select the first PR"
 # From the new conversation row: shell, Approve, マージ,
 # クローズ, then the review states from レビュー待ち.
 keys m
 wait_for 'screen | grep -q "レビュー中"' "m does not offer the review states"
 keys j j j j j j Enter
-wait_for '[ "$(prs)" = "second pr first pr" ]' "レビュー中 by hand did not move the PR up: $(prs)"
-wait_for 'right | grep -q "first pr"' "the cursor did not stay in place after a change by hand"
+wait_for '[ "$(prs)" = "first pr second pr" ]' "レビュー中 by hand did not move the PR up: $(prs)"
+wait_for 'right | grep -q "second pr"' "the cursor did not stay in place after a change by hand"
 
 exit 0
