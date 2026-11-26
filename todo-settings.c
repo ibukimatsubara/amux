@@ -97,6 +97,8 @@ enum todo_settings_kind {
 	TODO_SETTINGS_THEME,
 	TODO_SETTINGS_WIDTH,
 	TODO_SETTINGS_AGENT,
+	TODO_SETTINGS_DONE_HOURS,
+	TODO_SETTINGS_DONE_LIMIT,
 	TODO_SETTINGS_PROJECT,
 	TODO_SETTINGS_SCHEDULE,
 	TODO_SETTINGS_KEY
@@ -153,12 +155,20 @@ static const struct todo_key_row {
 
 static const u_int todo_width_presets[] = { 50, 60, 67, 75, 85 };
 
+static const u_int todo_done_hours_presets[] = { 1, 6, 12, 24, 48, 0 };
+
+static const u_int todo_done_limit_presets[] = { 5, 10, 20, 50, 0 };
+
 /* What the settings screen changed and is still to write to settings.json. */
 #define TODO_SAVE_THEME 0x1
 
 #define TODO_SAVE_WIDTH 0x2
 
 #define TODO_SAVE_AGENT 0x4
+
+#define TODO_SAVE_DONE_HOURS 0x8
+
+#define TODO_SAVE_DONE_LIMIT 0x10
 
 static int			 todo_save_flags;
 
@@ -232,6 +242,10 @@ static void
 todo_settings_next_width(void);
 static void
 todo_settings_next_agent(void);
+static void
+todo_settings_next_done_hours(void);
+static void
+todo_settings_next_done_limit(void);
 static char *
 todo_schedule_temp(const char *text);
 static void
@@ -269,6 +283,8 @@ todo_settings_defaults(void)
 	}
 	todo_settings.width_percent = TODO_WIDTH_DEFAULT;
 	todo_settings.agent = TODO_AGENT_CLAUDE;
+	todo_settings.done_hours = 6;
+	todo_settings.done_limit = 10;
 	free(todo_settings.theme);
 	todo_settings.theme = NULL;
 }
@@ -280,7 +296,7 @@ todo_settings_parse(struct json_node *root)
 	const char		*value;
 	key_code		 key;
 	char			*copy, *cp;
-	int64_t			 width;
+	int64_t			 width, number;
 	u_int			 i, j;
 
 	if (json_find_object(root, "keys", &keys, NULL) == 0) {
@@ -309,6 +325,12 @@ todo_settings_parse(struct json_node *root)
 	if (json_find_number(root, "todo_width_percent", &width, NULL) == 0 &&
 	    width >= 1 && width <= 100)
 		todo_settings.width_percent = (u_int)width;
+	if (json_find_number(root, "todo_done_hours", &number, NULL) == 0 &&
+	    number >= 0 && number <= UINT_MAX)
+		todo_settings.done_hours = (u_int)number;
+	if (json_find_number(root, "todo_done_limit", &number, NULL) == 0 &&
+	    number >= 0 && number <= UINT_MAX)
+		todo_settings.done_limit = (u_int)number;
 	if (json_find_string(root, "theme", &value, NULL) == 0) {
 		free(todo_settings.theme);
 		todo_settings.theme = json_decode_string(value);
@@ -616,6 +638,7 @@ todo_reload_settings(struct client *c)
 	}
 	todo_theme_load(c);
 	todo_bind_keys();
+	todo_sort_all();
 }
 
 static void
@@ -684,6 +707,18 @@ todo_settings_rows(u_int category, struct todo_settings_row **rowsp)
 		todo_settings_add(&rows, &n, TODO_SETTINGS_AGENT,
 		    xstrdup("既定のエージェント"),
 		    xstrdup(todo_agent_display_names[todo_settings.agent]), 0);
+		if (todo_settings.done_hours == 0)
+			value = xstrdup("隠さない");
+		else
+			xasprintf(&value, "%u時間", todo_settings.done_hours);
+		todo_settings_add(&rows, &n, TODO_SETTINGS_DONE_HOURS,
+		    xstrdup("完了を隠すまで"), value, 0);
+		if (todo_settings.done_limit == 0)
+			value = xstrdup("すべて");
+		else
+			xasprintf(&value, "%u件", todo_settings.done_limit);
+		todo_settings_add(&rows, &n, TODO_SETTINGS_DONE_LIMIT,
+		    xstrdup("完了を出す数"), value, 0);
 		break;
 	case TODO_SETTINGS_PROJECTS:
 		count = todo_ordered_projects(&list);
@@ -923,6 +958,14 @@ todo_save_callback(__unused int fd, __unused short events,
 		json_set_string(root, "agent",
 		    todo_agent_names[todo_settings.agent]);
 	}
+	if (todo_save_flags & TODO_SAVE_DONE_HOURS) {
+		json_set_number(root, "todo_done_hours",
+		    todo_settings.done_hours);
+	}
+	if (todo_save_flags & TODO_SAVE_DONE_LIMIT) {
+		json_set_number(root, "todo_done_limit",
+		    todo_settings.done_limit);
+	}
 	output = json_to_string_pretty(root);
 	todo_make_dir(dir);
 	if (todo_write_file(path, output) != 0)
@@ -1051,6 +1094,47 @@ todo_settings_next_agent(void)
 {
 	todo_settings.agent = (todo_settings.agent + 1) % TODO_AGENT_COUNT;
 	todo_save_soon(TODO_SAVE_AGENT);
+	todo_redraw_clients();
+}
+
+/*
+ * The next preset after value; 0 counts as the largest, so it comes last and
+ * the first preset follows it.
+ */
+static u_int
+todo_settings_next_preset(const u_int *presets, u_int n, u_int value)
+{
+	u_int	i;
+
+	for (i = 0; i < n; i++) {
+		if (presets[i] > value || (presets[i] == 0 && value != 0))
+			break;
+	}
+	if (i == n)
+		i = 0;
+	return (presets[i]);
+}
+
+/* The board and the timer follow at once. */
+static void
+todo_settings_next_done_hours(void)
+{
+	todo_settings.done_hours = todo_settings_next_preset(
+	    todo_done_hours_presets, nitems(todo_done_hours_presets),
+	    todo_settings.done_hours);
+	todo_save_soon(TODO_SAVE_DONE_HOURS);
+	todo_sort_all();
+	todo_redraw_clients();
+}
+
+static void
+todo_settings_next_done_limit(void)
+{
+	todo_settings.done_limit = todo_settings_next_preset(
+	    todo_done_limit_presets, nitems(todo_done_limit_presets),
+	    todo_settings.done_limit);
+	todo_save_soon(TODO_SAVE_DONE_LIMIT);
+	todo_sort_all();
 	todo_redraw_clients();
 }
 
@@ -1351,6 +1435,12 @@ todo_settings_change(struct client *c, struct todo_settings_row *row)
 		break;
 	case TODO_SETTINGS_AGENT:
 		todo_settings_next_agent();
+		break;
+	case TODO_SETTINGS_DONE_HOURS:
+		todo_settings_next_done_hours();
+		break;
+	case TODO_SETTINGS_DONE_LIMIT:
+		todo_settings_next_done_limit();
 		break;
 	case TODO_SETTINGS_SCHEDULE:
 		schedule_toggle(row->index);
