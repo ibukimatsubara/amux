@@ -189,6 +189,7 @@ enum Request {
     Add { project_id: i64, title: String },
     List { project_id: i64 },
     SetStatus { id: i64, status: Status },
+    SetProject { id: i64, project_id: i64 },
     AddProject { dir: String },
     ListProjects,
     SetProjectOrder { project_ids: Vec<i64> },
@@ -397,7 +398,7 @@ fn main() {
         "add" => {
             let project_id = args.next().unwrap_or_else(|| usage());
             let project_id: i64 = project_id.parse().unwrap_or_else(|_| usage());
-            if project_id < 1 {
+            if project_id < 0 {
                 usage();
             }
             let title = args.next().unwrap_or_else(|| usage());
@@ -406,7 +407,7 @@ fn main() {
         "list" => {
             let project_id = args.next().unwrap_or_else(|| usage());
             let project_id: i64 = project_id.parse().unwrap_or_else(|_| usage());
-            if project_id < 1 {
+            if project_id < 0 {
                 usage();
             }
             run_client(json!({"op": "list", "project_id": project_id}), true)
@@ -426,7 +427,7 @@ fn main() {
             let kind = args.next().unwrap_or_else(|| usage());
             let number = args.next().unwrap_or_else(|| usage());
             let number: i64 = number.parse().unwrap_or_else(|_| usage());
-            if project_id < 1 || number < 1 {
+            if project_id < 0 || number < 1 {
                 usage();
             }
             conversation_title(project_id, &kind, number)
@@ -437,7 +438,7 @@ fn main() {
             let kind = args.next().unwrap_or_else(|| usage());
             let number = args.next().unwrap_or_else(|| usage());
             let number: i64 = number.parse().unwrap_or_else(|_| usage());
-            if project_id < 1 || number < 1 {
+            if project_id < 0 || number < 1 {
                 usage();
             }
             conversation_session(project_id, &kind, number)
@@ -454,6 +455,7 @@ fn usage() -> ! {
     eprintln!("       amux-todo set <id> <status>");
     eprintln!("       amux-todo conversation-title <project_id> <kind> <number> < hook-input.json");
     eprintln!("       amux-todo conversation-session <project_id> <kind> <number> < hook-input.json");
+    eprintln!("       (project_id 0 is no project)");
     process::exit(2);
 }
 
@@ -970,7 +972,7 @@ fn handle_connection(
             Request::Add { project_id, title } => {
                 let result = {
                     let mut guard = state.lock().unwrap();
-                    if project_id < 1 {
+                    if project_id < 0 {
                         Err(format!("project_id {project_id} is out of range"))
                     } else if title.is_empty() {
                         Err("title is empty".to_string())
@@ -1006,7 +1008,7 @@ fn handle_connection(
                 }
             }
             Request::List { project_id } => {
-                if project_id < 1 {
+                if project_id < 0 {
                     let error = format!("project_id {project_id} is out of range");
                     reply(
                         &mut writer,
@@ -1101,6 +1103,41 @@ fn handle_connection(
                     )?,
                 }
             }
+            Request::SetProject { id, project_id } => {
+                let result = {
+                    let mut guard = state.lock().unwrap();
+                    if id < 1 {
+                        Err(format!("id {id} is out of range"))
+                    } else if project_id < 0 {
+                        Err(format!("project_id {project_id} is out of range"))
+                    } else {
+                        match guard.todos.get_mut(&id) {
+                            Some(todo) => {
+                                todo.project_id = project_id;
+                                todo.updated_at = now();
+                                let todo = todo.clone();
+                                publish(&mut guard, &Change::Todo(todo.clone()));
+                                let _ = save_tx.send(Some(Change::Todo(todo.clone())));
+                                Ok(todo)
+                            }
+                            None => Err(format!("todo {id} not found")),
+                        }
+                    }
+                };
+                match result {
+                    Ok(todo) => reply(
+                        &mut writer,
+                        &TodoResponse { ok: true, todo: &todo },
+                    )?,
+                    Err(error) => reply(
+                        &mut writer,
+                        &ErrorResponse {
+                            ok: false,
+                            error: &error,
+                        },
+                    )?,
+                }
+            }
             Request::SetCardState {
                 project_id,
                 kind,
@@ -1160,7 +1197,7 @@ fn handle_connection(
             } => {
                 let result = {
                     let mut guard = state.lock().unwrap();
-                    if project_id < 1 {
+                    if project_id < 0 {
                         Err(format!("project_id {project_id} is out of range"))
                     } else {
                         let change = match guard.conversations.get_mut(&session_id) {
@@ -1427,9 +1464,17 @@ fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) {
             match change {
                 Change::Todo(todo) => {
                     let project_id = todo.project_id;
-                    local.insert(todo.id, todo);
+                    let old_project_id = local.insert(todo.id, todo).map(|old| old.project_id);
                     if send_todos(&mut stream, &local, project_id).is_err() {
                         break;
+                    }
+                    // A moved TODO leaves the list it was in, so that list is sent again.
+                    if let Some(old_project_id) = old_project_id {
+                        if old_project_id != project_id
+                            && send_todos(&mut stream, &local, old_project_id).is_err()
+                        {
+                            break;
+                        }
                     }
                 }
                 Change::Project(project) => {
