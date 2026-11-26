@@ -33,11 +33,12 @@ static char	*todo_claude_settings(const char *, int64_t,
 		    const struct todo_card *);
 static char	*todo_uuid(void);
 static char *
-todo_codex_hook_command(const char *state);
+todo_codex_hook_command(const char *state, const char *name_todo);
 static int
 todo_codex_hook_found(struct json_node *event);
 static void
-todo_codex_hook_add(struct json_node *event, const char *state);
+todo_codex_hook_add(struct json_node *event, const char *state,
+		    const char *name_todo);
 static void	todo_codex_hooks(struct client *);
 static char	*todo_pi_extension(void);
 static char *
@@ -375,6 +376,7 @@ todo_claude_settings(const char *amux, int64_t project_id,
 {
 	char	*command, *working, *title, *waiting, *stop, *settings;
 	char	*session_set, *session_record;
+	char	*name = NULL, *names;
 	char	*path;
 
 	command = todo_hook_command(amux, "working");
@@ -388,6 +390,21 @@ todo_claude_settings(const char *amux, int64_t project_id,
 	free(path);
 	title = todo_json_escape(command);
 	free(command);
+	if (card->kind == TODO_CARD_TODO) {
+		if ((path = todo_helper_path("amux-todo")) == NULL)
+			path = xstrdup("amux-todo");
+		xasprintf(&command, "'%s' name-todo %lld claude || true", path,
+		    (long long)card->id);
+		free(path);
+		name = todo_json_escape(command);
+		free(command);
+	}
+	if (name != NULL)
+		xasprintf(&names, ",{\"type\":\"command\","
+		    "\"command\":\"%s\"}", name);
+	else
+		names = xstrdup("");
+	free(name);
 	if ((path = todo_helper_path("amux-todo")) == NULL)
 		path = xstrdup("amux-todo");
 	xasprintf(&command, "'%s' conversation-session %lld %s %lld || true", path,
@@ -421,7 +438,7 @@ todo_claude_settings(const char *amux, int64_t project_id,
 	    "{\"hooks\":{"
 	    "\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\","
 	    "\"command\":\"%s\"},{\"type\":\"command\","
-	    "\"command\":\"%s\",\"async\":true}]}],"
+	    "\"command\":\"%s\",\"async\":true}%s]}],"
 	    "\"SessionStart\":[{\"hooks\":[{\"type\":\"command\","
 	    "\"command\":\"%s\"},{\"type\":\"command\","
 	    "\"command\":\"%s\",\"async\":true}]}],"
@@ -429,10 +446,11 @@ todo_claude_settings(const char *amux, int64_t project_id,
 	    "\"hooks\":[{\"type\":\"command\","
 	    "\"command\":\"%s\"}]}],"
 	    "\"Stop\":[{\"hooks\":[{\"type\":\"command\","
-	    "\"command\":\"%s\"}]}]}}", working, title, session_set,
-	    session_record, waiting, stop);
+	    "\"command\":\"%s\"}]}]}}", working, title, names,
+	    session_set, session_record, waiting, stop);
 	free(working);
 	free(title);
+	free(names);
 	free(session_set);
 	free(session_record);
 	free(waiting);
@@ -458,10 +476,23 @@ todo_uuid(void)
 
 /* A Codex hook that only does anything inside an amux card pane. */
 static char *
-todo_codex_hook_command(const char *state)
+todo_codex_hook_command(const char *state, const char *name_todo)
 {
 	char	*command;
 
+	if (name_todo != NULL) {
+		xasprintf(&command,
+		    "if [ -n \"${AMUX_PANE-}\" ] && "
+		    "[ -n \"${AMUX_BIN-}\" ]; then "
+		    "\"$AMUX_BIN\" set -w -t \"$AMUX_PANE\" "
+		    "@ai_state %s >/dev/null 2>&1; "
+		    "if [ -n \"${AMUX_TODO_ID-}\" ]; then "
+		    "'%s' name-todo \"$AMUX_TODO_ID\" codex || true; "
+		    "else cat >/dev/null 2>&1; fi; "
+		    "else cat >/dev/null 2>&1; fi; :", state,
+		    name_todo);
+		return (command);
+	}
 	xasprintf(&command,
 	    "[ -n \"${AMUX_PANE-}\" ] && [ -n \"${AMUX_BIN-}\" ] && "
 	    "\"$AMUX_BIN\" set -w -t \"$AMUX_PANE\" @ai_state %s "
@@ -491,12 +522,13 @@ todo_codex_hook_found(struct json_node *event)
 }
 
 static void
-todo_codex_hook_add(struct json_node *event, const char *state)
+todo_codex_hook_add(struct json_node *event, const char *state,
+    const char *name_todo)
 {
 	struct json_node	*group, *hooks, *hook;
 	char			*command;
 
-	command = todo_codex_hook_command(state);
+	command = todo_codex_hook_command(state, name_todo);
 	group = json_add_object(event, NULL);
 	hooks = json_add_array(group, "hooks");
 	hook = json_add_object(hooks, NULL);
@@ -515,14 +547,15 @@ todo_codex_hooks(struct client *c)
 	static const struct {
 		const char	*event;
 		const char	*state;
+		int		 names;
 	} events[] = {
-		{ "UserPromptSubmit", "working" },
-		{ "PermissionRequest", "waiting" },
-		{ "Stop", "replied" }
+		{ "UserPromptSubmit", "working", 1 },
+		{ "PermissionRequest", "waiting", 0 },
+		{ "Stop", "replied", 0 }
 	};
 	const char		*home = find_home();
 	struct json_node	*root, *hooks, *event;
-	char			*dir, *path, *input, *output;
+	char			*dir, *path, *input, *output, *name_todo = NULL;
 	u_int			 i;
 	int			 changed = 0;
 
@@ -547,6 +580,8 @@ todo_codex_hooks(struct client *c)
 			goto unreadable_root;
 		hooks = json_add_object(root, "hooks");
 	}
+	if ((name_todo = todo_helper_path("amux-todo")) == NULL)
+		name_todo = xstrdup("amux-todo");
 	for (i = 0; i < nitems(events); i++) {
 		event = json_find(hooks, events[i].event);
 		if (event == NULL)
@@ -555,7 +590,8 @@ todo_codex_hooks(struct client *c)
 			goto unreadable_root;
 		if (todo_codex_hook_found(event))
 			continue;
-		todo_codex_hook_add(event, events[i].state);
+		todo_codex_hook_add(event, events[i].state,
+		    events[i].names ? name_todo : NULL);
 		changed = 1;
 	}
 	if (changed) {
@@ -575,6 +611,7 @@ unreadable:
 		    "codex hooks not readable: %s", path);
 	}
 out:
+	free(name_todo);
 	free(path);
 	free(dir);
 }
@@ -583,7 +620,21 @@ out:
 static char *
 todo_pi_extension(void)
 {
-	static const char extension[] =
+	const char *home = find_home();
+	char	*dir, *path, *old, *bin, *escaped, *extension;
+
+	if (home == NULL)
+		return (NULL);
+	xasprintf(&dir, "%s/.local/state/amux", home);
+	todo_make_dir(dir);
+	xasprintf(&path, "%s/pi-extension.ts", dir);
+	free(dir);
+	if ((bin = todo_helper_path("amux-todo")) == NULL)
+		bin = xstrdup("amux-todo");
+	escaped = todo_json_escape(bin);
+	free(bin);
+	xasprintf(&extension,
+	    "import { spawn } from \"node:child_process\";\n"
 	    "import type { ExtensionAPI } from "
 	    "\"@earendil-works/pi-coding-agent\";\n"
 	    "\n"
@@ -594,6 +645,17 @@ todo_pi_extension(void)
 	    "\n"
 	    "export default function (pi: ExtensionAPI) {\n"
 	    "\tlet running = false;\n"
+	    "\tlet named = false;\n"
+	    "\tpi.on(\"input\", async (event: any) => {\n"
+	    "\t\tconst id = process.env.AMUX_TODO_ID;\n"
+	    "\t\tif (named || !id) return;\n"
+	    "\t\tnamed = true;\n"
+	    "\t\tconst command = spawn(\"%s\", [\"name-todo\", id, "
+	    "\"pi\"]);\n"
+	    "\t\tcommand.on(\"error\", () => {});\n"
+	    "\t\tcommand.stdin.end(JSON.stringify({ prompt: "
+	    "typeof event.text === \"string\" ? event.text : \"\" }));\n"
+	    "\t});\n"
 	    "\tpi.on(\"agent_start\", async () => {\n"
 	    "\t\trunning = true;\n"
 	    "\t\treport(\"working\");\n"
@@ -608,22 +670,15 @@ todo_pi_extension(void)
 	    "\t\trunning = false;\n"
 	    "\t\treport(\"done\");\n"
 	    "\t});\n"
-	    "}\n";
-	const char *home = find_home();
-	char	*dir, *path, *old;
-
-	if (home == NULL)
-		return (NULL);
-	xasprintf(&dir, "%s/.local/state/amux", home);
-	todo_make_dir(dir);
-	xasprintf(&path, "%s/pi-extension.ts", dir);
-	free(dir);
+	    "}\n", escaped);
+	free(escaped);
 	old = todo_read_file(path);
 	if (old == NULL || strcmp(old, extension) != 0) {
 		if (todo_write_file(path, extension) != 0)
 			log_debug("could not write %s", path);
 	}
 	free(old);
+	free(extension);
 	return (path);
 }
 
@@ -811,6 +866,9 @@ todo_spawn_card_common(struct session *s, struct client *c,
 	env = environ_create();
 	amux = todo_amux_path();
 	environ_set(env, "AMUX_BIN", 0, "%s", amux);
+	if (!shell && card->kind == TODO_CARD_TODO)
+		environ_set(env, "AMUX_TODO_ID", 0, "%lld",
+		    (long long)card->id);
 	if (!shell) {
 		context = todo_card_context(s, card);
 		switch (agent) {
@@ -984,6 +1042,10 @@ todo_helper_path(const char *name)
 	char		*program;
 
 	if ((program = todo_sibling_path(name)) != NULL)
+		return (program);
+
+	if (strcmp(name, "amux-todo") == 0 &&
+	    (program = todo_server_path()) != NULL)
 		return (program);
 
 	path = getenv("PATH");

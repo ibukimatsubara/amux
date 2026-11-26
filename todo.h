@@ -61,6 +61,7 @@ enum todo_action {
 	TODO_ACTION_RIGHT,
 	TODO_ACTION_NEXT,
 	TODO_ACTION_ADD,
+	TODO_ACTION_QUICK,
 	TODO_ACTION_PROJECT,
 	TODO_ACTION_CYCLE,
 	TODO_ACTION_OPEN,
@@ -313,6 +314,8 @@ void	todo_open_picker(struct client *);
 void	todo_first_picker(void);
 
 void	todo_connect(void);
+
+char	*todo_server_path(void);
 
 const char *todo_colour(enum todo_colour_role);
 

@@ -44,6 +44,7 @@ const char *todo_action_names[TODO_ACTION_COUNT] = {
 	"right",
 	"next",
 	"add",
+	"quick",
 	"project",
 	"cycle",
 	"open",
@@ -62,6 +63,7 @@ const char *todo_action_defaults[TODO_ACTION_COUNT][TODO_KEYS_MAX] = {
 	{ "l" },
 	{ "Tab" },
 	{ "a" },
+	{ "A" },
 	{ "P" },
 	{ "Space" },
 	{ "Enter" },
@@ -192,6 +194,10 @@ static enum prompt_result todo_add_callback(struct client *, void *,
 		    const char *, enum prompt_key_result);
 static void	todo_add_free(void *);
 static void	todo_prompt_add(struct client *);
+static void	todo_quick(struct client *);
+static void	todo_quick_open(int64_t);
+static void	todo_window_closed(const char *, struct event_payload *,
+		    void *);
 static int	todo_selected_github(struct client *, struct github_card *,
 		    int64_t *);
 static void
@@ -936,6 +942,7 @@ todo_update(int64_t project_id, struct json_node *todos)
 	schedule_todos_changed(project_id);
 	todo_close_project(project_id);
 	todo_forget_selection(project_id);
+	todo_quick_open(project_id);
 	todo_redraw(project_id, 0);
 }
 
@@ -1181,6 +1188,40 @@ todo_retry_callback(__unused int fd, __unused short events, __unused void *data)
 	todo_connect();
 	if (todo_event == NULL)
 		todo_helper_pid = todo_spawn_helper("amux-todo");
+}
+
+/* The executable of the amux-todo this amux is connected to, or NULL. */
+char *
+todo_server_path(void)
+{
+#ifdef __APPLE__
+	char		path[PATH_MAX];
+	pid_t		pid;
+	socklen_t	len = sizeof pid;
+
+	if (todo_fd == -1 ||
+	    getsockopt(todo_fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &len) != 0)
+		return (NULL);
+	if (proc_pidpath(pid, path, sizeof path) <= 0)
+		return (NULL);
+	return (xstrdup(path));
+#elif defined(__linux__)
+	struct ucred	uc;
+	char		path[PATH_MAX], link[64];
+	socklen_t	len = sizeof uc;
+	ssize_t		n;
+
+	if (todo_fd == -1 ||
+	    getsockopt(todo_fd, SOL_SOCKET, SO_PEERCRED, &uc, &len) != 0)
+		return (NULL);
+	snprintf(link, sizeof link, "/proc/%ld/exe", (long)uc.pid);
+	if ((n = readlink(link, path, sizeof path - 1)) <= 0)
+		return (NULL);
+	path[n] = '\0';
+	return (xstrdup(path));
+#else
+	return (NULL);
+#endif
 }
 
 char *
@@ -1509,6 +1550,7 @@ todo_session_changed(__unused const char *name, struct event_payload *ep,
 	if ((c = event_payload_get_client(ep, "client")) == NULL)
 		return;
 	c->todo_sel_set = 0;
+	c->todo_quick_set = 0;
 	/* Settings are not per project: taking one off keeps them open. */
 	if (c->todo_mode != TODO_MODE_SETTINGS)
 		c->todo_mode = TODO_MODE_BOARD;
@@ -1632,6 +1674,79 @@ todo_prompt_add(struct client *c)
 	add->project_id = project_id;
 	status_prompt_set(c, NULL, "Title: ", NULL, todo_add_callback,
 	    todo_add_free, add, 0, PROMPT_TYPE_COMMAND);
+}
+
+/* A on the board: a TODO to name from the first prompt, opened at once. */
+static void
+todo_quick(struct client *c)
+{
+	int64_t	project_id;
+
+	if (c == NULL || c->session == NULL ||
+	    c->todo_mode != TODO_MODE_BOARD || todo_typing(c))
+		return;
+	if (!todo_project_id(c->session, &project_id))
+		return;
+	c->todo_quick_set = 1;
+	c->todo_quick_project = project_id;
+	c->todo_quick_after = todo_todo_last_id(project_id);
+	todo_send_add(project_id, "指示待ち");
+}
+
+/* Open the TODO the add made for a waiting client. */
+static void
+todo_quick_open(int64_t project_id)
+{
+	struct client		*c;
+	struct todo_project	*p;
+	struct todo		*t;
+	struct todo_card	 card;
+	struct winlink		*wl;
+	int64_t			 id;
+	int			 found;
+
+	if ((p = todo_find_project(project_id)) == NULL)
+		return;
+	TAILQ_FOREACH(c, &clients, entry) {
+		if (!c->todo_quick_set || c->todo_quick_project != project_id ||
+		    (c->flags & CLIENT_DEAD) || c->session == NULL)
+			continue;
+		found = 0;
+		id = 0;
+		TAILQ_FOREACH(t, &p->todos, entry) {
+			if (t->id <= c->todo_quick_after ||
+			    strcmp(t->title, "指示待ち") != 0)
+				continue;
+			if (!found || t->id < id) {
+				found = 1;
+				id = t->id;
+			}
+		}
+		if (!found)
+			continue;
+		c->todo_quick_set = 0;
+		card.kind = TODO_CARD_TODO;
+		card.id = id;
+		wl = todo_spawn_card_agent(c, NULL, &card,
+		    todo_settings.agent);
+		if (wl != NULL)
+			todo_enter(c, wl);
+	}
+}
+
+static void
+todo_window_closed(__unused const char *name, struct event_payload *ep,
+    __unused void *data)
+{
+	struct window		*w;
+	struct todo_card	 card;
+
+	if ((w = event_payload_get_window(ep, "window")) == NULL ||
+	    !todo_window_card(w, &card) || card.kind != TODO_CARD_TODO ||
+	    options_get_only(w->options, "@card_agent") == NULL)
+		return;
+	todo_send("{\"op\":\"discard_waiting\",\"id\":%lld}\n",
+	    (long long)card.id);
 }
 
 static int
@@ -1763,6 +1878,8 @@ cmd_todo_exec(struct cmd *self, struct cmdq_item *item)
 		todo_move(c, TODO_COLUMNS, 0);
 	else if (strcmp(action, "add") == 0)
 		todo_prompt_add(c);
+	else if (strcmp(action, "quick") == 0)
+		todo_quick(c);
 	else if (strcmp(action, "project") == 0)
 		todo_open_picker(c);
 	else if (strcmp(action, "cycle") == 0)
@@ -1826,5 +1943,6 @@ todo_start(void)
 	evtimer_set(&todo_reshow_timer, todo_reshow_callback, NULL);
 	evtimer_set(&todo_spin_timer, todo_spin_callback, NULL);
 	events_add_sink("window-unlinked", todo_reshow_soon, NULL);
+	events_add_sink("window-closed", todo_window_closed, NULL);
 	events_add_sink("window-resized", todo_reshow_soon, NULL);
 }

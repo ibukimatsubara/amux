@@ -122,6 +122,7 @@ static const struct todo_key_row {
 	{ "開く", TODO_ACTION_OPEN, NULL },
 	{ "操作画面を開く", TODO_ACTION_MENU, NULL },
 	{ "TODO を足す", TODO_ACTION_ADD, NULL },
+	{ "指示を出して始める", TODO_ACTION_QUICK, NULL },
 	{ "設定を開く", TODO_ACTION_SETTINGS, NULL },
 	{ "プロジェクトを開く", TODO_ACTION_PROJECT, NULL },
 	{ "前のプロジェクト", TODO_ACTION_PROJECT_PREVIOUS, NULL },
