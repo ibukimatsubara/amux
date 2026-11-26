@@ -175,7 +175,8 @@ screen_write_set_client_cb(struct tty_ctx *ttyctx, struct client *c)
 		return (-1);
 	}
 
-	if (wp->flags & (PANE_REDRAW|PANE_DROP))
+	if ((~ttyctx->flags & TTY_CTX_NO_CELLS) &&
+	    (wp->flags & (PANE_REDRAW|PANE_DROP)))
 		return (-1);
 	if (c->flags & CLIENT_REDRAWWINDOW) {
 		/*
