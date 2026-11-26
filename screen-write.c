@@ -169,7 +169,8 @@ screen_write_set_client_cb(struct tty_ctx *ttyctx, struct client *c)
 	 * be written directly: redraw it through the scene, which leaves the
 	 * cells under the menu out.
 	 */
-	if (wp->window->menu != NULL && menu_is_centre(wp->window->menu)) {
+	if ((~ttyctx->flags & TTY_CTX_NO_CELLS) &&
+	    wp->window->menu != NULL && menu_is_centre(wp->window->menu)) {
 		wp->flags |= (PANE_REDRAW|PANE_REDRAWSCROLLBAR);
 		return (-1);
 	}
@@ -327,6 +328,9 @@ screen_write_initctx(struct screen_write_ctx *ctx, struct tty_ctx *ttyctx,
 	ttyctx->ocy = s->cy;
 	ttyctx->orlower = s->rlower;
 	ttyctx->orupper = s->rupper;
+
+	if (ctx->flags & SCREEN_WRITE_NO_CELLS)
+		ttyctx->flags |= TTY_CTX_NO_CELLS;
 
 	if (check_obscured && screen_write_pane_is_obscured(ctx))
 		ttyctx->flags |= TTY_CTX_PANE_OBSCURED;
@@ -3276,7 +3280,9 @@ screen_write_setselection(struct screen_write_ctx *ctx, const char *clip,
 {
 	struct tty_ctx	ttyctx;
 
+	ctx->flags |= SCREEN_WRITE_NO_CELLS;
 	screen_write_initctx(ctx, &ttyctx, 0, 0);
+	ctx->flags &= ~SCREEN_WRITE_NO_CELLS;
 	ttyctx.sel.clip = clip;
 	ttyctx.sel.data = str;
 	ttyctx.sel.size = len;
@@ -3292,7 +3298,9 @@ screen_write_rawstring(struct screen_write_ctx *ctx, u_char *str, u_int len,
 	struct tty_ctx	ttyctx;
 
 	screen_write_flush(ctx);
+	ctx->flags |= SCREEN_WRITE_NO_CELLS;
 	screen_write_initctx(ctx, &ttyctx, 0, 0);
+	ctx->flags &= ~SCREEN_WRITE_NO_CELLS;
 	if (allow_invisible_panes)
 		ttyctx.flags |= TTY_CTX_INVISIBLE_PANES;
 	ttyctx.data.data = str;

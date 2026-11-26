@@ -2134,6 +2134,10 @@ redraw_draw(struct client *c, struct window_pane *wp, int flags)
 		}
 	}
 
+	if (w->menu != NULL && (flags & REDRAW_MENU) &&
+	    !menu_is_centre(w->menu))
+		redraw_draw_menu_lines(&dctx);
+
 	if (flags & REDRAW_SIDE_STATUS) {
 		side_width = status_side_size(c);
 		side_x = status_side_at_column(c);
@@ -2148,6 +2152,11 @@ redraw_draw(struct client *c, struct window_pane *wp, int flags)
 			}
 		}
 	}
+
+	/* After the side status, but before the status lines. */
+	if (w->menu != NULL && (flags & REDRAW_MENU) &&
+	    menu_is_centre(w->menu))
+		redraw_draw_centre_menu(&dctx);
 
 	if (flags & REDRAW_STATUS) {
 		u_int	 top = status_top_size(c);
@@ -2164,14 +2173,6 @@ redraw_draw(struct client *c, struct window_pane *wp, int flags)
 			tty_draw_line(tty, sl, 0, top + i, tty->sx, 0,
 			    c->tty.sy - bottom + i, NULL);
 		}
-	}
-
-	/* After the status lines, so the side status does not cover it. */
-	if (w->menu != NULL && (flags & REDRAW_MENU)) {
-		if (menu_is_centre(w->menu))
-			redraw_draw_centre_menu(&dctx);
-		else
-			redraw_draw_menu_lines(&dctx);
 	}
 
 #ifdef ENABLE_IMAGES
