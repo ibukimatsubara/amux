@@ -99,6 +99,7 @@ enum todo_settings_kind {
 	TODO_SETTINGS_AGENT,
 	TODO_SETTINGS_DONE_HOURS,
 	TODO_SETTINGS_DONE_LIMIT,
+	TODO_SETTINGS_TITLE_LINES,
 	TODO_SETTINGS_PROJECT,
 	TODO_SETTINGS_SCHEDULE,
 	TODO_SETTINGS_SCHEDULE_PROJECT,
@@ -171,6 +172,8 @@ static const u_int todo_done_limit_presets[] = { 5, 10, 20, 50, 0 };
 #define TODO_SAVE_DONE_HOURS 0x8
 
 #define TODO_SAVE_DONE_LIMIT 0x10
+
+#define TODO_SAVE_TITLE_LINES 0x20
 
 static int			 todo_save_flags;
 
@@ -250,6 +253,8 @@ static void
 todo_settings_next_done_hours(void);
 static void
 todo_settings_next_done_limit(void);
+static void
+todo_settings_next_title_lines(void);
 static char *
 todo_schedule_temp(const char *text);
 static void
@@ -286,6 +291,7 @@ todo_settings_defaults(void)
 		}
 	}
 	todo_settings.width_percent = TODO_WIDTH_DEFAULT;
+	todo_settings.title_lines = 1;
 	todo_settings.agent = TODO_AGENT_CLAUDE;
 	todo_settings.done_hours = 6;
 	todo_settings.done_limit = 10;
@@ -300,7 +306,7 @@ todo_settings_parse(struct json_node *root)
 	const char		*value;
 	key_code		 key;
 	char			*copy, *cp;
-	int64_t			 width, number;
+	int64_t			 width, number, title_lines;
 	u_int			 i, j;
 
 	if (json_find_object(root, "keys", &keys, NULL) == 0) {
@@ -335,6 +341,9 @@ todo_settings_parse(struct json_node *root)
 	if (json_find_number(root, "todo_done_limit", &number, NULL) == 0 &&
 	    number >= 0 && number <= UINT_MAX)
 		todo_settings.done_limit = (u_int)number;
+	if (json_find_number(root, "card_title_lines", &title_lines, NULL) == 0 &&
+	    title_lines >= 1 && title_lines <= 3)
+		todo_settings.title_lines = (u_int)title_lines;
 	if (json_find_string(root, "theme", &value, NULL) == 0) {
 		free(todo_settings.theme);
 		todo_settings.theme = json_decode_string(value);
@@ -738,6 +747,9 @@ todo_settings_rows(u_int category, struct client *c,
 			xasprintf(&value, "%u件", todo_settings.done_limit);
 		todo_settings_add(&rows, &n, TODO_SETTINGS_DONE_LIMIT,
 		    xstrdup("完了を出す数"), value, 0);
+		xasprintf(&value, "%u行", todo_settings.title_lines);
+		todo_settings_add(&rows, &n, TODO_SETTINGS_TITLE_LINES,
+		    xstrdup("カードのタイトルの行数"), value, 0);
 		break;
 	case TODO_SETTINGS_PROJECTS:
 		count = todo_ordered_projects(&list);
@@ -993,6 +1005,10 @@ todo_save_callback(__unused int fd, __unused short events,
 		json_set_number(root, "todo_done_limit",
 		    todo_settings.done_limit);
 	}
+	if (todo_save_flags & TODO_SAVE_TITLE_LINES) {
+		json_set_number(root, "card_title_lines",
+		    todo_settings.title_lines);
+	}
 	output = json_to_string_pretty(root);
 	todo_make_dir(dir);
 	if (todo_write_file(path, output) != 0)
@@ -1162,6 +1178,15 @@ todo_settings_next_done_limit(void)
 	    todo_settings.done_limit);
 	todo_save_soon(TODO_SAVE_DONE_LIMIT);
 	todo_sort_all();
+	todo_redraw_clients();
+}
+
+/* Use the next title line count, back to 1 after 3. */
+static void
+todo_settings_next_title_lines(void)
+{
+	todo_settings.title_lines = todo_settings.title_lines % 3 + 1;
+	todo_save_soon(TODO_SAVE_TITLE_LINES);
 	todo_redraw_clients();
 }
 
@@ -1470,6 +1495,9 @@ todo_settings_change(struct client *c, struct todo_settings_row *row)
 		break;
 	case TODO_SETTINGS_DONE_LIMIT:
 		todo_settings_next_done_limit();
+		break;
+	case TODO_SETTINGS_TITLE_LINES:
+		todo_settings_next_title_lines();
 		break;
 	case TODO_SETTINGS_SCHEDULE:
 		schedule_toggle(row->index);

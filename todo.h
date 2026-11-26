@@ -164,6 +164,7 @@ extern const char *todo_agent_display_names[TODO_AGENT_COUNT];
 struct todo_settings {
 	key_code	keys[TODO_ACTION_COUNT][TODO_KEYS_MAX];
 	u_int		width_percent;
+	u_int		title_lines;
 	enum todo_agent	agent;
 	char		*theme;	/* NULL is the terminal theme */
 	u_int		done_hours;	/* 0: never hide by time */
@@ -291,7 +292,7 @@ void	todo_add_fg(struct evbuffer *, enum todo_colour_role);
 
 void	todo_add_separator(struct evbuffer *, int);
 
-u_int	todo_card_block_height(struct session *, u_int);
+u_int	todo_card_block_height(struct client *, struct session *, u_int);
 
 struct todo *todo_item_at(struct todo_items *, u_int);
 
