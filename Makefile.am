@@ -222,8 +222,10 @@ dist_tmux_SOURCES = \
 	todo-api.c \
 	todo-dialog.c \
 	todo-draw.c \
+	todo-onboarding.c \
 	todo-project.c \
 	todo-settings.c \
+	todo-usage.c \
 	todo.c \
 	todo.h \
 	tty-acs.c \

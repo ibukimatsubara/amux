@@ -604,16 +604,57 @@ menu_destroy(struct window *w)
 	w->menu = NULL;
 }
 
-void
-menu_get_cursor(struct menu_data *md, u_int *cx, u_int *cy)
+/* Whether the menu is drawn centred on the client's terminal. */
+int
+menu_is_centre(struct menu_data *md)
+{
+	return (md->flags & MENU_CENTRE);
+}
+
+/*
+ * Get the client position of the top left of a centred menu. Returns 1 for a
+ * centred menu, 0 for one positioned in the window.
+ */
+int
+menu_client_position(struct menu_data *md, struct client *c, u_int *px,
+    u_int *py)
+{
+	u_int	sx, sy, rows;
+
+	if (~md->flags & MENU_CENTRE)
+		return (0);
+
+	sx = menu_width(md);
+	sy = menu_height(md);
+
+	*px = (c->tty.sx > sx) ? (c->tty.sx - sx) / 2 : 0;
+	rows = (c->tty.sy > status_line_size(c)) ?
+	    c->tty.sy - status_line_size(c) : 0;
+	*py = status_top_size(c);
+	if (rows > sy)
+		*py += (rows - sy) / 2;
+	return (1);
+}
+
+/*
+ * Get the cursor position for a menu. Returns 1 if it is in client
+ * coordinates (a centred menu), 0 if it is in window coordinates.
+ */
+int
+menu_get_cursor(struct menu_data *md, struct client *c, u_int *cx, u_int *cy)
 {
 	u_int	border = (md->border_lines != BOX_LINES_NONE);
+	u_int	px = md->px, py = md->py;
+	int	centre;
 
-	*cx = md->px + 1 + border;
+	centre = menu_client_position(md, c, &px, &py);
+
+	*cx = px + 1 + border;
 	if (md->choice == -1 || (md->flags & MENU_FILTER))
-		*cy = md->py;
+		*cy = py;
 	else
-		*cy = md->py + border + ((u_int)md->choice - md->offset);
+		*cy = py + border + ((u_int)md->choice - md->offset);
+	return (centre);
 }
 
 struct screen *
@@ -667,7 +708,7 @@ menu_key(struct client *c, struct menu_data *md, struct key_event *event)
 	enum cmd_parse_status		 status;
 	char				*error;
 	key_code			 key;
-	u_int				 border, top, rows, idx;
+	u_int				 border, top, rows, idx, px, py;
 	menu_choice_cb			 cb;
 
 	if (KEYC_IS_MOUSE(event->key)) {
@@ -685,7 +726,11 @@ menu_key(struct client *c, struct menu_data *md, struct key_event *event)
 			return (0);
 		}
 		border = (md->border_lines != BOX_LINES_NONE);
-		top = md->py + border;
+		px = md->px;
+		py = md->py;
+		if (md->flags & MENU_CENTRE)
+			menu_client_position(md, c, &px, &py);
+		top = py + border;
 		if (md->flags & MENU_FILTER) {
 			top++;
 			rows = menu_filter_rows(md);
@@ -697,7 +742,7 @@ menu_key(struct client *c, struct menu_data *md, struct key_event *event)
 			if (n > (int)rows)
 				n = rows;
 		}
-		if (m->x < md->px || m->x >= md->px + menu_width(md) ||
+		if (m->x < px || m->x >= px + menu_width(md) ||
 		    m->y < top || m->y >= top + n) {
 			if (~md->flags & MENU_STAYOPEN) {
 				if (!move && MOUSE_RELEASE(m->b))
@@ -913,24 +958,26 @@ menu_resize(struct menu_data *md, struct window *w)
 
 	if (md == NULL)
 		return;
-	nx = md->px;
-	ny = md->py;
 
 	menu_data_size(md, &sx, &sy);
-	if (nx + sx > w->sx) {
-		if (w->sx <= sx)
-			nx = 0;
-		else
-			nx = w->sx - sx;
+	if (~md->flags & MENU_CENTRE) {
+		nx = md->px;
+		ny = md->py;
+		if (nx + sx > w->sx) {
+			if (w->sx <= sx)
+				nx = 0;
+			else
+				nx = w->sx - sx;
+		}
+		if (ny + sy > w->sy) {
+			if (w->sy <= sy)
+				ny = 0;
+			else
+				ny = w->sy - sy;
+		}
+		md->px = nx;
+		md->py = ny;
 	}
-	if (ny + sy > w->sy) {
-		if (w->sy <= sy)
-			ny = 0;
-		else
-			ny = w->sy - sy;
-	}
-	md->px = nx;
-	md->py = ny;
 
 	if (screen_size_x(&md->s) != sx || screen_size_y(&md->s) != sy)
 		screen_resize(&md->s, sx, sy, 0);
@@ -976,14 +1023,16 @@ menu_display(struct menu *menu, int flags, int starting_choice,
 		menu_get_filter_size(menu, lines, w->sy, &sx, &sy);
 	else
 		menu_get_scroll_size(menu, lines, w->sy, &sx, &sy);
-	if (sx >= w->sx)
-		px = 0;
-	else if (px + sx > w->sx)
-		px = w->sx - sx;
-	if (sy >= w->sy)
-		py = 0;
-	else if (py + sy > w->sy)
-		py = w->sy - sy;
+	if (~flags & MENU_CENTRE) {
+		if (sx >= w->sx)
+			px = 0;
+		else if (px + sx > w->sx)
+			px = w->sx - sx;
+		if (sy >= w->sy)
+			py = 0;
+		else if (py + sy > w->sy)
+			py = w->sy - sy;
+	}
 	w->menu_last_px = px;
 	w->menu_last_py = py;
 

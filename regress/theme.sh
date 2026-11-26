@@ -297,4 +297,73 @@ esc_line "amux v0.1.0" | nobg ||
 esc_line "q 閉じる" | sed 's/.*board//' | nobg ||
 	fail "the bottom row has a background: $(esc_line "q 閉じる")"
 
+# The colours of the first character of $1 on the screen, as "fg bg" in the
+# terms of the escapes ("default" for the terminal's own).
+cell()
+{
+	esc | python3 -c '
+import re, sys
+for line in sys.stdin:
+    fg = bg = "default"
+    for part in re.split("(\x1b\\[[0-9;]*m)", line):
+        if not part.startswith("\x1b["):
+            if sys.argv[1] in part:
+                print(fg, bg)
+                sys.exit(0)
+            continue
+        p = part[2:-1].split(";")
+        i = 0
+        while i < len(p):
+            n = int(p[i] or 0)
+            if n in (38, 48):
+                k = 5 if p[i + 1] == "2" else 3
+                v = ";".join(p[i:i + k])
+                i += k - 1
+                if n == 38:
+                    fg = v
+                else:
+                    bg = v
+            elif n == 0:
+                fg = bg = "default"
+            elif n == 39:
+                fg = "default"
+            elif n == 49:
+                bg = "default"
+            elif 30 <= n <= 37 or 90 <= n <= 97:
+                fg = str(n)
+            elif 40 <= n <= 47 or 100 <= n <= 107:
+                bg = str(n)
+            i += 1
+sys.exit(1)
+' "$1"
+}
+
+# The dialog m opens has the board's colours, not tmux's menu colours: the
+# theme's text on the terminal's own background, the selected row on the
+# selection background, and the border in the accent, as around the part of
+# the screen the keys are in. Another theme changes them, and terminal uses
+# the terminal's own text colour, not tmux's.
+dialog_colours()
+{
+	keys m
+	wait_for 'screen | grep -q "新しい会話を始める"' "m does not open the dialog"
+	[ "$(cell "新しい会話を始める")" = "$1 $2" ] ||
+		fail "the selected row is $(cell "新しい会話を始める"), not the theme's text on its selection"
+	[ "$(cell "シェルを開く")" = "$1 default" ] ||
+		fail "a row is $(cell "シェルを開く"), not the theme's text"
+	[ "$(cell "┌")" = "$3 default" ] ||
+		fail "the border is $(cell "┌"), not the theme's accent"
+	keys Escape
+	wait_for '! screen | grep -q "新しい会話を始める"' "Escape did not close the dialog"
+}
+printf '{"theme": "github-dark"}\n' >"$HOME/.config/amux/settings.json"
+$INNER reload-settings || fail "reload-settings failed"
+dialog_colours "38;2;230;237;243" "48;2;31;42;58" "38;2;47;129;247"
+printf '{"theme": "nord"}\n' >"$HOME/.config/amux/settings.json"
+$INNER reload-settings || fail "reload-settings failed"
+dialog_colours "38;2;236;239;244" "48;2;59;66;82" "38;2;136;192;208"
+printf '{"theme": "terminal"}\n' >"$HOME/.config/amux/settings.json"
+$INNER reload-settings || fail "reload-settings failed"
+dialog_colours default 100 36
+
 exit 0

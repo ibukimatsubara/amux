@@ -25,13 +25,6 @@
 #include "tmux.h"
 #include "todo.h"
 
-/* A project folder the amux-todo server suggests for the picker. */
-struct todo_candidate {
-	char			*dir;
-	char			*name;
-	int			 history;
-};
-
 static struct todo_candidate	*todo_candidates;
 
 static u_int			 todo_candidate_count;
@@ -76,7 +69,7 @@ static enum cmd_retval
 todo_picker_choose(__unused struct cmdq_item *item, void *data);
 static void	todo_picker_callback(struct menu *, u_int, key_code, void *);
 static int	todo_has_projects(void);
-static int	todo_open_first_picker(void);
+static int	todo_open_first_onboarding(void);
 static void	todo_picker_client_callback(const char *,
 		    struct event_payload *, void *);
 static void	todo_send_add_project(const char *);
@@ -192,8 +185,11 @@ todo_is_start_session(struct session *s)
 void
 todo_open_first_project(struct client *c)
 {
-	struct session	*first, *old = c->session;
+	struct session	*first, *old;
 
+	if (todo_onboarding(c))
+		return;
+	old = c->session;
 	if ((c->flags & CLIENT_DEAD) || !todo_is_start_session(old) ||
 	    (first = todo_first_project_session()) == NULL)
 		return;
@@ -263,6 +259,30 @@ todo_candidates_update(struct json_node *array)
 		tc->name = json_decode_string(name);
 		tc->history = history;
 	}
+}
+
+/*
+ * The history candidates that are not registered yet, in the order the
+ * amux-todo server sent them. Caller frees the fields and the list.
+ */
+u_int
+todo_history_candidates(struct todo_candidate **listp)
+{
+	struct todo_candidate	*list = NULL;
+	u_int			 n = 0, i;
+
+	for (i = 0; i < todo_candidate_count; i++) {
+		if (!todo_candidates[i].history ||
+		    todo_find_project_dir(todo_candidates[i].dir) != NULL)
+			continue;
+		list = xreallocarray(list, n + 1, sizeof *list);
+		list[n].dir = xstrdup(todo_candidates[i].dir);
+		list[n].name = xstrdup(todo_candidates[i].name);
+		list[n].history = 1;
+		n++;
+	}
+	*listp = list;
+	return (n);
 }
 
 /*
@@ -493,12 +513,12 @@ todo_has_projects(void)
 }
 
 /*
- * Open the picker for a client on a session amux made without a project, if
- * there is one. Sessions nobody is attached to are skipped so a detached amux
- * sharing the amux-todo server does not take the picker.
+ * Open the first-run screens on the active pane of a client on a session
+ * without a project, if there is one. Sessions nobody is attached to are
+ * skipped so a detached amux sharing the amux-todo server does not take them.
  */
 static int
-todo_open_first_picker(void)
+todo_open_first_onboarding(void)
 {
 	struct client	*c;
 	int64_t		 id;
@@ -509,7 +529,8 @@ todo_open_first_picker(void)
 			continue;
 		/* A picker the user has opened keeps what they typed. */
 		if (c->session->curw->window->menu == NULL)
-			todo_open_picker(c);
+			window_pane_set_mode(c->session->curw->window->active,
+			    NULL, &todo_onboarding_mode, NULL, NULL, NULL);
 		return (1);
 	}
 	return (0);
@@ -519,7 +540,7 @@ static void
 todo_picker_client_callback(__unused const char *name,
     __unused struct event_payload *ep, __unused void *data)
 {
-	if (todo_has_projects() || todo_open_first_picker()) {
+	if (todo_has_projects() || todo_open_first_onboarding()) {
 		events_remove_sink(todo_picker_sink);
 		todo_picker_sink = NULL;
 	}
@@ -527,8 +548,8 @@ todo_picker_client_callback(__unused const char *name,
 
 /*
  * With no project registered when the first candidates arrive, open the
- * picker once. They can arrive before the first client is attached; a project
- * added before then means the picker is not needed.
+ * first-run screens once. They can arrive before the first client is
+ * attached; a project added before then means they are not needed.
  */
 void
 todo_first_picker(void)
@@ -536,7 +557,7 @@ todo_first_picker(void)
 	if (todo_picker_done)
 		return;
 	todo_picker_done = 1;
-	if (!todo_has_projects() && !todo_open_first_picker()) {
+	if (!todo_has_projects() && !todo_open_first_onboarding()) {
 		todo_picker_sink = events_add_sink("client-session-changed",
 		    todo_picker_client_callback, NULL);
 	}

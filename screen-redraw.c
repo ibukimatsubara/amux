@@ -907,18 +907,31 @@ static void
 redraw_mark_menu(struct redraw_build_ctx *bctx)
 {
 	struct menu_data		*md = bctx->w->menu;
+	struct client			*c = bctx->c;
 	struct redraw_build_cell	*bc;
-	u_int				 px, py, x, y, sx, sy;
+	u_int				 px, py, x, y, sx, sy, mx, my;
+	int				 wx, wy;
 
 	if (md == NULL)
 		return;
 
 	sx = menu_width(md);
 	sy = menu_height(md);
+	if (menu_client_position(md, c, &mx, &my)) {
+		/* Centred in the client: convert to window coordinates. */
+		wx = (int)mx + (int)bctx->ox;
+		wy = (int)my + (int)bctx->oy;
+		if (status_side_at_column(c) == 0)
+			wx -= (int)status_side_size(c);
+		wy -= (int)status_top_size(c);
+	} else {
+		wx = (int)menu_x(md);
+		wy = (int)menu_y(md);
+	}
 	for (py = 0; py < sy; py++) {
 		for (px = 0; px < sx; px++) {
-			if (!redraw_window_to_scene(bctx, menu_x(md) + px,
-			    menu_y(md) + py, &x, &y))
+			if (!redraw_window_to_scene(bctx, wx + (int)px,
+			    wy + (int)py, &x, &y))
 				continue;
 			bc = redraw_get_build_cell(bctx, x, y);
 			memset(bc, 0, sizeof *bc);
@@ -1607,11 +1620,41 @@ redraw_draw_menu_span(struct redraw_draw_ctx *dctx,
 	struct screen		*s = menu_screen(span->data.m.md);
 	u_int			 px;
 
+	/* A centred menu is drawn over the whole screen, not as a span. */
+	if (menu_is_centre(span->data.m.md))
+		return;
+
 #ifdef ENABLE_IMAGES
 	image_redraw_start(tty, x, y, n, 1);
 #endif
 	px = span->data.m.px + (x - dctx->side_left - span->x);
 	tty_draw_line(tty, s, px, span->data.m.py, n, x, y, NULL);
+}
+
+/* Draw a centred menu's lines at the client position, over the side status. */
+static void
+redraw_draw_centre_menu(struct redraw_draw_ctx *dctx)
+{
+	struct redraw_scene	*scene = dctx->scene;
+	struct client		*c = scene->c;
+	struct tty		*tty = &c->tty;
+	struct menu_data	*md = scene->w->menu;
+	struct screen		*s;
+	u_int			 px, py, i, width;
+
+	if (md == NULL || !menu_is_centre(md))
+		return;
+	if (!menu_client_position(md, c, &px, &py))
+		return;
+
+	s = menu_screen(md);
+	width = menu_width(md);
+	for (i = 0; i < menu_height(md); i++) {
+#ifdef ENABLE_IMAGES
+		image_redraw_start(tty, px, py + i, width, 1);
+#endif
+		tty_draw_line(tty, s, 0, i, width, px, py + i, NULL);
+	}
 }
 
 /* Draw a span. */
@@ -2090,7 +2133,9 @@ redraw_draw(struct client *c, struct window_pane *wp, int flags)
 			}
 		}
 	}
-	if (w->menu != NULL && (flags & REDRAW_MENU))
+
+	if (w->menu != NULL && (flags & REDRAW_MENU) &&
+	    !menu_is_centre(w->menu))
 		redraw_draw_menu_lines(&dctx);
 
 	if (flags & REDRAW_SIDE_STATUS) {
@@ -2107,6 +2152,11 @@ redraw_draw(struct client *c, struct window_pane *wp, int flags)
 			}
 		}
 	}
+
+	/* After the side status, but before the status lines. */
+	if (w->menu != NULL && (flags & REDRAW_MENU) &&
+	    menu_is_centre(w->menu))
+		redraw_draw_centre_menu(&dctx);
 
 	if (flags & REDRAW_STATUS) {
 		u_int	 top = status_top_size(c);

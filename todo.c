@@ -49,7 +49,8 @@ const char *todo_action_names[TODO_ACTION_COUNT] = {
 	"project_previous",
 	"project_next",
 	"quit",
-	"settings"
+	"settings",
+	"browse"
 };
 
 const char *todo_action_defaults[TODO_ACTION_COUNT][TODO_KEYS_MAX] = {
@@ -68,7 +69,8 @@ const char *todo_action_defaults[TODO_ACTION_COUNT][TODO_KEYS_MAX] = {
 	{ "[" },
 	{ "]" },
 	{ "q" },
-	{ "," }
+	{ "," },
+	{ "o" }
 };
 
 const char *todo_agent_names[TODO_AGENT_COUNT] = {
@@ -97,6 +99,11 @@ struct bufferevent	*todo_event;
 static struct event		 todo_retry;
 
 static struct event		 todo_reshow_timer;
+
+static struct event		 todo_done_timer;
+
+/* When todo_done_timer is armed for, 0 while it is not. */
+static time_t			 todo_done_at;
 
 struct event		 todo_spin_timer;
 
@@ -161,6 +168,9 @@ static int64_t	todo_card_ai_at(struct session *, struct todo_card *,
 static u_int	todo_items_count(struct todo_items *);
 static int
 todo_order_cmp(const void *pa, const void *pb);
+static int
+todo_done_cmp(const void *pa, const void *pb);
+static void	todo_done_callback(int, short, void *);
 static struct todo *
 todo_item_find(struct todo_items *items, int64_t id);
 static void
@@ -255,6 +265,7 @@ todo_clear(void)
 	struct todo		*t;
 	struct todo_card_state	*cs;
 
+	todo_usage_clear();
 	RB_FOREACH_SAFE(p, todo_projects, &todo_projects, p1) {
 		RB_REMOVE(todo_projects, &todo_projects, p);
 		while (!TAILQ_EMPTY(&p->todos)) {
@@ -463,7 +474,7 @@ void
 todo_clamp_offset(struct client *c, struct session *s, u_int count,
     u_int visible)
 {
-	u_int	i, used;
+	u_int	height, i, used;
 
 	if (visible == 0 || count == 0) {
 		c->todo_offset = 0;
@@ -487,6 +498,26 @@ todo_clamp_offset(struct client *c, struct session *s, u_int count,
 		if (used <= visible)
 			break;
 		c->todo_offset++;
+	}
+
+	/* The list got shorter; bring it back up while it all fits. */
+	if (c->todo_offset == 0)
+		return;
+	used = 0;
+	for (i = c->todo_offset; i < count; i++) {
+		used += todo_card_block_height(s, i);
+		if (i + 1 == count && used != 0)
+			used--;
+		/* Too tall to move back; skip the rest of the tail. */
+		if (used > visible)
+			return;
+	}
+	while (c->todo_offset > 0) {
+		height = todo_card_block_height(s, c->todo_offset - 1);
+		if (used + height > visible)
+			break;
+		used += height;
+		c->todo_offset--;
 	}
 }
 
@@ -648,8 +679,10 @@ todo_items_count(struct todo_items *items)
 	u_int		 count = 0;
 
 	if (items != NULL) {
-		TAILQ_FOREACH(t, items, entry)
-			count++;
+		TAILQ_FOREACH(t, items, entry) {
+			if (!t->hidden)
+				count++;
+		}
 	}
 	return (count);
 }
@@ -664,7 +697,7 @@ todo_item_at(struct todo_items *items, u_int row)
 		return (NULL);
 	TAILQ_FOREACH(t, items, entry) {
 		if (i == row)
-			return (t);
+			return (t->hidden ? NULL : t);
 		i++;
 	}
 	return (NULL);
@@ -681,6 +714,20 @@ todo_order_cmp(const void *pa, const void *pb)
 		return (a->when > b->when ? -1 : 1);
 	if (a->todo->id != b->todo->id)
 		return (a->todo->id > b->todo->id ? -1 : 1);
+	return (0);
+}
+
+/* Rank done TODOs by when they were done, the newest first. */
+static int
+todo_done_cmp(const void *pa, const void *pb)
+{
+	const struct todo	*a = *(struct todo * const *)pa;
+	const struct todo	*b = *(struct todo * const *)pb;
+
+	if (a->updated_at != b->updated_at)
+		return (a->updated_at > b->updated_at ? -1 : 1);
+	if (a->id != b->id)
+		return (a->id > b->id ? -1 : 1);
 	return (0);
 }
 
@@ -716,32 +763,73 @@ todo_keep_selection(int64_t project_id, struct todo_items *old,
 	}
 }
 
-/* Put the TODOs in the order the board shows them. */
+/*
+ * Put the TODOs in the order the board shows them. Done TODOs past
+ * todo_done_limit or todo_done_hours old are hidden and go last; a visible
+ * done TODO that ages out arms todo_done_timer for the earliest of them.
+ */
 void
 todo_sort_todos(struct session *s, struct todo_project *p)
 {
 	struct todo_order	*order;
+	struct todo		**done;
 	struct todo		*t;
 	struct todo_card	 card;
-	u_int			 n = 0, i;
-	int			 done, has_ai;
+	struct timeval		 tv;
+	time_t			 now = time(NULL), expire, earliest = 0;
+	u_int			 n = 0, nd = 0, i;
+	int			 is_done, has_ai, arm = 0;
 
-	TAILQ_FOREACH(t, &p->todos, entry)
+	TAILQ_FOREACH(t, &p->todos, entry) {
+		t->hidden = 0;
 		n++;
+		if (t->status == TODO_STATUS_DONE)
+			nd++;
+	}
 	if (n == 0)
 		return;
+
+	if (nd > 0) {
+		done = xcalloc(nd, sizeof *done);
+		i = 0;
+		TAILQ_FOREACH(t, &p->todos, entry) {
+			if (t->status == TODO_STATUS_DONE)
+				done[i++] = t;
+		}
+		qsort(done, nd, sizeof *done, todo_done_cmp);
+		for (i = 0; i < nd; i++) {
+			t = done[i];
+			if (todo_settings.done_limit > 0 &&
+			    i >= todo_settings.done_limit)
+				t->hidden = 1;
+			if (todo_settings.done_hours == 0)
+				continue;
+			expire = t->updated_at +
+			    (time_t)todo_settings.done_hours * 3600;
+			if (expire <= now)
+				t->hidden = 1;
+			else if (!t->hidden && (!arm || expire < earliest)) {
+				earliest = expire;
+				arm = 1;
+			}
+		}
+		free(done);
+	}
+
 	order = xcalloc(n, sizeof *order);
 	i = 0;
 	TAILQ_FOREACH(t, &p->todos, entry) {
 		card.kind = TODO_CARD_TODO;
 		card.id = t->id;
 		has_ai = (todo_card_ai_state(s, &card, NULL) != NULL);
-		done = (t->status == TODO_STATUS_DONE);
+		is_done = (t->status == TODO_STATUS_DONE);
 		order[i].todo = t;
-		if (has_ai && !done) {
+		if (t->hidden)
+			order[i].group = 4;
+		else if (has_ai && !is_done) {
 			order[i].group = 0;
 			order[i].when = todo_card_ai_at(s, &card, NULL);
-		} else if (done)
+		} else if (is_done)
 			order[i].group = 3;
 		else if (t->status == TODO_STATUS_DOING)
 			order[i].group = 1;
@@ -757,6 +845,33 @@ todo_sort_todos(struct session *s, struct todo_project *p)
 	for (i = 0; i < n; i++)
 		TAILQ_INSERT_TAIL(&p->todos, order[i].todo, entry);
 	free(order);
+
+	if (arm && (!evtimer_pending(&todo_done_timer, NULL) ||
+	    earliest < todo_done_at)) {
+		todo_done_at = earliest;
+		tv.tv_sec = earliest - now;
+		tv.tv_usec = 0;
+		evtimer_add(&todo_done_timer, &tv);
+	}
+}
+
+/* Re-sort every project, e.g. when a done TODO ages out or settings change. */
+void
+todo_sort_all(void)
+{
+	struct todo_project	*p;
+
+	RB_FOREACH(p, todo_projects, &todo_projects)
+		todo_sort_todos(todo_project_session(p->project_id), p);
+	todo_redraw(0, 1);
+}
+
+static void
+todo_done_callback(__unused int fd, __unused short events,
+    __unused void *data)
+{
+	todo_done_at = 0;
+	todo_sort_all();
 }
 
 /*
@@ -938,7 +1053,7 @@ todo_update(int64_t project_id, struct json_node *todos)
 	struct todo		*todo, *todo1;
 	struct json_node	*node;
 	const char		*title, *status;
-	int64_t			 id;
+	int64_t			 id, updated_at = 0;
 	enum todo_status	 st;
 
 	p = todo_project_get(project_id);
@@ -953,11 +1068,16 @@ todo_update(int64_t project_id, struct json_node *todos)
 			continue;
 		if (todo_status_parse(status, &st) != 0)
 			continue;
+		if (json_find_number(node, "updated_at", &updated_at,
+		    NULL) != 0)
+			updated_at = 0;
 
 		todo = xmalloc(sizeof *todo);
 		todo->id = id;
 		todo->title = json_decode_string(title);
 		todo->status = st;
+		todo->updated_at = updated_at;
+		todo->hidden = 0;
 		TAILQ_INSERT_TAIL(&new_todos, todo, entry);
 	}
 	todo_keep_selection(project_id, &p->todos, &new_todos);
@@ -1127,6 +1247,8 @@ todo_handle_line(const char *line)
 		    json_find_array(root, "conversations", &array,
 		    NULL) == 0)
 			todo_conversations_update(project_id, array);
+		else if (strcmp(event, "usage") == 0)
+			todo_usage_update(root);
 	} else if (json_find_object(root, "project", &project, NULL) == 0) {
 		todo_project_update(project);
 		todo_redraw(0, 1);
@@ -1440,6 +1562,7 @@ todo_cycle(struct client *c)
 		break;
 	}
 	t->status = status;
+	t->updated_at = time(NULL);
 	todo_send_status(t->id, status);
 	follow = (from == TODO_STATUS_TODO && status == TODO_STATUS_DOING);
 	/* Save while the cursor is on the card, to follow it after the sort. */
@@ -1462,9 +1585,7 @@ struct todo *
 todo_selected(struct client *c)
 {
 	struct todo_project	*p;
-	struct todo		*t;
 	int64_t			 project_id;
-	u_int			 row = 0;
 
 	if (c == NULL || c->session == NULL || c->todo_column != 0)
 		return (NULL);
@@ -1474,12 +1595,7 @@ todo_selected(struct client *c)
 	p = todo_find_project(project_id);
 	if (p == NULL)
 		return (NULL);
-	TAILQ_FOREACH(t, &p->todos, entry) {
-		if (row == c->todo_row)
-			return (t);
-		row++;
-	}
-	return (NULL);
+	return (todo_item_at(&p->todos, c->todo_row));
 }
 
 static void
@@ -1863,6 +1979,32 @@ todo_action(struct client *c, const char *action)
 	github_action(project_id, card.number, action);
 }
 
+/* Open the GitHub page of the selected Issue or PR card in the browser. */
+static void
+todo_browse(struct client *c)
+{
+	struct github_card	 card;
+	const char		*repo;
+	char			*url, *argv[2];
+	int64_t			 project_id;
+
+	if (!todo_selected_github(c, &card, &project_id))
+		return;
+	if ((repo = github_repo(project_id)) == NULL)
+		return;
+	xasprintf(&url, "https://github.com/%s/%s/%lld", repo,
+	    card.is_pr ? "pull" : "issues", (long long)card.number);
+#ifdef __APPLE__
+	argv[0] = (char *)"open";
+#else
+	argv[0] = (char *)"xdg-open";
+#endif
+	argv[1] = url;
+	job_run(NULL, 2, argv, NULL, c->session, NULL, NULL, NULL, NULL, NULL,
+	    JOB_NOWAIT, -1, -1);
+	free(url);
+}
+
 static enum cmd_retval
 cmd_todo_exec(struct cmd *self, struct cmdq_item *item)
 {
@@ -1908,6 +2050,8 @@ cmd_todo_exec(struct cmd *self, struct cmdq_item *item)
 		server_client_detach(c, MSG_DETACH);
 	else if (strcmp(action, "settings") == 0)
 		todo_settings_open(c);
+	else if (strcmp(action, "browse") == 0)
+		todo_browse(c);
 	else if (strcmp(action, "new") == 0)
 		todo_new(c, item, 0);
 	else if (strcmp(action, "shell") == 0)
@@ -1946,6 +2090,7 @@ todo_start(void)
 {
 	evtimer_set(&todo_retry, todo_retry_callback, NULL);
 	evtimer_set(&todo_save_timer, todo_save_callback, NULL);
+	evtimer_set(&todo_done_timer, todo_done_callback, NULL);
 	todo_reload_settings(NULL);
 	todo_retry_callback(-1, 0, NULL);
 	events_add_sink("client-session-changed", todo_session_changed, NULL);
