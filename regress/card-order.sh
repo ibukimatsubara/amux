@@ -287,7 +287,7 @@ wait_for 'right | grep -q beta' "j j j did not select beta"
 keys Space
 wait_for '[ "$(order)" = "alpha epsilon beta delta gamma" ]' \
 	"未着手 by hand did not move beta up: $(order)"
-wait_for 'right | grep -q gamma' "the cursor did not stay in place when beta was reopened"
+wait_for '[ "$(shown)" = "todo $C" ]' "the cursor did not stay in place when beta was reopened"
 
 # GitHub cards: a state set by hand (作業中) comes above 未着手, which has the
 # larger number first.
