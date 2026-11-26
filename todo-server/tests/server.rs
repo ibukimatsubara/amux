@@ -1270,6 +1270,63 @@ fn the_agent_names_a_waiting_todo_from_its_first_prompt() {
     wait_title(&mut c, 1, id, "列幅を直す");
 }
 
+fn recording_agent(env: &Env, name: &str) -> (String, std::path::PathBuf) {
+    let bin = env.home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let args = env.home.join(format!("{name}-args"));
+    let script = format!(
+        "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done >'{}'\ncat >/dev/null\nprintf '名前\\n'\n",
+        args.display()
+    );
+    let file = bin.join(name);
+    std::fs::write(&file, script).unwrap();
+    Command::new("chmod").arg("+x").arg(&file).status().unwrap();
+    (format!("{}:/bin:/usr/bin", bin.display()), args)
+}
+
+fn has_pair(args: &[String], flag: &str, value: &str) -> bool {
+    args.windows(2).any(|w| w[0] == flag && w[1] == value)
+}
+
+#[test]
+fn the_naming_call_passes_flags_for_a_light_model_without_tools_settings_or_sessions() {
+    let env = Env::new("quickargs");
+    let (path, claude_args) = recording_agent(&env, "claude");
+    let (_, codex_args) = recording_agent(&env, "codex");
+    let server = start_with_path(&env, &path);
+    let mut c = server.connect();
+
+    let id = add_quick(&mut c, 1);
+    name_todo_hook(&env, &path, id, "claude", "頼む");
+    wait_title(&mut c, 1, id, "名前");
+    let args: Vec<String> = std::fs::read_to_string(&claude_args)
+        .unwrap()
+        .lines()
+        .map(String::from)
+        .collect();
+    assert!(args.iter().any(|a| a == "-p"), "{args:?}");
+    assert!(has_pair(&args, "--model", "haiku"), "{args:?}");
+    assert!(has_pair(&args, "--tools", ""), "{args:?}");
+    assert!(has_pair(&args, "--setting-sources", ""), "{args:?}");
+    for flag in ["--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"] {
+        assert!(args.iter().any(|a| a == flag), "no {flag}: {args:?}");
+    }
+    assert!(!args.iter().any(|a| a == "--settings"), "{args:?}");
+
+    let id = add_quick(&mut c, 1);
+    name_todo_hook(&env, &path, id, "codex", "頼む");
+    wait_title(&mut c, 1, id, "名前");
+    let args: Vec<String> = std::fs::read_to_string(&codex_args)
+        .unwrap()
+        .lines()
+        .map(String::from)
+        .collect();
+    assert_eq!(args.first().map(String::as_str), Some("exec"), "{args:?}");
+    assert!(has_pair(&args, "--sandbox", "read-only"), "{args:?}");
+    assert!(args.iter().any(|a| a == "--ephemeral"), "{args:?}");
+    assert_eq!(args.last().map(String::as_str), Some("-"), "{args:?}");
+}
+
 #[test]
 fn a_waiting_todo_is_named_by_the_first_line_when_the_agent_cannot() {
     let env = Env::new("quickline");
