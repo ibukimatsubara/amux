@@ -672,16 +672,13 @@ todo_pi_extension(void)
 	free(bin);
 	xasprintf(&extension,
 	    "import { spawn } from \"node:child_process\";\n"
-	    "import type { ExtensionAPI } from "
-	    "\"@earendil-works/pi-coding-agent\";\n"
 	    "\n"
-	    "function report(state: string): void {\n"
+	    "function report(state) {\n"
 	    "\tprocess.stdout.write(`\\x1b]7501;state=${state}:app=pi"
 	    "\\x1b\\\\`);\n"
 	    "}\n"
 	    "\n"
-	    "async function nameTodo(id: string, text: unknown, ctx: any): "
-	    "Promise<void> {\n"
+	    "async function nameTodo(id, text, ctx) {\n"
 	    "\ttry {\n"
 	    "\t\tconst result = await ctx.modelRegistry.streamSimple(ctx.model, {\n"
 	    "\t\t\tsystemPrompt: \"Write one short title, at most 30 "
@@ -693,10 +690,10 @@ todo_pi_extension(void)
 	    "\"\" }], timestamp: Date.now() }],\n"
 	    "\t\t}, { sessionId: ctx.sessionManager?.getSessionId(), "
 	    "signal: AbortSignal.timeout(60000) }).result();\n"
-	    "\t\tif (result?.stopReason === \"aborted\") return;\n"
+	    "\t\tif (result?.stopReason !== \"stop\") return;\n"
 	    "\t\tconst title = (result?.content ?? [])\n"
-	    "\t\t\t.filter((part: any) => part?.type === \"text\")\n"
-	    "\t\t\t.map((part: any) => part.text).join(\"\");\n"
+	    "\t\t\t.filter((part) => part?.type === \"text\")\n"
+	    "\t\t\t.map((part) => part.text).join(\"\");\n"
 	    "\t\tif (!title) return;\n"
 	    "\t\tconst command = spawn(\"%s\", [\"name-todo\", id, "
 	    "\"pi\"]);\n"
@@ -707,14 +704,15 @@ todo_pi_extension(void)
 	    "\t}\n"
 	    "}\n"
 	    "\n"
-	    "export default function (pi: ExtensionAPI) {\n"
+	    "export default function (pi) {\n"
 	    "\tlet running = false;\n"
 	    "\tlet named = false;\n"
-	    "\tpi.on(\"input\", async (event: any, ctx: any) => {\n"
-	    "\t\tconst id = process.env.AMUX_TODO_ID;\n"
-	    "\t\tif (named || !id || !ctx?.model) return;\n"
+	    "\tpi.on(\"before_agent_start\", (event, ctx) => {\n"
+	    "\t\tconst id = process.env.AMUX_NAME_TODO;\n"
+	    "\t\tif (named || event?.messageType !== \"user\" || !id || "
+	    "!ctx?.model) return;\n"
 	    "\t\tnamed = true;\n"
-	    "\t\tvoid nameTodo(id, event.text, ctx);\n"
+	    "\t\tvoid nameTodo(id, event.prompt, ctx);\n"
 	    "\t});\n"
 	    "\tpi.on(\"agent_start\", async () => {\n"
 	    "\t\trunning = true;\n"
@@ -762,11 +760,24 @@ todo_dsh_tui_patch(void)
 	    "export const name = \"amux-name-todo\";\n"
 	    "\n"
 	    "export function apply(ctx) {\n"
+	    "\tlet first;\n"
+	    "\tlet seen = false;\n"
 	    "\tlet named = false;\n"
+	    "\tconst same = (a, b) =>\n"
+	    "\t\t(a?.id == null || b?.id == null) ? a === b : a.id === b.id;\n"
 	    "\tctx.on(\"session/event\", (session, event) => {\n"
-	    "\t\tif (named || event?.type !== \"session/title\") return;\n"
+	    "\t\tif (named) return;\n"
+	    "\t\tif (event?.type === \"user/message\") {\n"
+	    "\t\t\tif (!seen) {\n"
+	    "\t\t\t\tseen = true;\n"
+	    "\t\t\t\tfirst = session;\n"
+	    "\t\t\t}\n"
+	    "\t\t\treturn;\n"
+	    "\t\t}\n"
+	    "\t\tif (event?.type !== \"session/title\" || !seen) return;\n"
+	    "\t\tif (!same(session, first)) return;\n"
 	    "\t\tif (event.data?.source?.kind !== \"provider\") return;\n"
-	    "\t\tconst id = process.env.AMUX_TODO_ID;\n"
+	    "\t\tconst id = process.env.AMUX_NAME_TODO;\n"
 	    "\t\tif (!id) return;\n"
 	    "\t\tnamed = true;\n"
 	    "\t\tconst command = spawn(\"%s\", [\"name-todo\", id, "
@@ -1036,20 +1047,28 @@ todo_spawn_card_common(struct session *s, struct client *c,
 	struct environ			*env;
 	struct winlink			*wl;
 	int64_t				 project_id = 0;
+	int				 name_todo = 0;
 	char				*amux, *settings, *extension;
 	char				*cause = NULL, **argv = NULL;
 	char				*context = NULL, *escaped, *option;
 	char				*conversation = NULL;
-	const char			*login_shell;
+	const char			*login_shell, *title;
 	u_int				 argc = 0;
 
 	todo_project_id(s, &project_id);
 	env = environ_create();
 	amux = todo_amux_path();
 	environ_set(env, "AMUX_BIN", 0, "%s", amux);
-	if (!shell && card->kind == TODO_CARD_TODO)
+	if (!shell && card->kind == TODO_CARD_TODO) {
 		environ_set(env, "AMUX_TODO_ID", 0, "%lld",
 		    (long long)card->id);
+		title = todo_todo_title(project_id, card->id);
+		if (title != NULL && strcmp(title, "指示待ち") == 0) {
+			name_todo = 1;
+			environ_set(env, "AMUX_NAME_TODO", 0, "%lld",
+			    (long long)card->id);
+		}
+	}
 	if (!shell) {
 		context = todo_card_context(s, card);
 		switch (agent) {
@@ -1108,7 +1127,8 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			argv = xcalloc(4, sizeof *argv);
 			argv[0] = xstrdup("dsh-tui");
 			argc = 1;
-			if ((extension = todo_dsh_tui_patch()) != NULL) {
+			if (name_todo &&
+			    (extension = todo_dsh_tui_patch()) != NULL) {
 				argv[1] = xstrdup("--patch");
 				argv[2] = extension;
 				argc = 3;
