@@ -801,6 +801,7 @@ static const struct {
 	{ "dash", TODO_SHELL_POSIX },
 	{ "fish", TODO_SHELL_FISH },
 	{ "ksh", TODO_SHELL_POSIX },
+	{ "ksh93", TODO_SHELL_POSIX },
 	{ "mksh", TODO_SHELL_POSIX },
 	{ "sh", TODO_SHELL_POSIX },
 	{ "yash", TODO_SHELL_POSIX },
