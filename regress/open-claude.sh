@@ -118,9 +118,9 @@ wait_for '$TEST_AMUX_TODO list 1 | grep -q "\"title\":\"second\",\"status\":\"do
 	"Space after C-] did not reach the TODO side"
 grep -q "\]" "$HOME/claude-input" && fail "C-] reached claude"
 
-# Space moved "second" up to 作業中 and the cursor stayed in place, on "fix the
-# bug": Enter goes back to its window, without a new one.
-keys Enter
+# Space moved "second" up to 作業中 and the cursor went with it; j is on "fix
+# the bug" again, and Enter goes back to its window, without a new one.
+keys j Enter
 [ "$(windows)" -eq 1 ] || fail "Enter on the same TODO opened another window"
 [ "$($INNER display -p -t proj '#{@card_kind} #{@card_id}')" = "todo $ID" ] ||
 	fail "Enter on the same TODO did not go back to its window"
