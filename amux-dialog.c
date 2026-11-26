@@ -30,6 +30,18 @@ amux_dialog_escape(const char *text)
 }
 
 /*
+ * The dialog's styles are laid over tmux's menu styles, where default is the
+ * menu's colour, not the terminal's: a role left at default is terminal here.
+ */
+static const char *
+amux_dialog_colour(enum todo_colour_role role)
+{
+	const char	*colour = todo_colour(role);
+
+	return (strcmp(colour, "default") == 0 ? "terminal" : colour);
+}
+
+/*
  * Open the dialog on the item choice. An item starting with - can not be
  * chosen and an empty one is a line. The callback gets the index of the
  * chosen item in items, or UINT_MAX if the dialog is closed without a choice.
@@ -76,11 +88,13 @@ amux_dialog_open(struct client *c, const char *title, char **items, u_int n,
 		menu->width = limit;
 	menu->item_width = menu->width;
 
-	xasprintf(&style, "fg=%s,bg=terminal", todo_colour(TODO_ROLE_TEXT));
-	xasprintf(&selected_style, "fg=%s,bg=%s", todo_colour(TODO_ROLE_TEXT),
-	    todo_colour(TODO_ROLE_SELECTION_BG));
+	xasprintf(&style, "fg=%s,bg=terminal",
+	    amux_dialog_colour(TODO_ROLE_TEXT));
+	xasprintf(&selected_style, "fg=%s,bg=%s",
+	    amux_dialog_colour(TODO_ROLE_TEXT),
+	    amux_dialog_colour(TODO_ROLE_SELECTION_BG));
 	xasprintf(&border_style, "fg=%s,bg=terminal",
-	    todo_colour(TODO_ROLE_ACCENT));
+	    amux_dialog_colour(TODO_ROLE_ACCENT));
 	menu_display(menu, flags | MENU_CENTRE, choice, NULL, 0, 0, c, lines,
 	    style, selected_style, border_style, NULL, cb, data);
 	free(style);
