@@ -171,6 +171,8 @@ has_pair "$(run_args codex p-codex)" -m codex-model-a ||
 wait_for 'run_args pi p-pi >/dev/null' "the pi schedule did not start Pi with its prompt"
 has_pair "$(run_args pi p-pi)" --model prov-b/pi-model-two ||
 	fail "Pi was not started with --model prov-b/pi-model-two"
+has_pair "$(run_args pi p-pi)" -- "TODO「pi」について" ||
+	fail "Pi was not given its prompt after --"
 wait_for 'run_args pi p-pi-default >/dev/null' "the pi schedule without a model did not start Pi"
 run_args pi p-pi-default | grep -qx -- --model &&
 	fail "Pi was given a model its schedule does not name"
