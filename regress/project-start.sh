@@ -81,6 +81,8 @@ wait_for '[ "$(client_session)" = home ]' "amux did not start on the home"
 wait_for "! $INNER has-session -t 0 2>/dev/null" \
 	"the session with no project was not closed"
 
+# The home opens before amux-todo has sent the projects.
+wait_for "$INNER has-session -t alpha 2>/dev/null" "no alpha session"
 $OUTER send-keys -t outer "]"
 wait_for '[ "$(client_session)" = alpha ]' "] did not move to the first project"
 
