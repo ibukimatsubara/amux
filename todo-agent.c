@@ -1063,7 +1063,7 @@ todo_spawn_card_common(struct session *s, struct client *c,
 		environ_set(env, "AMUX_TODO_ID", 0, "%lld",
 		    (long long)card->id);
 		title = todo_todo_title(project_id, card->id);
-		if (title != NULL && strcmp(title, "指示待ち") == 0) {
+		if (title != NULL && strcmp(title, TODO_WAITING_TITLE) == 0) {
 			name_todo = 1;
 			environ_set(env, "AMUX_NAME_TODO", 0, "%lld",
 			    (long long)card->id);

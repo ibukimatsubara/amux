@@ -85,6 +85,9 @@ extern const char *todo_action_defaults[TODO_ACTION_COUNT][TODO_KEYS_MAX];
 
 #define TODO_WIDTH_DEFAULT	67
 
+/* Title of a TODO made with A until its first prompt names it. */
+#define TODO_WAITING_TITLE	"指示待ち"
+
 /* TODO item. */
 struct todo {
 	int64_t			 id;

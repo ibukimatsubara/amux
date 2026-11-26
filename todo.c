@@ -1809,7 +1809,7 @@ todo_quick(struct client *c)
 	c->todo_quick_set = 1;
 	c->todo_quick_project = project_id;
 	c->todo_quick_after = todo_todo_last_id(project_id);
-	todo_send_add(project_id, "指示待ち", 1);
+	todo_send_add(project_id, TODO_WAITING_TITLE, 1);
 }
 
 /* Open the TODO the add made for a waiting client. */
@@ -1834,7 +1834,7 @@ todo_quick_open(int64_t project_id)
 		id = 0;
 		TAILQ_FOREACH(t, &p->todos, entry) {
 			if (t->id <= c->todo_quick_after ||
-			    strcmp(t->title, "指示待ち") != 0)
+			    strcmp(t->title, TODO_WAITING_TITLE) != 0)
 				continue;
 			if (!found || t->id < id) {
 				found = 1;
