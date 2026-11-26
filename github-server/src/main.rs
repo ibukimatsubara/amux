@@ -929,21 +929,28 @@ fn send_mutation(
     let body = serde_json::to_string(&payload).expect("mutation request serializes");
     let url = format!("{}/graphql", api.trim_end_matches('/'));
 
-    let response = match agent
-        .post(&url)
-        .set("Accept", "application/vnd.github+json")
-        .set("Authorization", &format!("Bearer {token}"))
-        .set("Content-Type", "application/json")
-        .set("User-Agent", "amux-github/0.1")
-        .send_string(&body)
-    {
-        Ok(response) => response,
-        Err(ureq::Error::Status(401, _)) => return MutationOutcome::Unauthorized,
-        Err(ureq::Error::Status(code, _)) => {
-            return MutationOutcome::Failed(format!("HTTP {code}"));
-        }
-        Err(ureq::Error::Transport(_)) => {
-            return MutationOutcome::Failed("GitHub に届きません".to_string());
+    let mut attempt = 1;
+    let response = loop {
+        match agent
+            .post(&url)
+            .set("Accept", "application/vnd.github+json")
+            .set("Authorization", &format!("Bearer {token}"))
+            .set("Content-Type", "application/json")
+            .set("User-Agent", "amux-github/0.1")
+            .send_string(&body)
+        {
+            Ok(response) => break response,
+            Err(ureq::Error::Status(401, _)) => return MutationOutcome::Unauthorized,
+            Err(ureq::Error::Status(code, _)) => {
+                return MutationOutcome::Failed(format!("HTTP {code}"));
+            }
+            // GitHub が切った古い接続に POST を落とされると ureq は送り直さないので、届かなかった時だけ自分で送り直す。
+            Err(ureq::Error::Transport(_)) => {
+                if attempt == 3 {
+                    return MutationOutcome::Failed("GitHub に届きません".to_string());
+                }
+                attempt += 1;
+            }
         }
     };
     let text = match response.into_string() {
