@@ -69,7 +69,7 @@ todo_position_cmp(const void *a, const void *b);
 static int
 todo_is_start_session(struct session *s);
 static enum cmd_retval
-todo_open_first_project_callback(__unused struct cmdq_item *item, void *data);
+todo_open_home_callback(__unused struct cmdq_item *item, void *data);
 static struct todo_choice *todo_choices(u_int *);
 static void	todo_choose_project(struct client *, const char *);
 static enum cmd_retval
@@ -186,18 +186,18 @@ todo_is_start_session(struct session *s)
 }
 
 /*
- * Move a client on the session plain amux made to the first project of the
- * project row, and close that session once nobody is left on it.
+ * Move a client on the session plain amux made to the home, and close that
+ * session once nobody is left on it.
  */
 void
-todo_open_first_project(struct client *c)
+todo_open_home(struct client *c)
 {
-	struct session	*first, *old = c->session;
+	struct session	*home, *old = c->session;
 
 	if ((c->flags & CLIENT_DEAD) || !todo_is_start_session(old) ||
-	    (first = todo_first_project_session()) == NULL)
+	    (home = todo_ensure_home()) == NULL)
 		return;
-	server_client_set_session(c, first);
+	server_client_set_session(c, home);
 	if (old->attached == 0) {
 		server_destroy_session(old);
 		session_destroy(old, 1, __func__);
@@ -205,11 +205,11 @@ todo_open_first_project(struct client *c)
 }
 
 static enum cmd_retval
-todo_open_first_project_callback(__unused struct cmdq_item *item, void *data)
+todo_open_home_callback(__unused struct cmdq_item *item, void *data)
 {
 	struct client	*c = data;
 
-	todo_open_first_project(c);
+	todo_open_home(c);
 	server_client_unref(c);
 	return (CMD_RETURN_NORMAL);
 }
@@ -225,12 +225,10 @@ todo_start_callback(__unused const char *name, struct event_payload *ep,
 	struct client	*c;
 
 	if ((c = event_payload_get_client(ep, "client")) == NULL ||
-	    !todo_is_start_session(c->session) ||
-	    todo_first_project_session() == NULL)
+	    !todo_is_start_session(c->session))
 		return;
 	c->references++;
-	cmdq_append(NULL, cmdq_get_callback(todo_open_first_project_callback,
-	    c));
+	cmdq_append(NULL, cmdq_get_callback(todo_open_home_callback, c));
 }
 
 void
@@ -506,6 +504,9 @@ todo_open_first_picker(void)
 	TAILQ_FOREACH(c, &clients, entry) {
 		if (c->session == NULL || (c->flags & CLIENT_DEAD) ||
 		    todo_project_id(c->session, &id))
+			continue;
+		/* The home opens first; the picker goes on it. */
+		if (todo_is_start_session(c->session))
 			continue;
 		/* A picker the user has opened keeps what they typed. */
 		if (c->session->curw->window->menu == NULL)

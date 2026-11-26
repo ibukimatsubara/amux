@@ -265,6 +265,26 @@ todo_action_find(const char *name);
 const struct todo_state_info *todo_card_state(struct session *, int,
 		    int64_t, const char *);
 
+/* A card gathered on the home, and the project it belongs to. */
+struct todo_home_item {
+	int64_t			 project_id;
+	struct todo_card	 card;
+};
+
+extern const char *todo_home_headings[TODO_COLUMNS];
+
+void	todo_home_sort(void);
+
+u_int	todo_home_column_count(u_int);
+
+int	todo_home_card(u_int, u_int, struct todo_home_item *);
+
+struct session *todo_ensure_home(void);
+
+int	todo_board_project(struct session *, int64_t *);
+
+int	todo_is_board(struct session *);
+
 struct winlink *todo_card_ai_window(struct session *,
 		    struct todo_card *, const struct github_card *);
 
@@ -295,7 +315,7 @@ void	todo_project_update(struct json_node *);
 struct session *
 todo_first_project_session(void);
 
-void	todo_open_first_project(struct client *);
+void	todo_open_home(struct client *);
 
 void
 todo_start_callback(__unused const char *name, struct event_payload *ep,
@@ -332,7 +352,14 @@ u_int	todo_card_windows(struct session *, struct todo_card *,
 		    const struct github_card *, struct winlink ***);
 
 int	todo_selected_card(struct client *, struct todo_card *,
-		    struct todo **, struct github_card *);
+		    struct todo **, struct github_card *, struct session **,
+		    int64_t *);
+
+struct todo *todo_find_todo(int64_t, int64_t);
+
+int	todo_todo_exists(int64_t);
+
+void	todo_move_project(struct client *, struct todo_card *, int64_t);
 
 struct winlink *todo_card_window(struct session *, struct todo_card *,
 		    const struct github_card *);
@@ -354,14 +381,18 @@ int	todo_others_typing(struct session *, struct client *);
 
 void	todo_enter(struct client *, struct winlink *);
 
+struct winlink *todo_link_window(struct session *, struct winlink *);
+
+void	todo_enter_card(struct client *, struct session *, struct winlink *);
+
 struct winlink *todo_spawn_card_common(struct session *,
 		    struct client *, struct cmdq_item *, struct todo_card *, int,
 		    enum todo_agent, const char *, const char *, int);
 
-struct winlink *todo_spawn_card(struct client *, struct cmdq_item *,
-		    struct todo_card *, int);
+struct winlink *todo_spawn_card(struct session *, struct client *,
+		    struct cmdq_item *, struct todo_card *, int);
 
-struct winlink *todo_spawn_card_agent(struct client *,
+struct winlink *todo_spawn_card_agent(struct session *, struct client *,
 		    struct cmdq_item *, struct todo_card *, enum todo_agent);
 
 void	todo_new(struct client *, struct cmdq_item *, int);

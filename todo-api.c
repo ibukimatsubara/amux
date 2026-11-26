@@ -244,12 +244,18 @@ todo_api_add_session(struct evbuffer *evb, struct winlink *wl,
 	struct todo_card	 card;
 	struct github_card	 gc;
 	const char		*title = NULL, *agent = NULL;
-	int64_t			 project_id;
+	int64_t			 project_id = 0;
 	u_int			 column;
 
 	todo_window_card(w, &card);
-	if (todo_project_id(wl->session, &project_id))
-		p = todo_find_project(project_id);
+	if (options_get_only(w->options, "@card_project") != NULL) {
+		project_id = strtoll(options_get_string(w->options,
+		    "@card_project"), NULL, 10);
+	} else
+		todo_project_id(wl->session, &project_id);
+	p = todo_find_project(project_id);
+	if (p != NULL && p->name == NULL)
+		p = NULL;
 	evbuffer_add_printf(evb, "{\"id\":\"@%u\",\"project\":", w->id);
 	if (p != NULL)
 		todo_api_add_project(evb, p, 0);
@@ -259,8 +265,7 @@ todo_api_add_session(struct evbuffer *evb, struct winlink *wl,
 	    todo_card_kind_names[card.kind]);
 	if (card.kind == TODO_CARD_TODO) {
 		evbuffer_add_printf(evb, "\"id\":\"%lld\"", (long long)card.id);
-		if (p != NULL)
-			title = todo_todo_title(p->project_id, card.id);
+		title = todo_todo_title(project_id, card.id);
 	} else {
 		evbuffer_add_printf(evb, "\"number\":%lld",
 		    (long long)card.id);
@@ -604,6 +609,32 @@ todo_api_todo_show(struct cmdq_item *item, struct api_call *call)
 		}
 	}
 	api_error(item, call, "todo_not_found", "no TODO: %s", value);
+}
+
+/* A TODO to make now; amux-todo gives it its id. No project is the home. */
+void
+todo_api_todo_add(struct cmdq_item *item, struct api_call *call)
+{
+	struct todo_project	*p = NULL;
+	const char		*title = api_get(call, "TITLE");
+	int64_t			 project_id = 0;
+
+	if (api_get(call, "--project") != NULL &&
+	    (p = todo_api_project(item, call)) == NULL)
+		return;
+	if (p != NULL)
+		project_id = p->project_id;
+	todo_add(project_id, title);
+	if (call->as_json) {
+		evbuffer_add(call->json, "{\"id\":null,\"title\":", 19);
+		api_string(call->json, title);
+		evbuffer_add(call->json, ",\"project\":", 11);
+		if (p != NULL)
+			todo_api_add_project(call->json, p, 1);
+		else
+			evbuffer_add(call->json, "null", 4);
+		evbuffer_add(call->json, "}", 1);
+	}
 }
 
 void
