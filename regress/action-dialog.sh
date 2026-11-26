@@ -504,6 +504,40 @@ wait_for 'screen | grep -q "すべての会話（18件）"' \
 keys Escape
 wait_for '! dialog' "Escape did not close the dialog"
 
+# A conversation started with "amux session start" or MCP says who started it:
+# the name given with --by, or CLI without one. One started on the board says
+# nothing. A long title is cut so who started it and the state stay.
+sleep 1
+MW=$(printf 'muse task\n' | $INNER session start --project proj \
+    --about "todo:$ID" --by Muse --message-stdin) ||
+	fail "session start --by failed: $MW"
+LONG=$(printf 'とても長い依頼の名前%.0s' 1 2 3 4 5 6 7 8)
+todo_call "{\"op\":\"add_conversation\",\"project_id\":1,\"kind\":\"todo\",\"number\":$ID,\"session_id\":\"$($INNER display -p -t "$MW" '#{@conversation}')\",\"title\":\"$LONG\"}" |
+    grep -q '"ok":true' || fail "add_conversation failed"
+CW=$(printf 'cli task\n' | $INNER session start --project proj \
+    --about "todo:$ID" --message-stdin) || fail "session start failed: $CW"
+keys m
+wait_for 'dialog' "m does not open the dialog"
+keys Enter
+wait_for '[ "$(windows)" -eq 4 ]' "the board did not start a conversation"
+keys C-]
+wait_for 'board' "C-] does not go back to the board"
+keys m
+wait_for 'screen | grep -q "とても長い"' "the conversation started by Muse is not listed"
+screen | grep "とても長い" | grep "by Muse" | grep -q "作業中" ||
+	fail "the long-titled row does not keep by Muse and its state"
+screen | grep "Claude Code" | grep "by CLI" | grep -q "作業中" ||
+	fail "a conversation started without --by does not say by CLI"
+[ "$(screen | grep -c " by ")" -eq 2 ] ||
+	fail "a conversation started on the board says who started it"
+keys Escape
+wait_for '! dialog' "Escape did not close the dialog"
+for w in $($INNER list-windows -t proj -F '#{window_id} #{@card_agent}' |
+    awk '$2 == "claude" { print $1 }'); do
+	$INNER kill-window -t "$w" || exit 1
+done
+wait_for '[ "$(windows)" -eq 1 ]' "the started conversations did not close"
+
 # An Issue offers close and its column's states; a PR also approve and merge.
 cards "$(issue 3 "Add login")"
 wait_for 'screen | grep -q "Add login"' "the Issue card is not shown"
