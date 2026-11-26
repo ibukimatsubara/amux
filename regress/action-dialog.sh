@@ -504,9 +504,6 @@ wait_for 'screen | grep -q "すべての会話（18件）"' \
 keys Escape
 wait_for '! dialog' "Escape did not close the dialog"
 
-# A conversation started with "amux session start" or MCP says who started it:
-# the name given with --by, or CLI without one. One started on the board says
-# nothing. A long title is cut so who started it and the state stay.
 sleep 1
 MW=$(printf 'muse task\n' | $INNER session start --project proj \
     --about "todo:$ID" --by Muse --message-stdin) ||
@@ -530,6 +527,24 @@ screen | grep "Claude Code" | grep "by CLI" | grep -q "作業中" ||
 	fail "a conversation started without --by does not say by CLI"
 [ "$(screen | grep -c " by ")" -eq 2 ] ||
 	fail "a conversation started on the board says who started it"
+keys Escape
+wait_for '! dialog' "Escape did not close the dialog"
+BOARD_PANE=$PANE
+PANE=$($INNER display -p -t "$MW" '#{pane_id}')
+run_session_hook @conversation "{\"session_id\":\"$($INNER display -p -t "$MW" '#{@conversation}')\",\"hook_event_name\":\"SessionStart\",\"source\":\"startup\"}"
+keys m
+wait_for 'screen | grep -q "とても長い"' "the conversation started by Muse is not listed"
+screen | grep "とても長い" | grep -q "by Muse" ||
+	fail "Claude Code starting up forgot who started the conversation"
+keys Escape
+wait_for '! dialog' "Escape did not close the dialog"
+run_session_hook @conversation '{"session_id":"00000000-0000-4000-8000-0000000000c1","hook_event_name":"SessionStart","source":"clear"}'
+PANE=$BOARD_PANE
+keys m
+wait_for 'screen | grep -q "とても長い"' "the conversation Muse started is not listed after /clear"
+screen | grep -q "by CLI" || fail "/clear in another window lost by CLI"
+[ "$(screen | grep -c " by ")" -eq 1 ] ||
+	fail "the conversation /clear started says Muse started it"
 keys Escape
 wait_for '! dialog' "Escape did not close the dialog"
 for w in $($INNER list-windows -t proj -F '#{window_id} #{@card_agent}' |
