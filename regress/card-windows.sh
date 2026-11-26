@@ -281,14 +281,14 @@ $INNER list-windows -t proj -F '#{@card_kind} #{@card_id}' |
 	grep -q "todo $ID" || fail "the TODO's window was closed"
 
 # Space shows the new status without waiting for amux-todo; the card moves up
-# to 作業中 and the cursor stays in place, now on "first todo".
+# to 作業中 and the cursor goes with it.
 keys h h
 wait_for '[ "$(shown)" = "todo $ID" ]' "h did not go back to the TODO's window"
 keys j
 wait_for 'right | grep -q "second todo"' "j did not show the second TODO"
 keys Space
 wait_for 'screen | grep -q "○ second todo"' "Space did not update the card"
-wait_for '[ "$(shown)" = "todo $ID" ]' "the cursor did not stay in place after Space"
+wait_for 'right | grep -q "second todo"' "the cursor did not follow the TODO to 作業中"
 
 # While amux-todo is away, a GitHub update does not close a TODO's window.
 kill "$TODO_PID"

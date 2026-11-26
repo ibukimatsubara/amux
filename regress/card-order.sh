@@ -3,7 +3,8 @@
 # Each column puts the cards to look at on top: cards with an AI state (the
 # latest change first), then 作業中, then 未着手, then 完了, in the order they
 # were made (Issues and PRs by number) within each. The cursor follows its card when an AI state or GitHub
-# moves it, and stays in place when a change by hand moves its card away.
+# moves it, and stays in place when a change by hand moves its card away,
+# except 未着手 to 作業中: the cursor follows that TODO too.
 
 PATH=/bin:/usr/bin
 TERM=screen
@@ -200,7 +201,7 @@ board()
 # The TODO titles from top to bottom.
 order()
 {
-	board | grep -oE 'alpha|beta|gamma|delta' | paste -sd' ' -
+	board | grep -oE 'alpha|beta|gamma|delta|epsilon' | paste -sd' ' -
 }
 
 # A Claude Code window for a TODO, standing in for one opened with Enter.
@@ -265,6 +266,29 @@ pr()
 $INNER kill-window -t "$WB" || exit 1
 wait_for '[ "$(order)" = "alpha beta gamma delta" ]' \
 	"closing beta's Claude Code did not move it out of the top: $(order)"
+
+# 未着手 to 作業中 by hand keeps the cursor on its card where it moves to;
+# 作業中 to 完了 and 完了 to 未着手 leave the cursor in place.
+E=$(add epsilon)
+wait_for '[ "$(order)" = "alpha beta epsilon gamma delta" ]' \
+	"a new 未着手 is not after the other: $(order)"
+keys k k k k k
+keys j j
+wait_for 'right | grep -q epsilon' "j j did not select epsilon"
+keys Space
+wait_for '[ "$(order)" = "alpha epsilon beta gamma delta" ]' \
+	"作業中 by hand did not move epsilon up: $(order)"
+wait_for 'right | grep -q epsilon' "the cursor did not stay on epsilon when it began"
+keys Space
+wait_for '[ "$(order)" = "alpha beta gamma delta epsilon" ]' \
+	"完了 by hand did not move epsilon down: $(order)"
+wait_for 'right | grep -q beta' "the cursor did not stay in place when epsilon was done"
+keys j j j
+wait_for 'right | grep -q epsilon' "j j j did not select epsilon"
+keys Space
+wait_for '[ "$(order)" = "alpha beta epsilon gamma delta" ]' \
+	"未着手 by hand did not move epsilon up: $(order)"
+wait_for 'right | grep -q delta' "the cursor did not stay in place when epsilon was reopened"
 
 # GitHub cards: a state set by hand (作業中) comes above 未着手, which is by
 # number.
