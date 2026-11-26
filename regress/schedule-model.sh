@@ -44,17 +44,7 @@ if [ "\$1" = --list-models ]; then
 	echo "provider      model         context  max-out  thinking  images"
 	echo "prov-a        pi-model-one  1M       384K     yes       no"
 	echo "prov-b        pi-model-two  1M       384K     yes       no"
-	# reload-settings asks pi for its models again.
-keys Escape
-sed -i 's/pi-model-two/pi-model-new/' "$DIR/bin/pi"
-$INNER reload-settings || fail "reload-settings failed"
-sleep 1
-keys , j j
-wait_for 'screen | grep -q "夜の点検"' "スケジュール is not shown again"
-keys l j j j Enter
-wait_for 'screen | grep -q "prov-b/pi-model-new"' "reload-settings did not list pi's new model"
-
-exit 0
+	exit 0
 fi
 printf '%s\n' "\$@" >"$HOME/args-$agent-\$\$"
 stty -echo -icanon min 1

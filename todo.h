@@ -175,6 +175,8 @@ void		schedule_set_model(u_int, const char *);
 
 u_int		schedule_pi_model_names(const char ***);
 
+u_int		schedule_codex_model_names(const char ***);
+
 /* TODO settings from settings.json. */
 struct todo_settings {
 	key_code	keys[TODO_ACTION_COUNT][TODO_KEYS_MAX];

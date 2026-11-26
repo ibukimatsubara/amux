@@ -151,6 +151,8 @@ static void	schedule_timer_callback(int, short, void *);
 static void	schedule_set_timer(struct schedule *);
 static void	schedule_pi_models_start(void);
 static void	schedule_pi_models_callback(struct job *);
+static void	schedule_pi_models_free(void);
+static void	schedule_codex_models_load(void);
 static int	schedule_next_time(struct schedule *, time_t, time_t *);
 static void	schedule_time_run(struct schedule *);
 static void	schedule_window_unlinked(const char *, struct event_payload *,
@@ -187,6 +189,8 @@ const enum todo_agent schedule_agents[SCHEDULE_AGENT_COUNT] = {
 
 static char		**schedule_pi_models;
 static u_int		  schedule_pi_model_count;
+static char		**schedule_codex_models;
+static u_int		  schedule_codex_model_count;
 
 static const char schedule_default_json[] =
 "{\n"
@@ -1404,6 +1408,8 @@ schedule_reload_settings(void)
 		    &schedules[i]);
 		schedule_set_timer(&schedules[i]);
 	}
+	schedule_codex_models_load();
+	schedule_pi_models_start();
 }
 
 static const char *schedule_weekday_names[] = {
@@ -1669,6 +1675,8 @@ schedule_set_agent(u_int i, enum todo_agent agent)
 	if (j == SCHEDULE_AGENT_COUNT)
 		return;
 	sc = &schedules[i];
+	if (sc->agent == agent)
+		return;
 	sc->agent = agent;
 	free(sc->model);
 	sc->model = NULL;
@@ -1703,6 +1711,14 @@ schedule_pi_model_names(const char ***listp)
 {
 	*listp = (const char **)schedule_pi_models;
 	return (schedule_pi_model_count);
+}
+
+/* The models Codex listed when the schedules were loaded; NULL until then. */
+u_int
+schedule_codex_model_names(const char ***listp)
+{
+	*listp = (const char **)schedule_codex_models;
+	return (schedule_codex_model_count);
 }
 
 /* The i-th schedule's JSON, for editing; NULL when there is no such one. */
@@ -1895,7 +1911,6 @@ schedule_start(void)
 	schedule_unlinked_sink = events_add_sink("window-unlinked",
 	    schedule_window_unlinked, NULL);
 	schedule_reload_settings();
-	schedule_pi_models_start();
 }
 
 /*
@@ -1930,6 +1945,7 @@ schedule_pi_models_callback(struct job *job)
 
 	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
 		return;
+	schedule_pi_models_free();
 	len = EVBUFFER_LENGTH(evb);
 	output = xmalloc(len + 1);
 	if (len != 0)
@@ -1957,6 +1973,70 @@ schedule_pi_models_callback(struct job *job)
 		schedule_pi_models[schedule_pi_model_count++] = line;
 	}
 	free(output);
+}
+
+static void
+schedule_pi_models_free(void)
+{
+	u_int	i;
+
+	for (i = 0; i < schedule_pi_model_count; i++)
+		free(schedule_pi_models[i]);
+	free(schedule_pi_models);
+	schedule_pi_models = NULL;
+	schedule_pi_model_count = 0;
+}
+
+/*
+ * Read the models Codex lists in ~/.codex/models_cache.json. Codex writes
+ * string arrays and nulls, so this is the extended parse.
+ */
+static void
+schedule_codex_models_load(void)
+{
+	const char		*home = find_home();
+	struct json_node	*root, *array, *member;
+	const char		*slug, *visibility;
+	char			*path, *input, *decoded;
+	u_int			 i;
+
+	for (i = 0; i < schedule_codex_model_count; i++)
+		free(schedule_codex_models[i]);
+	free(schedule_codex_models);
+	schedule_codex_models = NULL;
+	schedule_codex_model_count = 0;
+	if (home == NULL)
+		return;
+	xasprintf(&path, "%s/.codex/models_cache.json", home);
+	input = todo_read_file(path);
+	free(path);
+	if (input == NULL)
+		return;
+	root = json_parse_extended(input, NULL);
+	free(input);
+	if (root == NULL)
+		return;
+	if (json_find_array(root, "models", &array, NULL) == 0) {
+		for (member = json_array_first(array); member != NULL;
+		    member = json_array_next(member)) {
+			if (json_find_string(member, "slug", &slug,
+			    NULL) != 0)
+				continue;
+			if (json_find_string(member, "visibility", &visibility,
+			    NULL) != 0)
+				continue;
+			if (strcmp(visibility, "list") != 0)
+				continue;
+			decoded = json_decode_string(slug);
+			schedule_codex_models = xreallocarray(
+			    schedule_codex_models,
+			    schedule_codex_model_count + 1,
+			    sizeof *schedule_codex_models);
+			schedule_codex_models[schedule_codex_model_count++] =
+			    decoded;
+		}
+	}
+	json_destroy_node(root);
 }
 
 static const char *schedule_api_triggers[] = {
@@ -2119,6 +2199,7 @@ schedule_api_apply(struct cmdq_item *item, struct api_call *call,
 	const char		*agent, *model;
 	char			 option[16];
 	u_int			 i;
+	int			 same_agent;
 
 	for (i = 0; i < nitems(schedule_api_triggers); i++) {
 		xsnprintf(option, sizeof option, "--%s",
@@ -2167,8 +2248,12 @@ schedule_api_apply(struct cmdq_item *item, struct api_call *call,
 			    "an agent a schedule can not use: %s", agent);
 			return (-1);
 		}
+		same_agent = (json_find_string(node, "agent", &value,
+		    NULL) == 0) ? strcmp(value, agent) == 0 :
+		    strcmp("claude", agent) == 0;
 		schedule_api_set_string(node, "agent", agent);
-		if (model == NULL && (old = json_find(node, "model")) != NULL)
+		if (model == NULL && !same_agent &&
+		    (old = json_find(node, "model")) != NULL)
 			json_remove(old);
 	}
 	if (model != NULL) {

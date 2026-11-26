@@ -122,6 +122,8 @@ struct todo_settings_choice {
 	struct client	*c;
 	u_int		 index;
 	int		 is_agent;
+	char		*name;	/* the schedule's name when the list opened */
+	enum todo_agent	 agent;	/* the agent when a model list opened */
 	char		*value;	/* the chosen agent or model, NULL for 既定 */
 	char		**values;
 	u_int		 n;
@@ -294,8 +296,8 @@ static void
 todo_settings_choice_callback(struct menu *, u_int, key_code, void *);
 static void
 todo_settings_choice_free(struct todo_settings_choice *);
-static u_int
-todo_settings_codex_models(char ***);
+static char *
+todo_settings_schedule_name(u_int);
 static void
 todo_settings_models_free(char **, u_int);
 static void
@@ -1510,48 +1512,18 @@ todo_settings_models_free(char **models, u_int n)
 	free(models);
 }
 
-/* The models Codex lists in ~/.codex/models_cache.json. */
-static u_int
-todo_settings_codex_models(char ***modelsp)
+/* The i-th schedule's name, or NULL; the caller frees. */
+static char *
+todo_settings_schedule_name(u_int index)
 {
-	const char		*home = find_home();
-	struct json_node	*root, *array, *member;
-	const char		*slug, *visibility;
-	char			*path, *input, *decoded;
-	char			**models = NULL;
-	u_int			 n = 0;
+	const char	*name;
+	char		*trigger;
+	int		 enabled;
 
-	*modelsp = NULL;
-	if (home == NULL)
-		return (0);
-	xasprintf(&path, "%s/.codex/models_cache.json", home);
-	input = todo_read_file(path);
-	free(path);
-	if (input == NULL)
-		return (0);
-	root = json_parse(input, NULL);
-	free(input);
-	if (root == NULL)
-		return (0);
-	if (json_find_array(root, "models", &array, NULL) == 0) {
-		for (member = json_array_first(array); member != NULL;
-		    member = json_array_next(member)) {
-			if (json_find_string(member, "slug", &slug,
-			    NULL) != 0)
-				continue;
-			if (json_find_string(member, "visibility", &visibility,
-			    NULL) != 0)
-				continue;
-			if (strcmp(visibility, "list") != 0)
-				continue;
-			decoded = json_decode_string(slug);
-			todo_settings_models_add(&models, &n, decoded);
-			free(decoded);
-		}
-	}
-	json_destroy_node(root);
-	*modelsp = models;
-	return (n);
+	if (schedule_get(index, &name, &trigger, &enabled) != 0)
+		return (NULL);
+	free(trigger);
+	return (xstrdup(name));
 }
 
 static void
@@ -1563,6 +1535,7 @@ todo_settings_choice_free(struct todo_settings_choice *ch)
 		free(ch->values[i]);
 	free(ch->values);
 	free(ch->value);
+	free(ch->name);
 	free(ch);
 }
 
@@ -1571,9 +1544,18 @@ static enum cmd_retval
 todo_settings_choice_apply(__unused struct cmdq_item *item, void *data)
 {
 	struct todo_settings_choice	*ch = data;
+	const char			*name;
+	char				*trigger;
+	int				 enabled, ok = 0;
 	u_int				 i;
 
-	if (~ch->c->flags & CLIENT_DEAD) {
+	if (schedule_get(ch->index, &name, &trigger, &enabled) == 0) {
+		free(trigger);
+		if (ch->name != NULL && strcmp(name, ch->name) == 0 &&
+		    (ch->is_agent || schedule_agent(ch->index) == ch->agent))
+			ok = 1;
+	}
+	if (ok && (~ch->c->flags & CLIENT_DEAD)) {
 		if (ch->is_agent) {
 			for (i = 0; i < SCHEDULE_AGENT_COUNT; i++) {
 				if (ch->value != NULL && strcmp(ch->value,
@@ -1615,32 +1597,23 @@ static void
 todo_settings_open_agent(struct client *c, u_int index)
 {
 	struct todo_settings_choice	*ch;
-	enum todo_agent			 agent, current;
+	enum todo_agent			 agent;
 	char				**items, **values;
 	u_int				 n = SCHEDULE_AGENT_COUNT, i;
-	int				 found = 0;
 
 	items = xcalloc(n, sizeof *items);
 	values = xcalloc(n, sizeof *values);
-	current = schedule_agent(index);
 	for (i = 0; i < n; i++) {
 		agent = schedule_agents[i];
 		items[i] = xstrdup(todo_agent_display_names[agent]);
 		values[i] = xstrdup(todo_agent_names[agent]);
-		if (agent == current)
-			found = 1;
-	}
-	if (!found) {
-		items = xreallocarray(items, n + 1, sizeof *items);
-		values = xreallocarray(values, n + 1, sizeof *values);
-		items[n] = xstrdup(todo_agent_display_names[current]);
-		values[n++] = xstrdup(todo_agent_names[current]);
 	}
 	ch = xcalloc(1, sizeof *ch);
 	ch->c = c;
 	c->references++;
 	ch->index = index;
 	ch->is_agent = 1;
+	ch->name = todo_settings_schedule_name(index);
 	ch->values = values;
 	ch->n = n;
 	amux_dialog_open(c, "エージェント", items, n, MENU_FILTER, 0,
@@ -1655,10 +1628,10 @@ todo_settings_open_model(struct client *c, u_int index)
 {
 	struct todo_settings_choice	*ch;
 	enum todo_agent			 agent;
-	const char			**pi_models;
+	const char			**pi_models, **codex_models;
 	const char			*current;
 	char				**models = NULL, **items, **values;
-	u_int				 count = 0, n, i, pi_count;
+	u_int				 count = 0, n, i, pi_count, codex_count;
 	int				 found = 0;
 
 	agent = schedule_agent(index);
@@ -1671,7 +1644,9 @@ todo_settings_open_model(struct client *c, u_int index)
 		}
 		break;
 	case TODO_AGENT_CODEX:
-		count = todo_settings_codex_models(&models);
+		codex_count = schedule_codex_model_names(&codex_models);
+		for (i = 0; i < codex_count; i++)
+			todo_settings_models_add(&models, &count, codex_models[i]);
 		break;
 	case TODO_AGENT_PI:
 		pi_count = schedule_pi_model_names(&pi_models);
@@ -1705,6 +1680,8 @@ todo_settings_open_model(struct client *c, u_int index)
 	ch->c = c;
 	c->references++;
 	ch->index = index;
+	ch->name = todo_settings_schedule_name(index);
+	ch->agent = agent;
 	ch->values = values;
 	ch->n = n;
 	amux_dialog_open(c, "モデル", items, n, MENU_FILTER, 0,
