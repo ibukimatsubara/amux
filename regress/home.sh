@@ -39,6 +39,7 @@ PATH=$DIR/bin:$TODO_BIN:$PATH
 export TMUX_TMPDIR HOME AMUX_GITHUB_SOCKET PATH
 mkdir -p "$HOME/.config/amux" "$HOME/Code/alpha" "$HOME/Code/beta" "$DIR/bin"
 INNER="$TEST_TMUX -Lhome-inner -f/dev/null"
+SOCKET=$DIR/amux-$(id -u)/todo.sock
 OUTER="$TEST_TMUX -Lhome-outer -f/dev/null"
 FAKE_PID=
 
@@ -150,6 +151,12 @@ card_window()
 {
 	$INNER list-windows -t "$1" -F '#{window_id} #{@card_kind} #{@card_id}' |
 		awk -v k="$2" -v i="$3" '$2 == k && $3 == i { print $1; exit }'
+}
+
+newest_window()
+{
+	$INNER list-windows -t "$1" -F '#{window_id} #{@card_kind} #{@card_id}' |
+		awk -v k="$2" -v i="$3" '$2 == k && $3 == i { w = $1 } END { print w }'
 }
 
 ai()
@@ -267,6 +274,45 @@ wait_for '! screen | grep -q "claude in alpha"' \
 [ -n "$(card_window alpha todo 1)" ] ||
 	fail "the conversation left its project"
 
+# A new conversation on a replied card is not replied yet: the card leaves
+# the home until the new conversation waits or replies.
+keys "]"
+wait_for '[ "$(client_session)" = alpha ]' "] did not go to alpha"
+keys m
+wait_for 'screen | grep -q "新しい会話を始める"' "m did not open the dialog"
+keys Enter
+wait_for '[ "$(newest_window alpha todo 1)" != "$TODO1" ]' \
+	"no new conversation for fix login"
+keys C-]
+keys "["
+wait_for '[ "$(client_session)" = home ]' "[ did not go to the home"
+not_on_home "fix login"
+ai "$(newest_window alpha todo 1)" replied
+in_column "fix login" 1
+
+# Two terminals on the home showing different cards settle down.
+$OUTER new-session -d -s outer2 -x 200 -y 40 "$INNER attach -t home" ||
+	exit 1
+wait_for '[ "$($INNER list-clients -t home | wc -l)" -eq 2 ]' \
+	"no second client on the home"
+keys l
+$OUTER send-keys -t outer2 l l l || exit 1
+sleep 0.3
+$INNER set-hook -g window-unlinked "run-shell -b 'echo x >>$DIR/unlinked'" ||
+	exit 1
+sleep 0.5
+before=$(cat "$DIR/unlinked" 2>/dev/null | wc -l)
+sleep 0.5
+after=$(cat "$DIR/unlinked" 2>/dev/null | wc -l)
+[ "$before" -eq "$after" ] ||
+	fail "two clients on the home keep linking and unlinking ($before, $after)"
+$INNER set-hook -gu window-unlinked || exit 1
+$OUTER send-keys -t outer2 q || exit 1
+wait_for '[ "$($INNER list-clients | wc -l)" -eq 1 ]' \
+	"the second client did not detach"
+keys h
+keys h
+
 # [ and ] go round the home and the projects.
 keys "]"
 wait_for '[ "$(client_session)" = alpha ]' "] did not go to alpha"
@@ -293,6 +339,18 @@ $INNER todo add "for alpha" --project alpha >/dev/null ||
 	fail "todo add --project failed"
 wait_for 'todos 1 | grep -qx "for alpha"' "for alpha is not in alpha"
 not_on_home "for alpha"
+$INNER todo add "" >/dev/null 2>&1 && fail "todo add took an empty title"
+$INNER todo list --json | python3 -c '
+import json, sys
+items = [t for t in json.load(sys.stdin)["items"] if t["title"] == "call mom"]
+sys.exit(0 if len(items) == 1 and items[0]["project"] is None else 1)' ||
+	fail "todo list does not show call mom with no project"
+CALL=$(amux-todo list 0 | python3 -c '
+import json, sys
+print([t["id"] for t in json.load(sys.stdin)["todos"]
+       if t["title"] == "call mom"][0])')
+$INNER todo show "$CALL" --json | grep -q '"title":"call mom"' ||
+	fail "todo show does not show a TODO of no project"
 
 # Its conversation runs on the home; m moves it and its conversation.
 MILK=$(amux-todo list 0 | python3 -c '
@@ -319,6 +377,25 @@ todos 0 | grep -qx "buy milk" && fail "buy milk stayed without a project"
 wait_for '[ -n "$(card_window alpha todo $MILK)" ]' \
 	"buy milk's conversation did not move to alpha"
 
+# A move made elsewhere (another amux, a script) takes the conversation too.
+keys k
+keys k
+keys k
+keys Enter
+wait_for '[ -n "$(card_window home todo $CALL)" ]' \
+	"Enter did not open call mom's conversation on the home"
+keys C-]
+python3 -c '
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.connect(sys.argv[1])
+s.sendall((json.dumps({"op": "set_project", "id": int(sys.argv[2]),
+                       "project_id": 2}) + "\n").encode())
+sys.exit(0 if json.loads(s.makefile().readline())["ok"] else 1)' \
+	"$SOCKET" "$CALL" || fail "set_project failed"
+wait_for '[ -n "$(card_window beta todo $CALL)" ]' \
+	"call mom's conversation did not follow it to beta"
+
 # Starting again opens the home again.
 keys q
 wait_for '[ -z "$(client_session)" ]' "q did not detach"
@@ -328,5 +405,18 @@ wait_for '[ "$(client_session)" = home ]' \
 	"starting amux again did not open the home"
 wait_for '[ "$($INNER list-sessions -F x | wc -l)" -eq 4 ]' \
 	"starting amux again left a session"
+
+# Closing a project closes the conversation the home was showing, also when
+# no client is on the home.
+keys l
+wait_for 'screen | grep -q "claude in alpha"' \
+	"the right side does not show fix login's conversation"
+keys "]"
+wait_for '[ "$(client_session)" = alpha ]' "] did not go to alpha"
+keys "]"
+wait_for '[ "$(client_session)" = beta ]' "] did not go to beta"
+$INNER kill-session -t alpha || exit 1
+wait_for '[ -z "$(card_window home todo 1)" ]' \
+	"the home kept a conversation of a closed project"
 
 exit 0
