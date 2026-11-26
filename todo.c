@@ -1689,6 +1689,11 @@ todo_quick_open(int64_t project_id)
 		c->todo_quick_set = 0;
 		card.kind = TODO_CARD_TODO;
 		card.id = id;
+		c->todo_column = 0;
+		c->todo_sel_kind = TODO_CARD_TODO;
+		c->todo_sel_id = id;
+		c->todo_sel_set = 1;
+		todo_sel_follow(c);
 		wl = todo_spawn_card_agent(c, NULL, &card,
 		    todo_settings.agent);
 		if (wl != NULL)
