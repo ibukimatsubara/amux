@@ -768,7 +768,7 @@ todo_dsh_tui_patch(void)
 	    "\tctx.on(\"session/event\", (session, event) => {\n"
 	    "\t\tif (named) return;\n"
 	    "\t\tif (event?.type === \"user/message\") {\n"
-	    "\t\t\tif (!seen) {\n"
+	    "\t\t\tif (!seen && event.data?.source?.kind === \"user\") {\n"
 	    "\t\t\t\tseen = true;\n"
 	    "\t\t\t\tfirst = session;\n"
 	    "\t\t\t}\n"
