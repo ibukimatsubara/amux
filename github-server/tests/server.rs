@@ -42,6 +42,8 @@ struct Fake {
     mutation_error: Option<String>,
     // mutation の応答をこの時間だけ遅らせる。
     mutation_delay_ms: u64,
+    // この回数だけ、mutation を受けたら応答せずに接続を切る。
+    mutation_drops: usize,
 }
 
 struct GitHub {
@@ -135,6 +137,10 @@ fn serve_http(stream: TcpStream, state: Arc<Mutex<Fake>>) {
                 let q = v["query"].as_str().unwrap_or("").to_string();
                 if q.trim_start().starts_with("mutation") {
                     f.mutations.push(q);
+                    if f.mutation_drops > 0 {
+                        f.mutation_drops -= 1;
+                        return;
+                    }
                     let delay = f.mutation_delay_ms;
                     let error = f.mutation_error.clone();
                     drop(f);
@@ -876,6 +882,40 @@ fn failed_action_shows_the_reason_until_the_next_action() {
     assert_eq!(r["ok"], true, "{r}");
     let r = s.conn.list();
     assert!(card(&r, 10).unwrap()["failed"].is_null(), "the next action clears the failure: {r}");
+}
+
+#[test]
+fn action_is_sent_again_when_github_drops_the_connection() {
+    let mut s = setup(&[("me", "tok")], &["tok"]);
+    s.gh.with(|f| {
+        f.issues = vec![issue(1, "OPEN", T1)];
+        f.mutation_drops = 2;
+    });
+    s.conn.sync();
+    s.conn.wait_until("card", |r| card(r, 1).is_some());
+
+    let r = s.conn.call(json!({"op": "action", "project": "p", "number": 1, "action": "close"}));
+    assert_eq!(r["ok"], true, "{r}");
+    let r = s.conn.wait_until("close finished", |r| card(r, 1).map(|c| c["pending"].is_null()).unwrap_or(true));
+    assert!(card(&r, 1).map(|c| c["failed"].is_null()).unwrap_or(true), "the third try succeeds: {r}");
+    assert_eq!(s.gh.with(|f| f.mutations.len()), 3);
+}
+
+#[test]
+fn action_fails_after_three_dropped_connections() {
+    let mut s = setup(&[("me", "tok")], &["tok"]);
+    s.gh.with(|f| {
+        f.prs = vec![pr(10, "OPEN", false, Value::Null, "", &[], T1)];
+        f.mutation_drops = 3;
+    });
+    s.conn.sync();
+    s.conn.wait_until("card", |r| card(r, 10).is_some());
+
+    let r = s.conn.call(json!({"op": "action", "project": "p", "number": 10, "action": "merge"}));
+    assert_eq!(r["ok"], true, "{r}");
+    let r = s.conn.wait_until("failed", |r| card(r, 10).map(|c| !c["failed"].is_null()).unwrap_or(false));
+    assert!(card(&r, 10).unwrap()["failed"].as_str().unwrap().contains("GitHub に届きません"), "{r}");
+    assert_eq!(s.gh.with(|f| f.mutations.len()), 3);
 }
 
 #[test]
