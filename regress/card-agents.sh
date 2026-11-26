@@ -4,6 +4,7 @@
 # picks the one Enter opens, the m dialog starts any of them, the header
 # names the agent, and each one's state shows on the card.
 
+NODE=$(command -v node)
 PATH=/bin:/usr/bin
 TERM=screen
 LC_ALL=C.UTF-8
@@ -61,8 +62,12 @@ done
 EOF
 	chmod +x "$DIR/bin/$a"
 done
-PATH=$DIR/bin:$PATH
+PATH=$DIR/bin:$(dirname "$TEST_AMUX_TODO"):$PATH
 export PATH
+[ -x "$NODE" ] || {
+	echo "no node: Pi's extension and dsh-tui's plugin run on node" >&2
+	exit 1
+}
 
 # Someone's own Codex hook, which amux must keep.
 mkdir -p "$HOME/.codex"
@@ -118,6 +123,23 @@ state()
 }
 
 # Type a line into the agent the keys are on.
+# A TODO made with A, waiting for its first prompt. Prints its id.
+waiting_todo()
+{
+	python3 -c '
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.connect(sys.argv[1])
+s.sendall(json.dumps({"op": "add", "project_id": 1, "title": "指示待ち", "waiting": True}).encode() + b"\n")
+print(json.loads(s.makefile().readline())["todo"]["id"])
+' "$SOCKET"
+}
+
+titles()
+{
+	$TEST_AMUX_TODO list 1
+}
+
 type_line()
 {
 	keys -l "$1"
@@ -213,6 +235,35 @@ for event in agent_start agent_settled; do
 	grep -q "$event" "$ext" || fail "the pi extension does not handle $event"
 done
 grep -q 7501 "$ext" || fail "the pi extension does not report its state with OSC 7501"
+
+# The first prompt has Pi's own model name a TODO made with A, and the
+# extension hands amux-todo the finished name. Later prompts ask nothing. It
+# asks with streamSimple, which routes a virtual model such as local/ds.
+id=$(waiting_todo)
+AMUX_TODO_ID=$id "$NODE" --input-type=module -e '
+const ext = await import(process.argv[1]);
+const handlers = {};
+ext.default({ on: (name, f) => { handlers[name] = f; } });
+const asked = [];
+const ctx = {
+	model: { id: "test-model" },
+	modelRegistry: {
+		streamSimple: (model, context) => {
+			asked.push(context.messages[0].content[0].text);
+			return { result: async () => ({ stopReason: "stop", content: [{ type: "text", text: "列幅を直す" }] }) };
+		},
+	},
+};
+await handlers.input({ type: "input", text: "一覧の列幅がずれているので直してほしい", source: "interactive" }, ctx);
+await handlers.input({ type: "input", text: "もう一つ", source: "interactive" }, ctx);
+await new Promise((r) => setTimeout(r, 200));
+if (asked.length !== 1 || !asked[0].includes("列幅")) {
+	console.error("asked", asked);
+	process.exit(1);
+}
+' "$ext" >/dev/null || fail "the pi extension did not ask its model once with the first prompt"
+wait_for 'titles | grep -q "列幅を直す"' "the pi extension did not name the TODO"
+titles | grep -q "指示待ち" && fail "the TODO kept its placeholder name"
 wait_for 'screen | grep -q "pi  fix the bug"' "the header does not name pi"
 
 # dsh-tui reports its state with OSC 7501.
@@ -222,6 +273,31 @@ keys m
 wait_for 'screen | grep -q "新しい会話を始める"' "m does not show the dialog for dsh-tui"
 keys Enter
 wait_for '[ -f "$HOME/dsh-tui-args" ]' "新しい会話を始める did not start dsh-tui"
+
+# dsh-tui runs with amux's plugin, given as a --patch overlay so the user's dsh
+# profile is left alone. The plugin hands amux-todo the title dsh-tui's own
+# model made, and not the stand-in title dsh makes when that model fails.
+patch=$(sed -n 's/^--patch \([^ ]*\).*/\1/p' "$HOME/dsh-tui-args")
+[ -n "$patch" ] && [ -f "$patch" ] ||
+	fail "dsh-tui is not given a patch: $(cat "$HOME/dsh-tui-args")"
+plugin=$(sed -n 's/^ *name: *"\(.*\)"$/\1/p' "$patch")
+[ -n "$plugin" ] && [ -f "$plugin" ] || fail "the patch names no plugin: $(cat "$patch")"
+id=$(waiting_todo)
+AMUX_TODO_ID=$id "$NODE" --input-type=module -e '
+const plugin = await import(process.argv[1]);
+const handlers = {};
+plugin.apply({ on: (name, f) => { handlers[name] = f; } });
+const title = (text, kind) => handlers["session/event"]({}, {
+	type: "session/title",
+	data: { title: text, messageSeqs: [1], source: { kind } },
+});
+handlers["session/event"]({}, { type: "user/message", data: {} });
+title("一覧の列幅が", "fallback");
+title("テストを足す", "provider");
+title("別の名前", "provider");
+' "$plugin" || fail "the dsh-tui plugin failed"
+wait_for 'titles | grep -q "テストを足す"' "the dsh-tui plugin did not name the TODO"
+titles | grep -q "一覧の列幅が\|別の名前" && fail "the dsh-tui plugin named it from another title"
 type_line working
 wait_for '[ "$(state dsh-tui)" = working ]' "dsh-tui's working did not set working"
 type_line blocked
