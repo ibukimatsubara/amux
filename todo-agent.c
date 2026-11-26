@@ -906,17 +906,10 @@ todo_spawn_card_common(struct session *s, struct client *c,
 				argv[argc++] = xstrdup("--append-system-prompt");
 				argv[argc++] = xstrdup(context);
 			}
-			if (prompt != NULL) {
-				/* A prompt like "- do it" is not an option. */
-				if (*prompt == '-')
-					argv[argc++] = xstrdup("--");
-				argv[argc++] = xstrdup(prompt);
-			}
 			break;
-		/* Only schedules and the API give a prompt, to Claude Code. */
 		case TODO_AGENT_CODEX:
 			todo_codex_hooks(c);
-			argv = xcalloc(4, sizeof *argv);
+			argv = xcalloc(6, sizeof *argv);
 			argv[argc++] = xstrdup("codex");
 			if (context != NULL) {
 				escaped = todo_toml_escape(context);
@@ -927,7 +920,7 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			}
 			break;
 		case TODO_AGENT_PI:
-			argv = xcalloc(6, sizeof *argv);
+			argv = xcalloc(8, sizeof *argv);
 			argv[0] = xstrdup("pi");
 			if ((extension = todo_pi_extension()) != NULL) {
 				argv[1] = xstrdup("-e");
@@ -941,7 +934,7 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			}
 			break;
 		case TODO_AGENT_DSH_TUI:
-			argv = xcalloc(2, sizeof *argv);
+			argv = xcalloc(4, sizeof *argv);
 			argv[0] = xstrdup("dsh-tui");
 			argc = 1;
 			if (context != NULL) {
@@ -951,6 +944,14 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			break;
 		case TODO_AGENT_COUNT:
 			break;
+		}
+		/*
+		 * Every agent takes its first message after --, so a prompt
+		 * like "- do it" is not an option.
+		 */
+		if (prompt != NULL && argc != 0) {
+			argv[argc++] = xstrdup("--");
+			argv[argc++] = xstrdup(prompt);
 		}
 	}
 	if (!shell && argc != 0) {

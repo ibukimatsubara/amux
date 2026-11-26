@@ -44,8 +44,6 @@ static int
 todo_api_is_session(struct window *w, struct todo_card *card);
 static void
 todo_api_add_screen(struct evbuffer *evb, struct window_pane *wp);
-static struct window_pane *
-todo_api_card_pane(struct window *w);
 static void
 todo_api_add_session(struct evbuffer *evb, struct winlink *wl,
     struct window_pane *wp);
@@ -220,7 +218,7 @@ todo_api_github_find(struct session *s, int is_pr, int64_t number,
 }
 
 /* The pane the conversation was started in; NULL once it has closed. */
-static struct window_pane *
+struct window_pane *
 todo_api_card_pane(struct window *w)
 {
 	const char	*value, *errstr;
@@ -779,16 +777,45 @@ todo_api_session_start(struct cmdq_item *item, struct api_call *call)
 	todo_api_add_text(call->text, "@%u", wl->window->id);
 }
 
+/* Type text into a pane as a paste, then Enter. */
+void
+todo_pane_paste(struct window_pane *wp, const char *text)
+{
+	const char	*data, *end, *line;
+	char		*cp;
+	size_t		 n;
+	int		 bracket;
+
+	if (wp->fd == -1 || (wp->flags & PANE_INPUTOFF))
+		return;
+	bracket = (wp->screen->mode & MODE_BRACKETPASTE);
+	if (bracket)
+		bufferevent_write(wp->event, "\033[200~", 6);
+	data = text;
+	end = data + strlen(data);
+	for (;;) {
+		line = memchr(data, '\n', end - data);
+		n = utf8_stravisx(&cp, data,
+		    (line == NULL ? end : line) - data,
+		    VIS_SAFE|VIS_NOSLASH);
+		bufferevent_write(wp->event, cp, n);
+		free(cp);
+		if (line == NULL)
+			break;
+		bufferevent_write(wp->event, "\r", 1);
+		data = line + 1;
+	}
+	if (bracket)
+		bufferevent_write(wp->event, "\033[201~", 6);
+	bufferevent_write(wp->event, "\r", 1);
+}
+
 /* Type text into a conversation as a paste, then Enter. */
 void
 todo_api_session_send(struct cmdq_item *item, struct api_call *call)
 {
 	struct winlink		*wl;
 	struct window_pane	*wp;
-	const char		*data, *end, *line;
-	char			*cp;
-	size_t			 n;
-	int			 bracket;
 
 	if (call->input == NULL || *call->input == '\0') {
 		api_error(item, call, "missing_argument",
@@ -799,28 +826,7 @@ todo_api_session_send(struct cmdq_item *item, struct api_call *call)
 		return;
 	if ((wp = todo_api_session_pane(item, call, wl)) == NULL)
 		return;
-	if (wp->fd != -1 && (~wp->flags & PANE_INPUTOFF)) {
-		bracket = (wp->screen->mode & MODE_BRACKETPASTE);
-		if (bracket)
-			bufferevent_write(wp->event, "\033[200~", 6);
-		data = call->input;
-		end = data + strlen(data);
-		for (;;) {
-			line = memchr(data, '\n', end - data);
-			n = utf8_stravisx(&cp, data,
-			    (line == NULL ? end : line) - data,
-			    VIS_SAFE|VIS_NOSLASH);
-			bufferevent_write(wp->event, cp, n);
-			free(cp);
-			if (line == NULL)
-				break;
-			bufferevent_write(wp->event, "\r", 1);
-			data = line + 1;
-		}
-		if (bracket)
-			bufferevent_write(wp->event, "\033[201~", 6);
-		bufferevent_write(wp->event, "\r", 1);
-	}
+	todo_pane_paste(wp, call->input);
 	todo_api_add_session(call->json, wl, NULL);
 	todo_api_add_text(call->text, "@%u", wl->window->id);
 }

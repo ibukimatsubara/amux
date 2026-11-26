@@ -36,7 +36,9 @@ enum todo_dialog_type {
 	TODO_DIALOG_CONVERSATION,
 	TODO_DIALOG_ALL,
 	TODO_DIALOG_ACTION,
-	TODO_DIALOG_STATE
+	TODO_DIALOG_STATE,
+	TODO_DIALOG_OPEN,
+	TODO_DIALOG_SNIPPET
 };
 
 struct todo_dialog_row {
@@ -44,6 +46,7 @@ struct todo_dialog_row {
 	char			*session_id;	/* a conversation amux-todo keeps */
 	u_int			 window;	/* or an open window without one */
 	const char		*name;		/* the action or state */
+	char			*text;		/* the snippet */
 };
 
 /* The card the action dialog was opened on and what its rows do. */
@@ -94,6 +97,9 @@ static void
 todo_dialog_callback(__unused struct menu *menu, u_int idx,
     __unused key_code key, void *data);
 static void	todo_dialog_open(struct client *, int);
+static void	todo_dialog_show(struct client *, struct todo_card *,
+		    int64_t, char *, char **, struct todo_dialog_row *, u_int,
+		    int);
 
 /* How long ago, in the words of the action dialog. */
 static char *
@@ -351,8 +357,10 @@ todo_dialog_free(struct todo_dialog_data *dd)
 {
 	u_int	i;
 
-	for (i = 0; i < dd->n; i++)
+	for (i = 0; i < dd->n; i++) {
 		free(dd->rows[i].session_id);
+		free(dd->rows[i].text);
+	}
 	free(dd->rows);
 	free(dd);
 }
@@ -387,6 +395,45 @@ todo_dialog_conversation(struct client *c, struct cmdq_item *item,
 		todo_enter(c, wl);
 }
 
+/* The card's conversation: its newest window that is not a shell. */
+static struct winlink *
+todo_dialog_agent_window(struct session *s, struct todo_card *card,
+    const struct github_card *gc)
+{
+	struct winlink	**wlp, *wl = NULL;
+	u_int		  n, i;
+
+	n = todo_card_windows(s, card, gc, &wlp);
+	for (i = 0; i < n; i++) {
+		if (options_get_only(wlp[i]->window->options,
+		    "@card_shell") == NULL) {
+			wl = wlp[i];
+			break;
+		}
+	}
+	free(wlp);
+	return (wl);
+}
+
+/* Send a snippet to the card's conversation, or start one with it. */
+static void
+todo_dialog_snippet(struct client *c, struct cmdq_item *item,
+    struct todo_card *card, const struct github_card *gc, const char *text)
+{
+	struct winlink		*wl;
+	struct window_pane	*wp;
+
+	/* A window whose agent pane has closed has no conversation to type in. */
+	wl = todo_dialog_agent_window(c->session, card, gc);
+	if (wl != NULL && (wp = todo_api_card_pane(wl->window)) != NULL &&
+	    wp->fd != -1) {
+		todo_pane_paste(wp, text);
+		return;
+	}
+	todo_spawn_card_common(c->session, c, item, card, 0,
+	    todo_settings.agent, text, NULL, 0);
+}
+
 /*
  * Run the chosen row on a later queue turn, as the menu key handling still
  * uses the window a conversation may replace. Only on the card the dialog
@@ -398,6 +445,7 @@ todo_dialog_run(struct cmdq_item *item, void *data)
 	struct todo_dialog_data	*dd = data;
 	struct todo_dialog_row	*row = &dd->rows[dd->chosen];
 	struct client		*c = dd->c;
+	struct winlink		*wl;
 	struct todo_card	 card;
 	struct todo		*t;
 	struct github_card	 gc = { 0 };
@@ -429,6 +477,16 @@ todo_dialog_run(struct cmdq_item *item, void *data)
 		case TODO_DIALOG_STATE:
 			todo_set_card_state(c, row->name);
 			break;
+		case TODO_DIALOG_OPEN:
+			wl = todo_dialog_agent_window(c->session, &card, &gc);
+			if (wl != NULL)
+				todo_enter(c, wl);
+			else
+				todo_new(c, item, 0);
+			break;
+		case TODO_DIALOG_SNIPPET:
+			todo_dialog_snippet(c, item, &card, &gc, row->text);
+			break;
 		}
 		c->flags |= CLIENT_REDRAWSTATUS;
 		if (row->type != TODO_DIALOG_ALL)
@@ -458,6 +516,32 @@ todo_dialog_callback(__unused struct menu *menu, u_int idx,
 	todo_dialog_free(dd);
 }
 
+/* Open a dialog of rows on a card; takes the title, items and rows. */
+static void
+todo_dialog_show(struct client *c, struct todo_card *card, int64_t project_id,
+    char *title, char **items, struct todo_dialog_row *rows, u_int n,
+    int choice)
+{
+	struct todo_dialog_data	*dd;
+	u_int			 i;
+
+	dd = xcalloc(1, sizeof *dd);
+	dd->c = c;
+	c->references++;
+	dd->card = *card;
+	dd->project_id = project_id;
+	dd->rows = rows;
+	dd->n = n;
+	amux_dialog_open(c, title, items, n, MENU_NOMOUSE|MENU_TODO_DIALOG,
+	    choice, todo_dialog_callback, dd);
+	/* After opening: a dialog it replaced clears the flag as it closes. */
+	c->flags |= (CLIENT_TODO_DIALOG|CLIENT_REDRAWSTATUS);
+	for (i = 0; i < n; i++)
+		free(items[i]);
+	free(items);
+	free(title);
+}
+
 /*
  * Open the action dialog on the selected card: its column and state, a new
  * conversation or shell, the other agents, its conversations (the newest few,
@@ -469,7 +553,6 @@ todo_dialog_open(struct client *c, int all)
 	static const char		*headings[TODO_COLUMNS] = {
 		"TODO", "実装", "レビュー", "承認済み"
 	};
-	struct todo_dialog_data		*dd;
 	struct todo_dialog_row		*rows = NULL;
 	struct todo_dialog_entry	*list;
 	struct todo_card		 card;
@@ -561,25 +644,52 @@ todo_dialog_open(struct client *c, int all)
 		}
 	}
 
-	dd = xcalloc(1, sizeof *dd);
-	dd->c = c;
-	c->references++;
-	dd->card = card;
-	dd->project_id = project_id;
-	dd->rows = rows;
-	dd->n = n;
-	amux_dialog_open(c, title, items, n, MENU_NOMOUSE|MENU_TODO_DIALOG, 1,
-	    todo_dialog_callback, dd);
-	/* After opening: a dialog it replaced clears the flag as it closes. */
-	c->flags |= (CLIENT_TODO_DIALOG|CLIENT_REDRAWSTATUS);
-	for (i = 0; i < n; i++)
-		free(items[i]);
-	free(items);
-	free(title);
+	todo_dialog_show(c, &card, project_id, title, items, rows, n, 1);
 }
 
 void
 todo_menu(struct client *c)
 {
 	todo_dialog_open(c, 0);
+}
+
+/*
+ * Enter with snippets: the card's conversation, or a new chat if it has none,
+ * then each snippet.
+ */
+void
+todo_snippet_dialog(struct client *c)
+{
+	struct todo_dialog_row		*rows = NULL;
+	struct todo_card		 card;
+	struct todo			*t;
+	struct github_card		 gc = { 0 };
+	const char			*text;
+	char				**items = NULL, *title, *item;
+	int64_t				 project_id;
+	u_int				 n = 0, i;
+
+	if (!todo_project_id(c->session, &project_id))
+		return;
+	if (!todo_selected_card(c, &card, &t, &gc))
+		return;
+	if (card.kind == TODO_CARD_TODO)
+		title = xstrdup(t->title);
+	else
+		xasprintf(&title, "#%lld %s", (long long)gc.number, gc.title);
+	todo_dialog_add_row(&items, &rows, &n,
+	    xstrdup(todo_dialog_agent_window(c->session, &card, &gc) != NULL ?
+	    "会話を開く" : "新規チャット"), TODO_DIALOG_OPEN);
+	for (i = 0; i < todo_settings.nsnippets; i++) {
+		text = todo_settings.snippets[i];
+		/* A row starting with - could not be chosen. */
+		if (*text == '-')
+			xasprintf(&item, " %s", text);
+		else
+			item = xstrdup(text);
+		todo_dialog_add_row(&items, &rows, &n, item,
+		    TODO_DIALOG_SNIPPET);
+		rows[n - 1].text = xstrdup(text);
+	}
+	todo_dialog_show(c, &card, project_id, title, items, rows, n, 0);
 }
