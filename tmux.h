@@ -2410,7 +2410,6 @@ struct client {
 	u_int			 todo_settings_category;
 	u_int			 todo_settings_row;
 	int			 todo_settings_right;
-	int			 todo_onboarding_wait;
 	struct event		 cycle_timer;
 	enum client_theme	 theme;
 	enum client_theme	 active_theme;

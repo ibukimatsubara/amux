@@ -190,11 +190,9 @@ todo_open_first_project(struct client *c)
 	if (todo_onboarding(c))
 		return;
 	old = c->session;
-	if ((c->flags & CLIENT_DEAD) ||
-	    (!todo_is_start_session(old) && !c->todo_onboarding_wait) ||
+	if ((c->flags & CLIENT_DEAD) || !todo_is_start_session(old) ||
 	    (first = todo_first_project_session()) == NULL)
 		return;
-	c->todo_onboarding_wait = 0;
 	server_client_set_session(c, first);
 	if (old->attached == 0) {
 		server_destroy_session(old);

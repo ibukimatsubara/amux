@@ -337,10 +337,11 @@ todo_onboarding_build_import(struct todo_onboarding_data *data,
 
 static void
 todo_onboarding_build_result(struct todo_onboarding_data *data,
-    struct todo_onboarding_lines *lines)
+    struct todo_onboarding_lines *lines, u_int sy)
 {
 	struct todo_onboarding_result	*r;
-	u_int				 created = 0, existing = 0, failed = 0, i;
+	u_int				 avail, created = 0, existing = 0, failed = 0;
+	u_int				 i, shown;
 	char				*dir;
 
 	for (i = 0; i < data->nresults; i++) {
@@ -362,7 +363,13 @@ todo_onboarding_build_result(struct todo_onboarding_data *data,
 	todo_onboarding_add(lines, TODO_ROLE_TEXT,
 	    "新規 %u件 / 登録済み %u件 / 失敗 %u件", created, existing, failed);
 	todo_onboarding_add(lines, TODO_ROLE_TEXT, " ");
-	for (i = 0; i < data->nresults; i++) {
+
+	/* Keep the heading, the counts and the keys when the rows overflow. */
+	avail = sy > 5 ? sy - 5 : 1;
+	shown = data->nresults;
+	if (shown > avail / 2)
+		shown = avail > 1 ? (avail - 1) / 2 : 0;
+	for (i = 0; i < shown; i++) {
 		r = &data->results[i];
 		dir = todo_short_dir(r->dir);
 		switch (r->status) {
@@ -391,6 +398,9 @@ todo_onboarding_build_result(struct todo_onboarding_data *data,
 		}
 		free(dir);
 	}
+	if (shown < data->nresults)
+		todo_onboarding_add(lines, TODO_ROLE_TEXT_DIM,
+		    "…ほか %u 件", data->nresults - shown);
 	todo_onboarding_add(lines, TODO_ROLE_TEXT, " ");
 	if (todo_onboarding_done(data)) {
 		todo_onboarding_add(lines, TODO_ROLE_TEXT_DIM,
@@ -426,7 +436,7 @@ todo_onboarding_draw(struct window_mode_entry *wme)
 		todo_onboarding_build_import(data, &lines, sy);
 		break;
 	case TODO_ONBOARDING_RESULT:
-		todo_onboarding_build_result(data, &lines);
+		todo_onboarding_build_result(data, &lines, sy);
 		break;
 	}
 
@@ -661,8 +671,15 @@ static enum cmd_retval
 todo_onboarding_continue_callback(__unused struct cmdq_item *item, void *data)
 {
 	struct client	*c = data;
+	struct session	*first;
 
-	todo_open_first_project(c);
+	/* Only the session plain amux made is closed when the user moves on. */
+	if (c->session != NULL &&
+	    options_get_only(c->session->options, "@amux_start") != NULL)
+		todo_open_first_project(c);
+	else if ((~c->flags & CLIENT_DEAD) &&
+	    (first = todo_first_project_session()) != NULL)
+		server_client_set_session(c, first);
 	server_client_unref(c);
 	return (CMD_RETURN_NORMAL);
 }
@@ -699,44 +716,41 @@ todo_onboarding_key(struct window_mode_entry *wme, struct client *c,
 		data->stage = TODO_ONBOARDING_AGENTS;
 		break;
 	case TODO_ONBOARDING_AGENTS:
-		if (todo_is_action_key(TODO_ACTION_OPEN, key))
+		if (key == '\r')
 			todo_onboarding_enter_import(wme);
-		else if (todo_is_action_key(TODO_ACTION_QUIT, key)) {
+		else if (key == 'q') {
 			if (c != NULL)
 				server_client_detach(c, MSG_DETACH);
 			return;
 		}
 		break;
 	case TODO_ONBOARDING_IMPORT:
-		if (todo_is_action_key(TODO_ACTION_DOWN, key) ||
-		    key == KEYC_DOWN)
+		if (key == 'j' || key == KEYC_DOWN)
 			todo_onboarding_move(wme, 1);
-		else if (todo_is_action_key(TODO_ACTION_UP, key) ||
-		    key == KEYC_UP)
+		else if (key == 'k' || key == KEYC_UP)
 			todo_onboarding_move(wme, -1);
-		else if (todo_is_action_key(TODO_ACTION_CYCLE, key))
+		else if (key == ' ')
 			todo_onboarding_toggle(wme);
-		else if (todo_is_action_key(TODO_ACTION_OPEN, key)) {
+		else if (key == '\r') {
 			if (todo_onboarding_checked(data) == 0) {
 				todo_onboarding_message_set(data,
 				    "取り込むプロジェクトを space で選んでください");
 				break;
 			}
 			todo_onboarding_import(wme, c);
-		} else if (todo_is_action_key(TODO_ACTION_ADD, key))
+		} else if (key == 'a')
 			todo_onboarding_prompt(wme, c);
-		else if (todo_is_action_key(TODO_ACTION_QUIT, key)) {
+		else if (key == 'q') {
 			if (c != NULL)
 				server_client_detach(c, MSG_DETACH);
 			return;
 		}
 		break;
 	case TODO_ONBOARDING_RESULT:
-		if (todo_is_action_key(TODO_ACTION_OPEN, key)) {
+		if (key == '\r') {
 			if (todo_onboarding_done(data)) {
 				window_pane_reset_mode(wp);
 				if (c != NULL && (~c->flags & CLIENT_DEAD)) {
-					c->todo_onboarding_wait = 1;
 					c->references++;
 					cmdq_append(NULL, cmdq_get_callback(
 					    todo_onboarding_continue_callback,
@@ -747,9 +761,9 @@ todo_onboarding_key(struct window_mode_entry *wme, struct client *c,
 			for (i = 0; i < data->nrows; i++)
 				data->rows[i].checked = 0;
 			data->stage = TODO_ONBOARDING_IMPORT;
-		} else if (todo_is_action_key(TODO_ACTION_ADD, key))
+		} else if (key == 'a')
 			todo_onboarding_prompt(wme, c);
-		else if (todo_is_action_key(TODO_ACTION_QUIT, key)) {
+		else if (key == 'q') {
 			if (c != NULL)
 				server_client_detach(c, MSG_DETACH);
 			return;
