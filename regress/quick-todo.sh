@@ -110,6 +110,12 @@ type_line()
 
 printf '{"agent": "codex"}\n' >"$HOME/.config/amux/settings.json"
 
+# amux's hooks from before A, already in ~/.codex/hooks.json.
+mkdir -p "$HOME/.codex"
+cat >"$HOME/.codex/hooks.json" <<'EOF2'
+{"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "[ -n \"${AMUX_PANE-}\" ] && [ -n \"${AMUX_BIN-}\" ] && \"$AMUX_BIN\" set -w -t \"$AMUX_PANE\" @ai_state working >/dev/null 2>&1; :"}]}]}}
+EOF2
+
 $TEST_AMUX_TODO serve &
 TODO_PID=$!
 wait_for '[ -S "$SOCKET" ]' "amux-todo did not start"
