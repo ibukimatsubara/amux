@@ -191,8 +191,9 @@ wait_for 'right | grep -q "カードがありません"' \
 	"an empty board does not say there are no cards"
 
 # A TODO with no window: the right side shows its title and status.
-ID=$($TEST_AMUX_TODO add 1 "first todo" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+# The newest is on top, so "second todo" is made first.
 $TEST_AMUX_TODO add 1 "second todo" >/dev/null || fail "add failed"
+ID=$($TEST_AMUX_TODO add 1 "first todo" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
 wait_for 'right | grep -q "first todo"' "the TODO's details are not shown"
 right | grep -q "未着手" || fail "the TODO's status is not shown"
 
@@ -221,16 +222,19 @@ typed xyz && fail "keys on the board reached the window on the right"
 # Issue and PR cards: details, then Enter opens Claude Code for them too.
 cards "$(issue 3 "Add login"),$(issue 4 "Crash on start"),$(pr 11 "Ship it" approved "")"
 wait_for 'screen | grep -q "Ship it"' "GitHub cards are not shown"
+# The larger number is on top.
 keys l
-wait_for 'right | grep -q "Add login"' "the Issue's details are not shown"
-right | grep -q "#3" || fail "the Issue's number is not shown"
+wait_for 'right | grep -q "Crash on start"' "the Issue's details are not shown"
+right | grep -q "#4" || fail "the Issue's number is not shown"
 right | grep -q "実装" || fail "the Issue's state is not shown"
+keys j
+wait_for 'right | grep -q "Add login"' "j did not select the second Issue"
 keys Enter
 wait_for '[ "$(shown)" = "issue 3" ]' "Enter did not open the Issue's window"
 keys -l "issue-three"
 wait_for 'typed issue-three' "keys do not reach the Issue's claude"
 keys C-]
-keys j Enter
+keys k Enter
 wait_for '[ "$(shown)" = "issue 4" ]' "Enter did not open the second Issue's window"
 keys C-]
 keys l l
@@ -353,7 +357,7 @@ keys C-]
 # Another terminal attaching, even read-only, keeps the window being typed in
 # on the right; the card leaving the board closes it only once the keys come
 # back.
-keys l
+keys l j
 wait_for 'right | grep -q "Later"' "the Issue's details are not shown"
 keys Enter
 wait_for '[ "$(shown)" = "issue 7" ]' "Enter did not open the Issue's window"

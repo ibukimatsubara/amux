@@ -86,8 +86,9 @@ windows()
 $TEST_AMUX_TODO serve &
 TODO_PID=$!
 wait_for '[ -S "$SOCKET" ]' "amux-todo did not start"
-ID=$($TEST_AMUX_TODO add 1 "fix the bug" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+# The newest is on top, so "second" is made first.
 $TEST_AMUX_TODO add 1 "second" >/dev/null || fail "add failed"
+ID=$($TEST_AMUX_TODO add 1 "fix the bug" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
 
 $INNER new-session -d -s proj -c "$HOME/proj" -x 120 -y 12 "exec sleep 100" ||
 	exit 1

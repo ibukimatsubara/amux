@@ -158,7 +158,8 @@ wait_for "$AMUX todo list --json | check \"any(t['title'] == 'Write the docs'
     for t in d['items'])\" 2>/dev/null" "todo list does not return the TODO"
 TODO_ID=$($AMUX todo list --json | python3 -c '
 import json, sys
-print([t["id"] for t in json.load(sys.stdin)["items"]][0])')
+print([t["id"] for t in json.load(sys.stdin)["items"]
+    if t["title"] == "Write the docs"][0])')
 $AMUX todo show "$TODO_ID" --json | check "d['title'] == 'Write the docs' and
     d['project']['name'] == 'proj' and d['board']['column'] == 'todo' and
     d['sessions'] == []" || fail "todo show is wrong"
@@ -172,8 +173,8 @@ $AMUX issue show 10 --project proj --json | check "d['number'] == 10 and
 	fail "issue show does not find the Issue folded into a PR"
 $AMUX pr list --project proj --json | check "[(p['number'], p['board']['column'],
     p['board']['status'], p['checks']['ci']) for p in d['items']] ==
-    [(8, 'review', 'review_waiting', 'success'),
-     (9, 'review', 'review_waiting', 'success')]" || fail "pr list is wrong"
+    [(9, 'review', 'review_waiting', 'success'),
+     (8, 'review', 'review_waiting', 'success')]" || fail "pr list is wrong"
 
 env -u AMUX -u TMUX LC_ALL=C LANG=C LC_CTYPE=C \
     $AMUX todo list --json >"$DIR/utf8.json" ||
