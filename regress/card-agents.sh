@@ -315,8 +315,9 @@ const event = (session, type, data) => handlers["session/event"](session, { type
 const title = (session, text, kind) => event(session, "session/title", {
 	title: text, messageSeqs: [1], source: { kind },
 });
-event(first, "user/message", { message: { role: "user" } });
-event(other, "user/message", { message: { role: "user" } });
+event(other, "user/message", { source: { kind: "agent-message" } });
+event(first, "user/message", { source: { kind: "user" } });
+event(other, "user/message", { source: { kind: "user" } });
 title(other, "別の会話の名前", "provider");
 title(first, "一覧の列幅が", "fallback");
 title(first, "テストを足す", "provider");
