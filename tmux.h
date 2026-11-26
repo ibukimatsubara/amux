@@ -1176,6 +1176,7 @@ struct screen_write_ctx {
 #define SCREEN_WRITE_CHECKED_IF_OBSCURED 0x4
 #define SCREEN_WRITE_INPUT 0x8
 #define SCREEN_WRITE_PENDING 0x10
+#define SCREEN_WRITE_NO_CELLS 0x20
 
 	screen_write_init_ctx_cb	 init_ctx_cb;
 	void				*arg;
@@ -1991,6 +1992,7 @@ struct tty_ctx {
 #define TTY_CTX_INVISIBLE_PANES 0x2
 #define TTY_CTX_WINDOW_BIGGER 0x4
 #define TTY_CTX_SYNC 0x8
+#define TTY_CTX_NO_CELLS 0x10
 #define TTY_CTX_CELL_INVALIDATE 0x20
 #define TTY_CTX_PANE_OBSCURED 0x40
 
@@ -4365,6 +4367,7 @@ __dead void printflike(1, 2) fatalx(const char *, ...);
 #define MENU_STAYOPEN 0x4
 #define MENU_FILTER 0x8
 #define MENU_TODO_DIALOG 0x10
+#define MENU_CENTRE 0x20
 struct menu	*menu_create(const char *);
 void		 menu_add_items(struct menu *, const struct menu_item *,
 		    struct cmdq_item *, struct client *,
@@ -4390,7 +4393,11 @@ u_int		 menu_width(struct menu_data *);
 u_int		 menu_height(struct menu_data *);
 u_int		 menu_x(struct menu_data *);
 u_int		 menu_y(struct menu_data *);
-void		 menu_get_cursor(struct menu_data *, u_int *, u_int *);
+int		 menu_is_centre(struct menu_data *);
+int		 menu_client_position(struct menu_data *, struct client *,
+		     u_int *, u_int *);
+int		 menu_get_cursor(struct menu_data *, struct client *, u_int *,
+		     u_int *);
 void		 menu_resize(struct menu_data *, struct window *);
 int		 menu_key(struct client *, struct menu_data *, struct key_event *);
 
