@@ -1,9 +1,9 @@
 #!/bin/sh
 
-# Starting amux with registered projects opens the first project of the
-# project row instead of the session with no project that plain amux creates,
-# and that session is closed, so ] and [ work from the start (#46). This holds
-# each time amux starts, also after q while the server keeps running.
+# Starting amux opens the home (#86) instead of the session with no project
+# that plain amux creates, and that session is closed, so ] and [ work from the
+# start (#46). This holds each time amux starts, also after q while the server
+# keeps running.
 
 PATH=/bin:/usr/bin
 TERM=screen
@@ -77,21 +77,20 @@ $INNER kill-server
 wait_for "! $INNER has-session 2>/dev/null" "the server did not stop"
 
 $OUTER new-session -d -s outer -x 200 -y 30 "$INNER new-session" || exit 1
-wait_for '[ "$(client_session)" = alpha ]' \
-	"amux did not start in the first project"
+wait_for '[ "$(client_session)" = home ]' "amux did not start on the home"
 wait_for "! $INNER has-session -t 0 2>/dev/null" \
 	"the session with no project was not closed"
 
 $OUTER send-keys -t outer "]"
-wait_for '[ "$(client_session)" = beta ]' "] did not move to the next project"
+wait_for '[ "$(client_session)" = alpha ]' "] did not move to the first project"
 
 $OUTER send-keys -t outer q
 wait_for '[ -z "$(client_session)" ]' "q did not detach"
 $OUTER kill-server
 $OUTER new-session -d -s outer -x 200 -y 30 "$INNER new-session" || exit 1
-wait_for '[ "$(client_session)" = alpha ]' \
-	"starting amux again did not open the first project"
-wait_for '[ "$($INNER list-sessions -F x | wc -l)" -eq 2 ]' \
+wait_for '[ "$(client_session)" = home ]' \
+	"starting amux again did not open the home"
+wait_for '[ "$($INNER list-sessions -F x | wc -l)" -eq 3 ]' \
 	"starting amux again left a session with no project"
 
 # Attaching to a session the user made keeps the client there.
