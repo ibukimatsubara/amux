@@ -357,7 +357,7 @@ keys C-]
 # Another terminal attaching, even read-only, keeps the window being typed in
 # on the right; the card leaving the board closes it only once the keys come
 # back.
-keys l
+keys l j
 wait_for 'right | grep -q "Later"' "the Issue's details are not shown"
 keys Enter
 wait_for '[ "$(shown)" = "issue 7" ]' "Enter did not open the Issue's window"
