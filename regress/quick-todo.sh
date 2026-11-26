@@ -57,7 +57,8 @@ for group in hooks:
 done
 EOF
 chmod +x "$DIR/bin/codex"
-PATH=$DIR/bin:$PATH
+# The agents' hooks find amux-todo on PATH, as next to amux once installed.
+PATH=$DIR/bin:$(dirname "$TEST_AMUX_TODO"):$PATH
 export PATH
 
 fail()
