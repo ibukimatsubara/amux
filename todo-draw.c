@@ -335,7 +335,7 @@ todo_title_line_count(const char *title, u_int width, u_int rows)
 	struct utf8_data	*ud, *loop;
 	u_int			 used = 0, n = 1;
 
-	if (title == NULL || width == 0 || rows == 0)
+	if (title == NULL || width == 0 || rows <= 1)
 		return (1);
 	ud = utf8_fromcstr(title);
 	for (loop = ud; loop->size != 0; loop++) {
@@ -470,7 +470,11 @@ todo_add_todo_line(struct evbuffer *line, struct todo *todo,
 			todo_add_fg(line, TODO_ROLE_TEXT);
 		} else
 			evbuffer_add(line, "  ", 2);
-		todo_add_title_line(line, todo->title, title_width, row);
+		if (lines == 1)
+			todo_add_escaped(line, todo->title);
+		else
+			todo_add_title_line(line, todo->title, title_width,
+			    row);
 		return;
 	}
 
@@ -560,7 +564,10 @@ todo_add_github_line(struct evbuffer *line, struct github_card *card,
 		return;
 	}
 	if (row >= 1 && row <= lines) {
-		todo_add_title_line(line, card->title, width, row - 1);
+		if (lines == 1)
+			todo_add_escaped(line, card->title);
+		else
+			todo_add_title_line(line, card->title, width, row - 1);
 		return;
 	}
 	if (row == lines + 1) {
