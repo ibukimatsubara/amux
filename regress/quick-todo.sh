@@ -146,8 +146,13 @@ board | grep -q "指示待ち" && fail "the TODO kept its placeholder name"
 grep -q "ログの出力先を ~/logs に変えてほしい" "$HOME/codex-exec-input" ||
 	fail "the naming call was not given the prompt"
 
-# A conversation closed without a prompt takes its TODO away.
 keys C-]
+wait_for '$OUTER capture-pane -pt outer | grep -q "^ *board .*Enter 会話"' \
+	"C-] did not go back to the board"
+wait_for '[ "$($INNER display -p -t proj "#{@card_kind} #{@card_id}")" = "todo $id" ]' \
+	"back on the board, the right side is not the conversation A opened"
+
+# A conversation closed without a prompt takes its TODO away.
 keys A
 wait_for 'board | grep -q "指示待ち"' "the second A did not add a TODO"
 type_line /quit
