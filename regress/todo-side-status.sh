@@ -152,9 +152,11 @@ screen | grep -q "first task" || fail "renaming the session lost its TODOs"
 
 # Space cycles the selected card, j moves down, l and Tab leave the TODO
 # column (the other columns are empty until GitHub sync), h comes back.
-keys Space
+# The newest is on top: "after rename", "say hi", then "first task".
+keys j j Space
 wait_list 1 '"title":"first task","status":"doing"'
-# 作業中 comes first, then 未着手, then 完了: "second task" is last.
+# 作業中 comes first and the cursor went with "first task", then 未着手, then
+# 完了: "second task" is last.
 keys j j j Space
 wait_list 1 '"title":"second task","status":"todo"'
 keys l Space

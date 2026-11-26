@@ -164,7 +164,7 @@ $AMUX todo show "$TODO_ID" --json | check "d['title'] == 'Write the docs' and
     d['project']['name'] == 'proj' and d['board']['column'] == 'todo' and
     d['sessions'] == []" || fail "todo show is wrong"
 wait_for "$AMUX issue list --json | check \"[i['number'] for i in
-    d['items']] == [10, 7]\" 2>/dev/null" "issue list does not return #7 and #10"
+    d['items']] == [7, 10]\" 2>/dev/null" "issue list does not return #7 and #10"
 $AMUX issue show 7 --project proj --json | check "d['title'] == 'Build the API'
     and d['board']['column'] == 'implementation' and d['ai'] is None" ||
 	fail "issue show is wrong"
