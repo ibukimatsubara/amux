@@ -261,6 +261,7 @@ todo_clear(void)
 	struct todo		*t;
 	struct todo_card_state	*cs;
 
+	todo_usage_clear();
 	RB_FOREACH_SAFE(p, todo_projects, &todo_projects, p1) {
 		RB_REMOVE(todo_projects, &todo_projects, p);
 		while (!TAILQ_EMPTY(&p->todos)) {
@@ -1241,6 +1242,8 @@ todo_handle_line(const char *line)
 		    json_find_array(root, "conversations", &array,
 		    NULL) == 0)
 			todo_conversations_update(project_id, array);
+		else if (strcmp(event, "usage") == 0)
+			todo_usage_update(root);
 	} else if (json_find_object(root, "project", &project, NULL) == 0) {
 		todo_project_update(project);
 		todo_redraw(0, 1);

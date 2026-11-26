@@ -374,7 +374,7 @@ todo_claude_settings(const char *amux, int64_t project_id,
     const struct todo_card *card)
 {
 	char	*command, *working, *title, *waiting, *stop, *settings;
-	char	*session_set, *session_record;
+	char	*session_set, *session_record, *statusline;
 	char	*path;
 
 	command = todo_hook_command(amux, "working");
@@ -419,9 +419,16 @@ todo_claude_settings(const char *amux, int64_t project_id,
 	    "'%s' set -w -t \"$AMUX_PANE\" @ai_state \"$s\"", amux);
 	stop = todo_json_escape(command);
 	free(command);
+	if ((path = todo_helper_path("amux-todo")) == NULL)
+		path = xstrdup("amux-todo");
+	xasprintf(&command, "'%s' statusline", path);
+	free(path);
+	statusline = todo_json_escape(command);
+	free(command);
 
 	xasprintf(&settings,
-	    "{\"hooks\":{"
+	    "{\"statusLine\":{\"type\":\"command\","
+	    "\"command\":\"%s\"},\"hooks\":{"
 	    "\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\","
 	    "\"command\":\"%s\"},{\"type\":\"command\","
 	    "\"command\":\"%s\",\"async\":true}]}],"
@@ -432,8 +439,9 @@ todo_claude_settings(const char *amux, int64_t project_id,
 	    "\"hooks\":[{\"type\":\"command\","
 	    "\"command\":\"%s\"}]}],"
 	    "\"Stop\":[{\"hooks\":[{\"type\":\"command\","
-	    "\"command\":\"%s\"}]}]}}", working, title, session_set,
-	    session_record, waiting, stop);
+	    "\"command\":\"%s\"}]}]}}", statusline, working, title,
+	    session_set, session_record, waiting, stop);
+	free(statusline);
 	free(working);
 	free(title);
 	free(session_set);

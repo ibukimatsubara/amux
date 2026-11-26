@@ -298,6 +298,14 @@ struct session *todo_ensure_session(int64_t, const char *,
 
 void	todo_project_update(struct json_node *);
 
+void	todo_usage_update(struct json_node *);
+
+void	todo_usage_clear(void);
+
+char	*todo_usage_status(struct client *, char **);
+
+void	todo_usage_terminal(struct client *);
+
 struct session *
 todo_first_project_session(void);
 
