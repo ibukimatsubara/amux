@@ -52,6 +52,7 @@ struct schedule {
 	char			*name;
 	int			 enabled;
 	int			 save_enabled;
+	int			 save_projects;
 	char			**projects;
 	u_int			 nprojects;
 	enum schedule_trigger_type trigger;
@@ -1408,16 +1409,16 @@ schedule_get(u_int i, const char **name, char **trigger, int *enabled)
 	return (0);
 }
 
-/* Write the enabled flags changed on the screen, keeping the rest. */
+/* Write what the screen changed (enabled, projects), keeping the rest. */
 static void
 schedule_save_callback(__unused int fd, __unused short events,
     __unused void *data)
 {
-	struct json_node	*root, *array, *node;
+	struct json_node	*root, *array, *node, *old, *projects;
 	const char		*value;
 	char			*path, *input, *output, *cause = NULL;
 	char			*name, *message;
-	u_int			 index, i;
+	u_int			 index, i, j;
 	int			 mismatch = 0, changed = 0;
 
 	if ((path = schedule_path()) == NULL)
@@ -1453,7 +1454,7 @@ schedule_save_callback(__unused int fd, __unused short events,
 	 * file again, so the wrong schedule is never turned on or off.
 	 */
 	for (i = 0; i < schedule_count && !mismatch; i++) {
-		if (!schedules[i].save_enabled)
+		if (!schedules[i].save_enabled && !schedules[i].save_projects)
 			continue;
 		node = json_array_first(array);
 		for (index = 0; node != NULL && index < schedules[i].index;
@@ -1469,7 +1470,18 @@ schedule_save_callback(__unused int fd, __unused short events,
 			free(name);
 		}
 		if (!mismatch) {
-			json_set_boolean(node, "enabled", schedules[i].enabled);
+			if (schedules[i].save_enabled)
+				json_set_boolean(node, "enabled",
+				    schedules[i].enabled);
+			if (schedules[i].save_projects) {
+				if ((old = json_find(node, "projects")) != NULL)
+					json_remove(old);
+				projects = json_add_array(node, "projects");
+				for (j = 0; j < schedules[i].nprojects; j++) {
+					json_add_string(projects, NULL,
+					    schedules[i].projects[j]);
+				}
+			}
 			changed = 1;
 		}
 	}
@@ -1488,10 +1500,53 @@ schedule_save_callback(__unused int fd, __unused short events,
 		}
 		free(output);
 	}
-	for (i = 0; i < schedule_count; i++)
+	for (i = 0; i < schedule_count; i++) {
 		schedules[i].save_enabled = 0;
+		schedules[i].save_projects = 0;
+	}
 	json_destroy_node(root);
 	free(path);
+}
+
+int
+schedule_lists_project(u_int i, int64_t project_id)
+{
+	if (i >= schedule_count)
+		return (0);
+	return (schedule_has_project(&schedules[i], project_id));
+}
+
+/* Add or remove the project called name at once; the file follows. */
+void
+schedule_toggle_project(u_int i, const char *name)
+{
+	struct schedule	*sc;
+	struct timeval	 tv = { 0 };
+	u_int		 j;
+	int		 found = 0;
+
+	if (i >= schedule_count)
+		return;
+	sc = &schedules[i];
+	j = 0;
+	while (j < sc->nprojects) {
+		if (strcmp(sc->projects[j], name) == 0) {
+			free(sc->projects[j]);
+			memmove(&sc->projects[j], &sc->projects[j + 1],
+			    (sc->nprojects - j - 1) * sizeof *sc->projects);
+			sc->nprojects--;
+			found = 1;
+		} else
+			j++;
+	}
+	if (!found) {
+		sc->projects = xreallocarray(sc->projects, sc->nprojects + 1,
+		    sizeof *sc->projects);
+		sc->projects[sc->nprojects++] = xstrdup(name);
+	}
+	sc->save_projects = 1;
+	if (!evtimer_pending(&schedule_save_timer, NULL))
+		evtimer_add(&schedule_save_timer, &tv);
 }
 
 /* Turn the i-th schedule on or off at once; the file follows. */
