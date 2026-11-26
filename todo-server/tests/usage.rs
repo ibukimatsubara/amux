@@ -85,6 +85,9 @@ for line in sys.stdin:
     if "id" not in msg:
         continue
     reply = replies.get(msg["method"], {{"result": {{}}}})
+    # Codex 0.150.0 takes no params for this request and refuses {{}}.
+    if msg["method"] == "account/rateLimits/read" and "params" in msg:
+        reply = {{"error": {{"code": -32600, "message": "invalid type: map, expected unit"}}}}
     if reply == "hang":
         continue
     reply = dict(reply, id=msg["id"], jsonrpc="2.0")
@@ -250,6 +253,15 @@ fn statusline_runs_the_users_own_and_keeps_its_output() {
     let seen: Value =
         serde_json::from_str(&std::fs::read_to_string(env.home.join("seen")).unwrap()).unwrap();
     assert_eq!(seen, input, "the user's statusLine got other input");
+
+    // Claude Code hides the output of a statusLine that fails.
+    write(
+        &env.home.join(".claude/settings.json"),
+        &status_line("printf partial; exit 3"),
+    );
+    let out = env.statusline(&input);
+    assert_eq!(out.status.code(), Some(3), "the user's statusLine failed, amux's did not");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "partial");
 }
 
 // Like Claude Code: the project's local settings, then the project's shared

@@ -207,6 +207,13 @@ $OUTER resize-window -t outer -x 100 || exit 1
 wait_for 'last_line | grep -q "  cx 5h:7% 7d:92% · cc 7d:97%\$"' \
 	"the narrow usage is not as expected: $(last_line)"
 last_line | grep -q "^ *board " || fail "the board label is cut: $(last_line)"
+
+# On a screen narrower than the keys and the usage, the keys are cut instead
+# of the usage.
+$OUTER resize-window -t outer -x 80 || exit 1
+wait_for 'last_line | grep -q " cx 5h:7% 7d:92% · cc 7d:97%\$"' \
+	"the usage is cut on 80 columns: $(last_line)"
+last_line | grep -q "^ *board .*Enter 会話" || fail "the keys are not kept on the left: $(last_line)"
 $OUTER resize-window -t outer -x 160 || exit 1
 wait_for 'last_line | grep -q "  $FULL\$"' "the reset times do not come back"
 
