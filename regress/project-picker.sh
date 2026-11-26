@@ -126,6 +126,9 @@ $OUTER new-session -d -s outer -x 240 -y 30 "$INNER new-session -s main" ||
 	exit 1
 $OUTER set -g status off || exit 1
 
+wait_screen "press any key"
+$INNER copy-mode -q -t main || exit 1
+keys P
 wait_for shown "no picker on the first start"
 wait_screen "beta"
 wait_screen "alpha"

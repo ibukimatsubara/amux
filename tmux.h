@@ -2410,6 +2410,7 @@ struct client {
 	u_int			 todo_settings_category;
 	u_int			 todo_settings_row;
 	int			 todo_settings_right;
+	int			 todo_onboarding_wait;
 	struct event		 cycle_timer;
 	enum client_theme	 theme;
 	enum client_theme	 active_theme;
@@ -4186,6 +4187,10 @@ void	window_switch_set_input(struct window_mode_entry *, struct evbuffer *);
 extern const struct window_mode window_clock_mode;
 extern const char window_clock_table[14][5][5];
 
+/* todo-onboarding.c */
+extern const struct window_mode todo_onboarding_mode;
+int		 todo_onboarding(struct client *);
+
 /* window-panes.c */
 extern const struct window_mode window_panes_mode;
 
@@ -4539,6 +4544,7 @@ void		 amux_dialog_open(struct client *, const char *,
 void		 todo_start(void);
 char		*todo_self_path(void);
 char		*todo_sibling_path(const char *);
+char		*todo_path_search(const char *);
 pid_t		 todo_spawn_helper(const char *);
 void		 todo_stop(void);
 void		 todo_reload_settings(struct client *);
