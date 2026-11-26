@@ -341,25 +341,29 @@ sys.exit(1)
 # The dialog m opens has the board's colours, not tmux's menu colours: the
 # theme's text on the terminal's own background, the selected row on the
 # selection background, and the border in the accent, as around the part of
-# the screen the keys are in. Another theme changes them.
+# the screen the keys are in. Another theme changes them, and terminal uses
+# the terminal's own text colour, not tmux's.
 dialog_colours()
 {
 	keys m
 	wait_for 'screen | grep -q "新しい会話を始める"' "m does not open the dialog"
-	[ "$(cell "新しい会話を始める")" = "38;2;$1 48;2;$2" ] ||
+	[ "$(cell "新しい会話を始める")" = "$1 $2" ] ||
 		fail "the selected row is $(cell "新しい会話を始める"), not the theme's text on its selection"
-	[ "$(cell "シェルを開く")" = "38;2;$1 default" ] ||
+	[ "$(cell "シェルを開く")" = "$1 default" ] ||
 		fail "a row is $(cell "シェルを開く"), not the theme's text"
-	[ "$(cell "┌")" = "38;2;$3 default" ] ||
+	[ "$(cell "┌")" = "$3 default" ] ||
 		fail "the border is $(cell "┌"), not the theme's accent"
 	keys Escape
 	wait_for '! screen | grep -q "新しい会話を始める"' "Escape did not close the dialog"
 }
 printf '{"theme": "github-dark"}\n' >"$HOME/.config/amux/settings.json"
 $INNER reload-settings || fail "reload-settings failed"
-dialog_colours "230;237;243" "31;42;58" "47;129;247"
+dialog_colours "38;2;230;237;243" "48;2;31;42;58" "38;2;47;129;247"
 printf '{"theme": "nord"}\n' >"$HOME/.config/amux/settings.json"
 $INNER reload-settings || fail "reload-settings failed"
-dialog_colours "236;239;244" "59;66;82" "136;192;208"
+dialog_colours "38;2;236;239;244" "48;2;59;66;82" "38;2;136;192;208"
+printf '{"theme": "terminal"}\n' >"$HOME/.config/amux/settings.json"
+$INNER reload-settings || fail "reload-settings failed"
+dialog_colours default 100 36
 
 exit 0
