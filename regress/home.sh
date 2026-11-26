@@ -366,6 +366,12 @@ wait_for '[ -n "$(card_window home todo $MILK)" ]' \
 	"Enter did not open buy milk's conversation on the home"
 wait_for 'screen | grep -q "claude in home"' \
 	"buy milk's conversation does not run in the home folder"
+MILKW=$(card_window home todo $MILK)
+$INNER session list --json | python3 -c '
+import json, sys
+items = [i for i in json.load(sys.stdin)["items"] if i["id"] == sys.argv[1]]
+sys.exit(0 if len(items) == 1 and items[0]["project"] is None else 1)' \
+	"$MILKW" || fail "session list does not show buy milk's conversation"
 keys C-]
 keys m
 wait_for 'screen | grep -q "プロジェクトへ移す"' \
