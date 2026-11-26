@@ -402,7 +402,7 @@ todo_claude_settings(const char *amux, int64_t project_id,
 	}
 	if (name != NULL)
 		xasprintf(&names, ",{\"type\":\"command\","
-		    "\"command\":\"%s\"}", name);
+		    "\"command\":\"%s\",\"async\":true}", name);
 	else
 		names = xstrdup("");
 	free(name);

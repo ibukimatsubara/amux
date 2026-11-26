@@ -16,7 +16,7 @@ use std::process::{self, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -186,7 +186,12 @@ struct Conversation {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request {
-    Add { project_id: i64, title: String },
+    Add {
+        project_id: i64,
+        title: String,
+        #[serde(default)]
+        waiting: bool,
+    },
     List { project_id: i64 },
     SetStatus { id: i64, status: Status },
     NameWaiting { id: i64, agent: String, prompt: String },
@@ -231,6 +236,10 @@ enum Change {
     // Published with the whole record; saved as an insert that keeps an
     // existing row and only fills a title the first prompt has not set.
     Conversation(Conversation),
+    ConversationRemoved {
+        project_id: i64,
+        session_id: String,
+    },
 }
 
 #[derive(Serialize)]
@@ -395,6 +404,7 @@ struct State {
     card_states: BTreeMap<(i64, CardKind, i64), CardState>,
     conversations: BTreeMap<String, Conversation>,
     received_prompt: BTreeSet<i64>,
+    waiting: BTreeSet<i64>,
     subscribers: Vec<Sender<Change>>,
     subscribed: usize,
     candidates: Option<Arc<Vec<Candidate>>>,
@@ -709,6 +719,7 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
         card_states,
         conversations,
         received_prompt: BTreeSet::new(),
+        waiting: BTreeSet::new(),
         subscribers: Vec::new(),
         subscribed: 0,
         candidates: None,
@@ -961,6 +972,12 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
                     ],
                 )?;
             }
+            Change::ConversationRemoved { session_id, .. } => {
+                tx.execute(
+                    "DELETE FROM conversations WHERE session_id = ?1",
+                    params![session_id],
+                )?;
+            }
             Change::Project(project) => {
                 tx.execute(
                     "INSERT INTO projects (id, name, dir, position, archived)
@@ -1013,7 +1030,11 @@ fn handle_connection(
         };
 
         match request {
-            Request::Add { project_id, title } => {
+            Request::Add {
+                project_id,
+                title,
+                waiting,
+            } => {
                 let result = {
                     let mut guard = state.lock().unwrap();
                     if project_id < 1 {
@@ -1032,6 +1053,9 @@ fn handle_connection(
                         };
                         guard.next_todo_id += 1;
                         guard.todos.insert(todo.id, todo.clone());
+                        if waiting {
+                            guard.waiting.insert(todo.id);
+                        }
                         publish(&mut guard, &Change::Todo(todo.clone()));
                         let _ = save_tx.send(Some(Change::Todo(todo.clone())));
                         Ok(todo)
@@ -1071,24 +1095,56 @@ fn handle_connection(
                 }
             }
             Request::DiscardWaiting { id } => {
-                let change = {
+                let changes = {
                     let mut guard = state.lock().unwrap();
-                    if guard.received_prompt.contains(&id) {
-                        None
+                    if !guard.waiting.contains(&id) ||
+                        guard.received_prompt.contains(&id)
+                    {
+                        Vec::new()
                     } else {
+                        guard.waiting.remove(&id);
+                        guard.received_prompt.remove(&id);
                         match guard.todos.get(&id) {
                             Some(todo) if todo.title == WAITING_TITLE => {
                                 let project_id = todo.project_id;
                                 guard.todos.remove(&id);
-                                let change = Change::TodoRemoved { project_id, id };
-                                publish(&mut guard, &change);
-                                Some(change)
+                                let removed = Change::TodoRemoved { project_id, id };
+                                publish(&mut guard, &removed);
+                                let mut changes = vec![removed];
+                                let session_ids: Vec<String> = guard
+                                    .conversations
+                                    .values()
+                                    .filter(|conversation| {
+                                        matches!(
+                                            conversation.kind,
+                                            ConversationKind::Todo
+                                        ) && conversation.number == id
+                                    })
+                                    .map(|conversation| {
+                                        conversation.session_id.clone()
+                                    })
+                                    .collect();
+                                for session_id in session_ids {
+                                    let Some(conversation) = guard
+                                        .conversations
+                                        .remove(&session_id)
+                                    else {
+                                        continue;
+                                    };
+                                    let removed = Change::ConversationRemoved {
+                                        project_id: conversation.project_id,
+                                        session_id,
+                                    };
+                                    publish(&mut guard, &removed);
+                                    changes.push(removed);
+                                }
+                                changes
                             }
-                            _ => None,
+                            _ => Vec::new(),
                         }
                     }
                 };
-                if let Some(change) = change {
+                for change in changes {
                     let _ = save_tx.send(Some(change));
                 }
                 reply(&mut writer, &json!({"ok": true}))?;
@@ -1571,6 +1627,15 @@ fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) {
                         break;
                     }
                 }
+                Change::ConversationRemoved {
+                    project_id,
+                    session_id,
+                } => {
+                    local_conversations.remove(&session_id);
+                    if send_conversations(&mut stream, &local_conversations, project_id).is_err() {
+                        break;
+                    }
+                }
             }
         }
     });
@@ -1653,7 +1718,7 @@ fn agent_title(agent: &str, prompt: &str) -> Option<String> {
     let mut command = match agent {
         "claude" => {
             let mut command = Command::new("claude");
-            command.arg("-p");
+            command.args(["-p", "--settings", "{\"disableAllHooks\":true}"]);
             command
         }
         "codex" => {
@@ -1681,6 +1746,25 @@ fn agent_title(agent: &str, prompt: &str) -> Option<String> {
     if child.stdin.take()?.write_all(input.as_bytes()).is_err() {
         let _ = child.wait();
         return None;
+    }
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(100));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
     }
     let output = child.wait_with_output().ok()?;
     if !output.status.success() {
@@ -1717,6 +1801,9 @@ fn name_waiting(
         _ => None,
     };
     if let Some(todo) = updated {
+        if todo.title != WAITING_TITLE {
+            guard.waiting.remove(&id);
+        }
         publish(&mut guard, &Change::Todo(todo.clone()));
         let _ = save_tx.send(Some(Change::Todo(todo)));
     }

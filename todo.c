@@ -173,7 +173,7 @@ static void	todo_handle_line(const char *);
 static void	todo_read_callback(struct bufferevent *, void *);
 static void	todo_error_callback(struct bufferevent *, short, void *);
 static void	todo_retry_callback(int, short, void *);
-static void	todo_send_add(int64_t, const char *);
+static void	todo_send_add(int64_t, const char *, int);
 static void	todo_send_status(int64_t, enum todo_status);
 static void	todo_send_card_state(int64_t, int, int64_t, const char *);
 static void	todo_move(struct client *, int, int);
@@ -1249,20 +1249,20 @@ todo_send(const char *fmt, ...)
 }
 
 static void
-todo_send_add(int64_t project_id, const char *title)
+todo_send_add(int64_t project_id, const char *title, int waiting)
 {
 	char	*escaped;
 
 	escaped = todo_json_escape(title);
-	todo_send("{\"op\":\"add\",\"project_id\":%lld,\"title\":\"%s\"}\n",
-	    (long long)project_id, escaped);
+	todo_send("{\"op\":\"add\",\"project_id\":%lld,\"title\":\"%s\"%s}\n",
+	    (long long)project_id, escaped, waiting ? ",\"waiting\":true" : "");
 	free(escaped);
 }
 
 void
 todo_add(int64_t project_id, const char *title)
 {
-	todo_send_add(project_id, title);
+	todo_send_add(project_id, title, 0);
 }
 
 int64_t
@@ -1611,7 +1611,7 @@ todo_add_callback(struct client *c, void *data, const char *s,
 	struct todo_add_data	*add = data;
 
 	if (s != NULL && *s != '\0' && (~c->flags & CLIENT_DEAD))
-		todo_send_add(add->project_id, s);
+		todo_send_add(add->project_id, s, 0);
 	return (PROMPT_CLOSE);
 }
 
@@ -1652,7 +1652,7 @@ todo_quick(struct client *c)
 	c->todo_quick_set = 1;
 	c->todo_quick_project = project_id;
 	c->todo_quick_after = todo_todo_last_id(project_id);
-	todo_send_add(project_id, "指示待ち");
+	todo_send_add(project_id, "指示待ち", 1);
 }
 
 /* Open the TODO the add made for a waiting client. */
@@ -1705,7 +1705,8 @@ todo_window_closed(__unused const char *name, struct event_payload *ep,
 
 	if ((w = event_payload_get_window(ep, "window")) == NULL ||
 	    !todo_window_card(w, &card) || card.kind != TODO_CARD_TODO ||
-	    options_get_only(w->options, "@card_agent") == NULL)
+	    options_get_only(w->options, "@card_agent") == NULL ||
+	    options_get_only(w->options, "@ai_state") != NULL)
 		return;
 	todo_send("{\"op\":\"discard_waiting\",\"id\":%lld}\n",
 	    (long long)card.id);
