@@ -175,10 +175,12 @@ for y in range(box[0], box[1] + 1):
 screen | grep -q XXXXXXXX || fail "the pane output is not shown beside the picker"
 
 # A copy to the clipboard (OSC 52) from the pane behind the picker still
-# reaches the terminal: only drawing waits until the picker is gone.
+# reaches the terminal, also when the pane draws in the same write: only the
+# drawing waits for the redraw.
 $INNER set -g set-clipboard on || exit 1
 $OUTER set -g set-clipboard on || exit 1
-printf '\033]52;c;%s\007' "$(printf copied-behind-the-picker | base64)" >"$PTY"
+printf '\033[2J\033]52;c;%s\007' \
+    "$(printf copied-behind-the-picker | base64)" >"$PTY"
 wait_for '$OUTER show-buffer 2>/dev/null | grep -q copied-behind-the-picker' \
 	"a copy from the pane behind the picker did not reach the terminal"
 
