@@ -139,6 +139,41 @@ centred || fail "the picker is not in the middle of the screen"
 screen | grep -q "~/Code/a-repository-with-a-name-longer-than-the-window *~/Code" ||
 	fail "the long row is cut although the screen has room for it"
 
+# The wide picker reaches over the window beside the TODO side: output in the
+# window's pane goes on behind it and does not draw over it.
+PTY=$($INNER display -p '#{pane_tty}')
+[ -w "$PTY" ] || fail "no pane tty to write to"
+i=0
+while [ "$i" -lt 40 ]; do
+	printf '%s\n' XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX >"$PTY"
+	i=$((i + 1))
+done
+sleep 0.5
+screen | /usr/bin/python3 -c '
+import sys, unicodedata
+rows = sys.stdin.read().split("\n")
+def cells(row):
+    out, x = {}, 0
+    for c in row:
+        out[x] = c
+        x += 2 if unicodedata.east_asian_width(c) in "WF" else 1
+    return out
+box = [y for y, r in enumerate(rows) if "\u250c" in r or "\u2514" in r]
+if len(box) != 2:
+    sys.exit(1)
+top = cells(rows[box[0]])
+left = min(x for x, c in top.items() if c == "\u250c")
+right = max(x for x, c in top.items() if c == "\u2510")
+for y in range(box[0], box[1] + 1):
+    row = cells(rows[y])
+    if any(c == "X" for x, c in row.items() if left <= x <= right):
+        sys.exit(1)
+    if row.get(left) not in ("\u250c", "\u2502", "\u251c", "\u2514") or \
+       row.get(right) not in ("\u2510", "\u2502", "\u2524", "\u2518"):
+        sys.exit(1)
+' || fail "output in the pane drew over the picker"
+screen | grep -q XXXXXXXX || fail "the pane output is not shown beside the picker"
+
 keys -l "ja"
 shown || fail "typing left the picker"
 screen | grep -q "ja" || fail "j and a did not go into the filter"
