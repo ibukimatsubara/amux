@@ -44,7 +44,17 @@ if [ "\$1" = --list-models ]; then
 	echo "provider      model         context  max-out  thinking  images"
 	echo "prov-a        pi-model-one  1M       384K     yes       no"
 	echo "prov-b        pi-model-two  1M       384K     yes       no"
-	exit 0
+	# reload-settings asks pi for its models again.
+keys Escape
+sed -i 's/pi-model-two/pi-model-new/' "$DIR/bin/pi"
+$INNER reload-settings || fail "reload-settings failed"
+sleep 1
+keys , j j
+wait_for 'screen | grep -q "夜の点検"' "スケジュール is not shown again"
+keys l j j j Enter
+wait_for 'screen | grep -q "prov-b/pi-model-new"' "reload-settings did not list pi's new model"
+
+exit 0
 fi
 printf '%s\n' "\$@" >"$HOME/args-$agent-\$\$"
 stty -echo -icanon min 1
@@ -55,11 +65,12 @@ done
 PATH=$DIR/bin:$PATH
 export PATH
 
+# As Codex writes it: string arrays and nulls among the fields.
 cat >"$HOME/.codex/models_cache.json" <<'EOF'
-{"models": [
- {"slug": "codex-model-a", "visibility": "list"},
+{"fetched_at": null, "models": [
+ {"slug": "codex-model-a", "visibility": "list", "tags": ["fast"], "note": null},
  {"slug": "codex-hidden", "visibility": "hide"},
- {"slug": "codex-model-b", "visibility": "list"}
+ {"slug": "codex-model-b", "visibility": "list", "tags": []}
 ]}
 EOF
 
@@ -219,6 +230,19 @@ wait_for '[ "$(jq_ "$CONF/schedules.json" "j[\"schedules\"][0].get(\"agent\")")"
 	fail "changing the agent kept the old agent's model"
 wait_for 'screen | grep -Eq "モデル +既定"' "the モデル row does not go back to 既定"
 
+# Picking the agent it already has keeps its model.
+keys j Enter
+wait_for 'screen | grep -q "prov-a/pi-model-one"' "the model list does not open for Pi"
+keys pi-model-one Enter
+wait_for '[ "$(jq_ "$CONF/schedules.json" "j[\"schedules\"][0].get(\"model\")")" = prov-a/pi-model-one ]' \
+	"choosing pi-model-one did not save it"
+keys k Enter
+wait_for 'screen | grep -q "Claude Code"' "Enter on エージェント does not open the list again"
+keys Pi Enter
+sleep 0.5
+[ "$(jq_ "$CONF/schedules.json" 'j["schedules"][0].get("model")')" = prov-a/pi-model-one ] ||
+	fail "picking the same agent again dropped the model"
+
 # Pi's list comes from pi --list-models, as provider/model.
 keys j Enter
 wait_for 'screen | grep -q "prov-a/pi-model-one"' "the model list does not have Pi's models"
@@ -232,5 +256,15 @@ wait_for 'screen | grep -q "prov-a/pi-model-one"' "the model list does not open 
 keys 既定 Enter
 wait_for '[ "$(jq_ "$CONF/schedules.json" "\"model\" in j[\"schedules\"][0]")" = False ]' \
 	"choosing 既定 did not take the model out"
+
+# reload-settings asks pi for its models again.
+keys Escape
+sed -i 's/pi-model-two/pi-model-new/' "$DIR/bin/pi"
+$INNER reload-settings || fail "reload-settings failed"
+sleep 1
+keys , j j
+wait_for 'screen | grep -q "夜の点検"' "スケジュール is not shown again"
+keys l j j j Enter
+wait_for 'screen | grep -q "prov-b/pi-model-new"' "reload-settings did not list pi's new model"
 
 exit 0

@@ -320,6 +320,9 @@ $AMUX schedule show pick --json | check "d['agent'] == 'codex' and
 $AMUX schedule edit pick --model gpt-other --json |
     check "d['agent'] == 'codex' and d['model'] == 'gpt-other'" ||
 	fail "schedule edit --model failed"
+$AMUX schedule edit pick --agent codex --model gpt-keep >/dev/null || fail "setting a codex model failed"
+$AMUX schedule edit pick --agent codex --json | check "d['model'] == 'gpt-keep'" ||
+	fail "naming the same agent again dropped the model"
 $AMUX schedule edit pick --agent pi --json |
     check "d['agent'] == 'pi' and 'model' not in d" ||
 	fail "schedule edit --agent kept the old agent's model"
