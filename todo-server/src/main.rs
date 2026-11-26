@@ -1718,7 +1718,18 @@ fn agent_title(agent: &str, prompt: &str) -> Option<String> {
     let mut command = match agent {
         "claude" => {
             let mut command = Command::new("claude");
-            command.args(["-p", "--settings", "{\"disableAllHooks\":true}"]);
+            command.args([
+                "-p",
+                "--model",
+                "haiku",
+                "--tools",
+                "",
+                "--strict-mcp-config",
+                "--setting-sources",
+                "",
+                "--disable-slash-commands",
+                "--no-session-persistence",
+            ]);
             command
         }
         "codex" => {
@@ -1728,6 +1739,7 @@ fn agent_title(agent: &str, prompt: &str) -> Option<String> {
                 "--skip-git-repo-check",
                 "--sandbox",
                 "read-only",
+                "--ephemeral",
                 "-",
             ]);
             command
