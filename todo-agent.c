@@ -404,8 +404,11 @@ todo_claude_settings(const char *amux, int64_t project_id,
 	    "case \"$src\" in startup|clear|resume) "
 	    "new=$(printf '%%s\\n' \"$input\" | sed -n "
 	    "'s/.*\"session_id\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p'); "
-	    "[ -z \"$new\" ] || \"$AMUX_BIN\" set -w -t \"$AMUX_PANE\" "
-	    "@conversation \"$new\" >/dev/null 2>&1;; esac; fi; :");
+	    "if [ -n \"$new\" ]; then case \"$src\" in startup) "
+	    "\"$AMUX_BIN\" set -w -t \"$AMUX_PANE\" @conversation \"$new\" "
+	    ">/dev/null 2>&1;; *) \"$AMUX_BIN\" set -w -t \"$AMUX_PANE\" "
+	    "@conversation \"$new\" \\; set -wu -t \"$AMUX_PANE\" @started_by "
+	    ">/dev/null 2>&1;; esac; fi;; esac; fi; :");
 	session_set = todo_json_escape(command);
 	free(command);
 	command = todo_hook_command(amux, "waiting");
