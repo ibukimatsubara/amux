@@ -189,6 +189,8 @@ keys Enter
 wait_for '[ "$(client_session)" != "main" ]' "Enter on the result did not move on"
 [ -n "$($INNER show -v -t "$(client_session)" @project_id)" ] ||
 	fail "Enter on the result did not move to a project"
+$INNER has-session -t main ||
+	fail "the session made with new-session -s main was closed"
 screen | grep -q "取り込み結果" && fail "the result is still shown"
 [ "$($INNER display -p '#{window_width}')" -lt 160 ] ||
 	fail "the board did not come back after the first-run screens"
