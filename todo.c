@@ -301,6 +301,7 @@ todo_clear(void)
 			free(cs);
 		}
 		todo_free_conversations(p);
+		free(p->home_cards);
 		free(p->name);
 		free(p->dir);
 		free(p);
@@ -321,6 +322,8 @@ todo_project_get(int64_t project_id)
 	TAILQ_INIT(&p->todos);
 	TAILQ_INIT(&p->card_states);
 	TAILQ_INIT(&p->conversations);
+	p->home_cards = NULL;
+	p->home_count = 0;
 	p->has_todos = 0;
 	p->position = 0;
 	p->archived = 0;
@@ -633,7 +636,7 @@ todo_redraw(int64_t project_id, int all)
 	struct client	*c;
 	int64_t		 id;
 
-	todo_home_sort();
+	todo_home_sort(all ? -1 : project_id);
 	TAILQ_FOREACH(c, &clients, entry) {
 		if (c->session == NULL)
 			continue;
@@ -820,17 +823,17 @@ todo_item_at(struct todo_items *items, u_int row)
 }
 
 static void
-todo_home_add(struct todo_home_order **list, u_int *n, u_int column,
-    int64_t project_id, struct todo_card *card, u_int order, int64_t when)
+todo_home_cache_add(struct todo_project *p, u_int column,
+    struct todo_card *card, int64_t when)
 {
-	struct todo_home_order	*item;
+	struct todo_home_candidate *item;
 
-	*list = xreallocarray(*list, *n + 1, sizeof **list);
-	item = &(*list)[(*n)++];
-	item->item.project_id = project_id;
-	item->item.card = *card;
+	p->home_cards = xreallocarray(p->home_cards, p->home_count + 1,
+	    sizeof *p->home_cards);
+	item = &p->home_cards[p->home_count++];
 	item->column = column;
-	item->order = order;
+	item->project_id = p->project_id;
+	item->card = *card;
 	item->when = when;
 }
 
@@ -850,66 +853,111 @@ todo_home_order_cmp(const void *a0, const void *b0)
 	return (0);
 }
 
-/*
- * Gather the cards waiting or replied from every project, newest AI state
- * first. Only on a change: drawing and moving the cursor use the list.
- */
-void
-todo_home_sort(void)
+/* Gather the cards one project offers to the home. */
+static void
+todo_home_collect(struct todo_project *p, struct session *s)
 {
-	struct todo_home_order	*list = NULL;
-	struct todo_project	**projects, *p;
-	struct session		*s;
 	struct todo		*t;
 	struct github_card	*cards, gc;
 	struct todo_card	 card;
 	struct winlink		*wl;
 	const struct todo_state_info *info;
 	const char		*ai;
-	u_int			 n = 0, i, c, row, ncards, nprojects;
+	u_int			 c, row, ncards;
 
-	if ((p = todo_find_project(0)) != NULL)
-		todo_sort_todos(todo_home_session(), p);
-
-	nprojects = todo_ordered_projects(&projects);
-	for (i = 0; i < nprojects; i++) {
-		p = projects[i];
-		if ((s = todo_project_session(p->project_id)) == NULL)
+	p->home_count = 0;
+	if (s == NULL)
+		return;
+	TAILQ_FOREACH(t, &p->todos, entry) {
+		card.kind = TODO_CARD_TODO;
+		card.id = t->id;
+		wl = todo_card_ai_window(s, &card, NULL);
+		ai = todo_window_ai_state(wl);
+		if (ai == NULL || (strcmp(ai, "waiting") != 0 &&
+		    strcmp(ai, "replied") != 0))
 			continue;
-		TAILQ_FOREACH(t, &p->todos, entry) {
-			card.kind = TODO_CARD_TODO;
-			card.id = t->id;
-			wl = todo_card_ai_window(s, &card, NULL);
+		if (t->status == TODO_STATUS_DONE)
+			continue;
+		todo_home_cache_add(p, 1, &card, todo_window_ai_at(wl));
+	}
+	for (c = 1; c <= 2; c++) {
+		ncards = github_cards_column(s, c, &cards);
+		for (row = 0; row < ncards; row++) {
+			gc = cards[row];
+			card.kind = gc.is_pr ? TODO_CARD_PR :
+			    TODO_CARD_ISSUE;
+			card.id = gc.number;
+			wl = todo_card_ai_window(s, &card, &gc);
 			ai = todo_window_ai_state(wl);
 			if (ai == NULL || (strcmp(ai, "waiting") != 0 &&
 			    strcmp(ai, "replied") != 0))
 				continue;
-			if (t->status == TODO_STATUS_DONE)
+			info = todo_card_state(s, gc.is_pr, gc.number,
+			    gc.state);
+			if (info != NULL &&
+			    strcmp(info->name, "done") == 0)
 				continue;
-			todo_home_add(&list, &n, 1, p->project_id, &card, i,
+			todo_home_cache_add(p, c + 1, &card,
 			    todo_window_ai_at(wl));
 		}
-		for (c = 1; c <= 2; c++) {
-			ncards = github_cards_column(s, c, &cards);
-			for (row = 0; row < ncards; row++) {
-				gc = cards[row];
-				card.kind = gc.is_pr ? TODO_CARD_PR :
-				    TODO_CARD_ISSUE;
-				card.id = gc.number;
-				wl = todo_card_ai_window(s, &card, &gc);
-				ai = todo_window_ai_state(wl);
-				if (ai == NULL || (strcmp(ai, "waiting") != 0 &&
-				    strcmp(ai, "replied") != 0))
-					continue;
-				info = todo_card_state(s, gc.is_pr,
-				    gc.number, gc.state);
-				if (info != NULL &&
-				    strcmp(info->name, "done") == 0)
-					continue;
-				todo_home_add(&list, &n, c + 1, p->project_id,
-				    &card, i, todo_window_ai_at(wl));
-			}
-			free(cards);
+		free(cards);
+	}
+}
+
+static void
+todo_home_collect_project(int64_t project_id)
+{
+	struct todo_project	*p;
+
+	if ((p = todo_find_project(project_id)) == NULL)
+		return;
+	if (project_id < 1 || p->archived || p->name == NULL ||
+	    *p->name == '\0') {
+		p->home_count = 0;
+		return;
+	}
+	todo_home_collect(p, todo_project_session(project_id));
+}
+
+static void
+todo_home_collect_all(void)
+{
+	struct todo_project	**projects, *p;
+	u_int			 nprojects, i;
+
+	RB_FOREACH(p, todo_projects, &todo_projects)
+		p->home_count = 0;
+	nprojects = todo_ordered_projects(&projects);
+	for (i = 0; i < nprojects; i++)
+		todo_home_collect(projects[i],
+		    todo_project_session(projects[i]->project_id));
+	free(projects);
+}
+
+/* Join the project caches in tab order, then sort and split into columns. */
+static void
+todo_home_build(void)
+{
+	struct todo_home_order	*list;
+	struct todo_home_candidate *candidate;
+	struct todo_project	**projects, *p;
+	u_int			 n = 0, i, j, k, c, nprojects;
+
+	nprojects = todo_ordered_projects(&projects);
+	for (i = 0; i < nprojects; i++)
+		n += projects[i]->home_count;
+	list = xcalloc(n == 0 ? 1 : n, sizeof *list);
+	k = 0;
+	for (i = 0; i < nprojects; i++) {
+		p = projects[i];
+		for (j = 0; j < p->home_count; j++) {
+			candidate = &p->home_cards[j];
+			list[k].item.project_id = candidate->project_id;
+			list[k].item.card = candidate->card;
+			list[k].column = candidate->column;
+			list[k].order = i;
+			list[k].when = candidate->when;
+			k++;
 		}
 	}
 	free(projects);
@@ -928,6 +976,27 @@ todo_home_sort(void)
 	}
 	todo_home_first[TODO_COLUMNS] = i;
 	free(list);
+}
+
+/*
+ * Gather the cards waiting or replied from one project, or every project for
+ * a negative id, newest AI state first. Only a changed project is gathered
+ * again: drawing and moving the cursor use the list.
+ */
+void
+todo_home_sort(int64_t project_id)
+{
+	struct todo_project *p;
+
+	if ((p = todo_find_project(0)) != NULL)
+		todo_sort_todos(todo_home_session(), p);
+
+	if (project_id < 0)
+		todo_home_collect_all();
+	else if (project_id > 0)
+		todo_home_collect_project(project_id);
+
+	todo_home_build();
 }
 
 u_int
@@ -1970,7 +2039,7 @@ todo_reshow_callback(__unused int fd, __unused short events,
 			todo_sort_todos(s, p);
 		github_cards_resort(project_id);
 	}
-	todo_home_sort();
+	todo_home_sort(-1);
 	todo_unlink_closed(todo_home_session());
 
 	TAILQ_FOREACH(c, &clients, entry) {

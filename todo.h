@@ -118,6 +118,14 @@ struct todo_conversation {
 
 TAILQ_HEAD(todo_conversations, todo_conversation);
 
+/* A card a project offers to the home, and the column it goes in. */
+struct todo_home_candidate {
+	u_int			 column;
+	int64_t			 project_id;
+	struct todo_card	 card;
+	int64_t			 when;
+};
+
 /* TODOs for a project. */
 struct todo_project {
 	int64_t			 project_id;
@@ -126,6 +134,8 @@ struct todo_project {
 	struct todo_items	 todos;
 	struct todo_card_states	 card_states;
 	struct todo_conversations conversations;
+	struct todo_home_candidate *home_cards;
+	u_int			 home_count;
 	int			 has_todos;
 	int64_t			 position;
 	int			 archived;
@@ -275,7 +285,7 @@ struct todo_home_item {
 
 extern const char *todo_home_headings[TODO_COLUMNS];
 
-void	todo_home_sort(void);
+void	todo_home_sort(int64_t);
 
 u_int	todo_home_column_count(u_int);
 

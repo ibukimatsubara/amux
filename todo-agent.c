@@ -1083,7 +1083,7 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			todo_sort_todos(s, p);
 		github_cards_resort(project_id);
 	}
-	todo_home_sort();
+	todo_home_sort(project_id);
 	server_redraw_session_group(s);
 	return (wl);
 }
