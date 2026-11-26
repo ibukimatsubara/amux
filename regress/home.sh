@@ -182,11 +182,14 @@ srv.bind(path)
 srv.listen()
 def serve(conn):
     f = conn.makefile("rwb", buffering=0)
-    for line in f:
-        if b'"subscribe"' in line:
-            f.write(open(event, "rb").read().replace(b"\n", b"") + b"\n")
-        else:
-            f.write(b'{"ok":true}\n')
+    try:
+        for line in f:
+            if b'"subscribe"' in line:
+                f.write(open(event, "rb").read().replace(b"\n", b"") + b"\n")
+            else:
+                f.write(b'{"ok":true}\n')
+    except OSError:
+        pass
 while True:
     c, _ = srv.accept()
     threading.Thread(target=serve, args=(c,), daemon=True).start()
