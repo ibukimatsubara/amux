@@ -281,7 +281,7 @@ wait_for '[ "$(client_session)" = home ]' "] did not go to the home"
 
 # A TODO of no project: a on the home and amux todo add without --project.
 keys a
-wait_for 'screen | grep -q "Title: "' "a did not ask for a title"
+wait_for 'screen | grep -q "Title:"' "a did not ask for a title"
 keys -l "buy milk"
 keys Enter
 in_column "buy milk" 0
