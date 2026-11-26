@@ -25,7 +25,9 @@ DIR=$(mktemp -d) || exit 1
 TMUX_TMPDIR=$DIR
 HOME=$DIR/home
 AMUX_GITHUB_SOCKET=$DIR/github.sock
-export TMUX_TMPDIR HOME AMUX_GITHUB_SOCKET
+XDG_CONFIG_HOME=$HOME/.config
+export TMUX_TMPDIR HOME AMUX_GITHUB_SOCKET XDG_CONFIG_HOME
+unset ZDOTDIR
 mkdir -p "$HOME/.config/amux" "$HOME/proj" "$DIR/bin"
 SOCKET=$DIR/amux-$(id -u)/todo.sock
 AMUX="$TEST_TMUX -Llogin-shell -f/dev/null"
