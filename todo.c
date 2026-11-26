@@ -1383,15 +1383,16 @@ todo_cycle(struct client *c)
 {
 	struct todo		*t;
 	struct todo_project	*p;
-	enum todo_status	 status;
+	enum todo_status	 from, status;
 	int64_t			 project_id;
-	int			 have_project;
+	int			 have_project, follow;
 
 	t = todo_selected(c);
 	if (t == NULL)
 		return;
 
-	switch (t->status) {
+	from = t->status;
+	switch (from) {
 	case TODO_STATUS_TODO:
 		status = TODO_STATUS_DOING;
 		break;
@@ -1404,10 +1405,16 @@ todo_cycle(struct client *c)
 	}
 	t->status = status;
 	todo_send_status(t->id, status);
+	follow = (from == TODO_STATUS_TODO && status == TODO_STATUS_DOING);
+	/* Save while the cursor is on the card, to follow it after the sort. */
+	if (follow)
+		todo_sel_save(c);
 	have_project = todo_project_id(c->session, &project_id);
 	if (have_project && (p = todo_find_project(project_id)) != NULL)
 		todo_sort_todos(c->session, p);
 	todo_clamp_selection(c);
+	if (follow)
+		todo_sel_follow(c);
 	todo_sel_save(c);
 	if (have_project)
 		todo_redraw(project_id, 0);
