@@ -42,6 +42,8 @@ static void
 todo_api_add_ai(struct evbuffer *evb, struct window *w);
 static int
 todo_api_is_session(struct window *w, struct todo_card *card);
+static int
+todo_api_window_belongs(struct window *w, struct session *s);
 static void
 todo_api_add_screen(struct evbuffer *evb, struct window_pane *wp);
 static struct window_pane *
@@ -156,6 +158,22 @@ todo_api_is_session(struct window *w, struct todo_card *card)
 {
 	return (todo_window_card(w, card) &&
 	    options_get_only(w->options, "@card_shell") == NULL);
+}
+
+/* A window is listed on the session its card belongs to, not every link. */
+static int
+todo_api_window_belongs(struct window *w, struct session *s)
+{
+	const char	*value;
+	int64_t		 project_id, session_project;
+
+	if (!todo_board_project(s, &session_project))
+		return (1);
+	if (options_get_only(w->options, "@card_project") == NULL)
+		return (1);
+	value = options_get_string(w->options, "@card_project");
+	project_id = strtoll(value, NULL, 10);
+	return (project_id == session_project);
 }
 
 static void
@@ -704,11 +722,29 @@ todo_api_session_list(struct cmdq_item *item, struct api_call *call)
 		RB_FOREACH(wl, winlinks, &s->windows) {
 			if (!todo_api_is_session(wl->window, &card))
 				continue;
+			if (only == NULL &&
+			    !todo_api_window_belongs(wl->window, s))
+				continue;
 			if (comma++)
 				evbuffer_add(call->json, ",", 1);
 			todo_api_add_session(call->json, wl, NULL);
 			todo_api_add_text(call->text, "@%u\t%s\t%s:%lld",
 			    wl->window->id, p->name,
+			    todo_card_kind_names[card.kind],
+			    (long long)card.id);
+		}
+	}
+	if (only == NULL && (s = todo_home_session()) != NULL) {
+		RB_FOREACH(wl, winlinks, &s->windows) {
+			if (!todo_api_is_session(wl->window, &card))
+				continue;
+			if (!todo_api_window_belongs(wl->window, s))
+				continue;
+			if (comma++)
+				evbuffer_add(call->json, ",", 1);
+			todo_api_add_session(call->json, wl, NULL);
+			todo_api_add_text(call->text, "@%u\t%s\t%s:%lld",
+			    wl->window->id, "-",
 			    todo_card_kind_names[card.kind],
 			    (long long)card.id);
 		}

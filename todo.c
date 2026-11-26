@@ -180,6 +180,9 @@ static void
 todo_sel_follow(struct client *c);
 static struct todo_card_state *todo_find_card_state(struct todo_project *,
 		    int, int64_t);
+static const char *
+todo_window_ai_state(struct winlink *);
+static int64_t	todo_window_ai_at(struct winlink *);
 static int64_t	todo_card_ai_at(struct session *, struct todo_card *,
 		    const struct github_card *);
 static u_int	todo_items_count(struct todo_items *);
@@ -741,16 +744,14 @@ todo_card_ai_window(struct session *s, struct todo_card *card,
 	return (wl);
 }
 
-/* The AI state of a card's newest agent, not counting its shells. */
-const char *
-todo_card_ai_state(struct session *s, struct todo_card *card,
-    const struct github_card *gc)
+/* The AI state of a window, if it is one the board shows. */
+static const char *
+todo_window_ai_state(struct winlink *wl)
 {
-	struct winlink	*wl;
 	const char	*state;
 
-	wl = todo_card_ai_window(s, card, gc);
-	if (wl == NULL)
+	if (wl == NULL ||
+	    options_get_only(wl->window->options, "@ai_state") == NULL)
 		return (NULL);
 	state = options_get_string(wl->window->options, "@ai_state");
 	if (strcmp(state, "working") == 0 ||
@@ -760,20 +761,33 @@ todo_card_ai_state(struct session *s, struct todo_card *card,
 	return (NULL);
 }
 
-/* When the card's AI state last changed, 0 if the time is not known. */
+/* When the window's AI state last changed, 0 if the time is not known. */
 static int64_t
-todo_card_ai_at(struct session *s, struct todo_card *card,
-    const struct github_card *gc)
+todo_window_ai_at(struct winlink *wl)
 {
-	struct winlink	*wl;
 	const char	*value;
 
-	wl = todo_card_ai_window(s, card, gc);
 	if (wl == NULL ||
 	    options_get_only(wl->window->options, "@ai_state_at") == NULL)
 		return (0);
 	value = options_get_string(wl->window->options, "@ai_state_at");
 	return (strtoll(value, NULL, 10));
+}
+
+/* The AI state of a card's newest agent, not counting its shells. */
+const char *
+todo_card_ai_state(struct session *s, struct todo_card *card,
+    const struct github_card *gc)
+{
+	return (todo_window_ai_state(todo_card_ai_window(s, card, gc)));
+}
+
+/* When the card's AI state last changed, 0 if the time is not known. */
+static int64_t
+todo_card_ai_at(struct session *s, struct todo_card *card,
+    const struct github_card *gc)
+{
+	return (todo_window_ai_at(todo_card_ai_window(s, card, gc)));
 }
 
 static u_int
@@ -847,11 +861,12 @@ todo_home_sort(void)
 	struct todo_project	**projects, *p;
 	struct session		*s;
 	struct todo		*t;
-	struct github_card	 gc;
+	struct github_card	*cards, gc;
 	struct todo_card	 card;
+	struct winlink		*wl;
 	const struct todo_state_info *info;
 	const char		*ai;
-	u_int			 n = 0, i, c, row, nprojects;
+	u_int			 n = 0, i, c, row, ncards, nprojects;
 
 	if ((p = todo_find_project(0)) != NULL)
 		todo_sort_todos(todo_home_session(), p);
@@ -864,21 +879,25 @@ todo_home_sort(void)
 		TAILQ_FOREACH(t, &p->todos, entry) {
 			card.kind = TODO_CARD_TODO;
 			card.id = t->id;
-			ai = todo_card_ai_state(s, &card, NULL);
+			wl = todo_card_ai_window(s, &card, NULL);
+			ai = todo_window_ai_state(wl);
 			if (ai == NULL || (strcmp(ai, "waiting") != 0 &&
 			    strcmp(ai, "replied") != 0))
 				continue;
 			if (t->status == TODO_STATUS_DONE)
 				continue;
 			todo_home_add(&list, &n, 1, p->project_id, &card, i,
-			    todo_card_ai_at(s, &card, NULL));
+			    todo_window_ai_at(wl));
 		}
 		for (c = 1; c <= 2; c++) {
-			for (row = 0; github_card_at(s, c, row, &gc); row++) {
+			ncards = github_cards_column(s, c, &cards);
+			for (row = 0; row < ncards; row++) {
+				gc = cards[row];
 				card.kind = gc.is_pr ? TODO_CARD_PR :
 				    TODO_CARD_ISSUE;
 				card.id = gc.number;
-				ai = todo_card_ai_state(s, &card, &gc);
+				wl = todo_card_ai_window(s, &card, &gc);
+				ai = todo_window_ai_state(wl);
 				if (ai == NULL || (strcmp(ai, "waiting") != 0 &&
 				    strcmp(ai, "replied") != 0))
 					continue;
@@ -888,8 +907,9 @@ todo_home_sort(void)
 				    strcmp(info->name, "done") == 0)
 					continue;
 				todo_home_add(&list, &n, c + 1, p->project_id,
-				    &card, i, todo_card_ai_at(s, &card, &gc));
+				    &card, i, todo_window_ai_at(wl));
 			}
+			free(cards);
 		}
 	}
 	free(projects);
