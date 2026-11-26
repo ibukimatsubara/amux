@@ -360,7 +360,7 @@ github_order_cmp(const void *pa, const void *pb)
 	if (a->when != b->when)
 		return (a->when > b->when ? -1 : 1);
 	if (a->item->number != b->item->number)
-		return (a->item->number < b->item->number ? -1 : 1);
+		return (a->item->number > b->item->number ? -1 : 1);
 	return (0);
 }
 
