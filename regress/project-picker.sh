@@ -174,6 +174,14 @@ for y in range(box[0], box[1] + 1):
 ' || fail "output in the pane drew over the picker"
 screen | grep -q XXXXXXXX || fail "the pane output is not shown beside the picker"
 
+# A copy to the clipboard (OSC 52) from the pane behind the picker still
+# reaches the terminal: only drawing waits until the picker is gone.
+$INNER set -g set-clipboard on || exit 1
+$OUTER set -g set-clipboard on || exit 1
+printf '\033]52;c;%s\007' "$(printf copied-behind-the-picker | base64)" >"$PTY"
+wait_for '$OUTER show-buffer 2>/dev/null | grep -q copied-behind-the-picker' \
+	"a copy from the pane behind the picker did not reach the terminal"
+
 keys -l "ja"
 shown || fail "typing left the picker"
 screen | grep -q "ja" || fail "j and a did not go into the filter"
