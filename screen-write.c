@@ -164,6 +164,16 @@ screen_write_set_client_cb(struct tty_ctx *ttyctx, struct client *c)
 	if (wp->layout_cell == NULL)
 		return (0);
 
+	/*
+	 * A centred menu covers the client's whole terminal, so the pane can not
+	 * be written directly: redraw it through the scene, which leaves the
+	 * cells under the menu out.
+	 */
+	if (wp->window->menu != NULL && menu_is_centre(wp->window->menu)) {
+		wp->flags |= (PANE_REDRAW|PANE_REDRAWSCROLLBAR);
+		return (-1);
+	}
+
 	if (wp->flags & (PANE_REDRAW|PANE_DROP))
 		return (-1);
 	if (c->flags & CLIENT_REDRAWWINDOW) {
@@ -211,7 +221,7 @@ screen_write_pane_is_obscured(struct screen_write_ctx *ctx)
 	ctx->flags |= SCREEN_WRITE_CHECKED_IF_OBSCURED;
 
 	md = wp->window->menu;
-	if (md != NULL &&
+	if (md != NULL && !menu_is_centre(md) &&
 	    (int)menu_x(md) < wp->xoff + (int)wp->sx &&
 	    (int)(menu_x(md) + menu_width(md)) > wp->xoff &&
 	    (int)menu_y(md) < wp->yoff + (int)wp->sy &&
