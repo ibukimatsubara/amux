@@ -3,7 +3,8 @@
 # Each column puts the cards to look at on top: cards with an AI state (the
 # latest change first), then 作業中, then 未着手, then 完了, in the order they
 # were made (Issues and PRs by number) within each. The cursor follows its card when an AI state or GitHub
-# moves it, and stays in place when a change by hand moves its card away.
+# moves it, and stays in place when a change by hand moves its card away,
+# except 未着手 to 作業中: the cursor follows that TODO too.
 
 PATH=/bin:/usr/bin
 TERM=screen
