@@ -12,9 +12,10 @@
 # A fake amux-github stands in for the real one.
 
 PATH=/bin:/usr/bin
+SHELL=/bin/sh
 TERM=screen
 LC_ALL=C.UTF-8
-export PATH TERM LC_ALL
+export PATH SHELL TERM LC_ALL
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
 if [ -n "$TEST_AMUX_TODO" ]; then
