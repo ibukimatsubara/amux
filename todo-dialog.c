@@ -231,7 +231,8 @@ todo_dialog_entry_text(struct todo_dialog_entry *e, u_int width)
 {
 	struct options	*oo = (e->wl != NULL) ? e->wl->window->options : NULL;
 	const char	*title = "Claude Code", *state = "", *value, *agent;
-	char		*ago, *cut, *out;
+	const char	*started = NULL;
+	char		*ago, *cut, *out, *by = NULL;
 	u_int		 used, i;
 
 	if (e->conv != NULL && e->conv->title != NULL &&
@@ -260,15 +261,24 @@ todo_dialog_entry_text(struct todo_dialog_entry *e, u_int width)
 			state = "✓返答済み";
 	}
 	ago = todo_ago(e->at);
-	/* Cut the title, not the state after it, to fit the dialog. */
+	if (oo != NULL && options_get_only(oo, "@started_by") != NULL) {
+		started = options_get_string(oo, "@started_by");
+		if (*started != '\0')
+			xasprintf(&by, "by %s", started);
+	}
+	/* Cut the title, not who started it or the state after it, to fit. */
 	used = utf8_cstrwidth(ago) + 2;
+	if (by != NULL)
+		used += 2 + utf8_cstrwidth(by);
 	if (*state != '\0')
 		used += 2 + utf8_cstrwidth(state);
 	cut = todo_cut(title, width > used ? width - used : 0);
-	xasprintf(&out, "%s  %s%s%s", ago, cut, *state != '\0' ? "  " : "",
-	    state);
+	xasprintf(&out, "%s  %s%s%s%s%s", ago, cut,
+	    by != NULL ? "  " : "", by != NULL ? by : "",
+	    *state != '\0' ? "  " : "", state);
 	free(cut);
 	free(ago);
+	free(by);
 	return (out);
 }
 
