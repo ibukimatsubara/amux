@@ -99,6 +99,7 @@ enum todo_settings_kind {
 	TODO_SETTINGS_AGENT,
 	TODO_SETTINGS_PROJECT,
 	TODO_SETTINGS_SCHEDULE,
+	TODO_SETTINGS_SCHEDULE_PROJECT,
 	TODO_SETTINGS_KEY
 };
 
@@ -211,10 +212,12 @@ todo_settings_add(struct todo_settings_row **rows, u_int *n,
     enum todo_settings_kind kind, char *label, char *value, u_int index);
 static void
 todo_settings_free(struct todo_settings_row *rows, u_int n);
+static struct todo_project *todo_settings_project(struct client *c);
 static char *
 todo_action_keys(enum todo_action action);
 static u_int
-todo_settings_rows(u_int category, struct todo_settings_row **rowsp);
+todo_settings_rows(u_int category, struct client *c,
+    struct todo_settings_row **rowsp);
 static void
 todo_settings_clamp(struct client *c, struct todo_settings_row *rows, u_int n);
 static void
@@ -662,13 +665,28 @@ todo_action_keys(enum todo_action action)
 	return (keys == NULL ? xstrdup("") : keys);
 }
 
+static struct todo_project *
+todo_settings_project(struct client *c)
+{
+	struct todo_project	*p;
+	int64_t			 project_id;
+
+	if (!todo_project_id(c->session, &project_id))
+		return (NULL);
+	p = todo_find_project(project_id);
+	if (p != NULL && !p->archived && p->name != NULL)
+		return (p);
+	return (NULL);
+}
+
 /* The rows of a settings category, shared by drawing and the keys. */
 static u_int
-todo_settings_rows(u_int category, struct todo_settings_row **rowsp)
+todo_settings_rows(u_int category, struct client *c,
+    struct todo_settings_row **rowsp)
 {
 	struct todo_settings_row	*rows = NULL;
 	const struct todo_key_row	*kr;
-	struct todo_project		**list;
+	struct todo_project		**list, *p;
 	const char			*name;
 	char				*label, *value, *dir, *trigger;
 	int				 enabled;
@@ -699,6 +717,7 @@ todo_settings_rows(u_int category, struct todo_settings_row **rowsp)
 		free(list);
 		break;
 	case TODO_SETTINGS_SCHEDULES:
+		p = todo_settings_project(c);
 		for (i = 0; schedule_get(i, &name, &trigger, &enabled) == 0;
 		    i++) {
 			xasprintf(&label, "%s  %s  %s",
@@ -706,6 +725,13 @@ todo_settings_rows(u_int category, struct todo_settings_row **rowsp)
 			free(trigger);
 			todo_settings_add(&rows, &n, TODO_SETTINGS_SCHEDULE,
 			    label, NULL, i);
+			if (p == NULL)
+				continue;
+			xasprintf(&label, "    %s  %s",
+			    schedule_lists_project(i, p->project_id) ?
+			    "ON" : "OFF", p->name);
+			todo_settings_add(&rows, &n,
+			    TODO_SETTINGS_SCHEDULE_PROJECT, label, NULL, i);
 		}
 		break;
 	case TODO_SETTINGS_KEYS:
@@ -770,7 +796,7 @@ todo_add_settings(struct evbuffer *buffer, struct client *c, u_int width)
 	u_int				 first = 0;
 	int				 selected;
 
-	n = todo_settings_rows(c->todo_settings_category, &rows);
+	n = todo_settings_rows(c->todo_settings_category, c, &rows);
 	todo_settings_clamp(c, rows, n);
 	if ((lines = status_side_rows(c)) == 0)
 		lines = 1;
@@ -1342,6 +1368,8 @@ todo_settings_remove(struct client *c)
 static void
 todo_settings_change(struct client *c, struct todo_settings_row *row)
 {
+	struct todo_project	*p;
+
 	switch (row->kind) {
 	case TODO_SETTINGS_THEME:
 		todo_settings_next_theme(c);
@@ -1354,6 +1382,11 @@ todo_settings_change(struct client *c, struct todo_settings_row *row)
 		break;
 	case TODO_SETTINGS_SCHEDULE:
 		schedule_toggle(row->index);
+		break;
+	case TODO_SETTINGS_SCHEDULE_PROJECT:
+		p = todo_settings_project(c);
+		if (p != NULL)
+			schedule_toggle_project(row->index, p->name);
 		break;
 	case TODO_SETTINGS_HEADING:
 	case TODO_SETTINGS_PROJECT:
@@ -1374,7 +1407,7 @@ todo_settings_key(struct client *c, key_code key)
 	u_int				 n, row;
 	int				 handled = 1;
 
-	n = todo_settings_rows(c->todo_settings_category, &rows);
+	n = todo_settings_rows(c->todo_settings_category, c, &rows);
 	todo_settings_clamp(c, rows, n);
 	row = c->todo_settings_row;
 	if (key == '\033') {

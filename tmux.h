@@ -4609,6 +4609,8 @@ void		 schedule_api_edit(struct cmdq_item *, struct api_call *);
 void		 schedule_api_enable(struct cmdq_item *, struct api_call *);
 void		 schedule_api_disable(struct cmdq_item *, struct api_call *);
 int		 schedule_get(u_int, const char **, char **, int *);
+int		 schedule_lists_project(u_int, int64_t);
+void		 schedule_toggle_project(u_int, const char *);
 void		 schedule_toggle(u_int);
 char		*schedule_get_json(u_int);
 int		 schedule_set_json(u_int, const char *, char **);
