@@ -919,33 +919,48 @@ todo_header(void)
 char *
 todo_mode_status(struct client *c)
 {
-	const char	*mode, *keys;
-	char		*out;
+	const char	*mode, *keys = "";
+	char		*left, *usage, *out;
 
-	if (c == NULL || !todo_is_board(c->session))
+	if (c == NULL)
 		return (xstrdup(""));
-	mode = todo_is_home(c->session) ? "home" : "board";
-	if (todo_typing(c)) {
-		mode = "shell";
-		keys = "Ctrl+] 看板へ戻る";
-	} else if ((c->flags & CLIENT_TODO_DIALOG) &&
-	    c->session->curw->window->menu != NULL)
-		keys = "j/k 選ぶ  Enter 実行  Esc 閉じる";
-	else if (c->todo_mode == TODO_MODE_SETTINGS) {
-		mode = "settings";
-		if (!c->todo_settings_right)
-			keys = "j/k 分類  l 中へ  Esc 看板へ";
-		else if (c->todo_settings_category == TODO_SETTINGS_PROJECTS)
-			keys = "j/k 選ぶ  J/K 並べ替え  d 一覧から除く  "
-			    "h 分類へ  Esc 看板へ";
-		else
-			keys = "j/k 選ぶ  Enter 変える  h 分類へ  Esc 看板へ";
-	} else
-		keys = "Enter 会話  m 操作  a 追加  , 設定  [ ] プロジェクト  "
-		    "q 閉じる";
-	xasprintf(&out, "#[fg=%s,bg=%s] %s #[default] #[fg=%s]%s#[default]",
-	    todo_colour(TODO_ROLE_TEXT), todo_colour(TODO_ROLE_ACCENT), mode,
-	    todo_colour(TODO_ROLE_TEXT_DIM), keys);
+	if (!todo_is_board(c->session))
+		left = xstrdup("");
+	else {
+		mode = todo_is_home(c->session) ? "home" : "board";
+		if (todo_typing(c)) {
+			mode = "shell";
+			keys = "Ctrl+] 看板へ戻る";
+		} else if ((c->flags & CLIENT_TODO_DIALOG) &&
+		    c->session->curw->window->menu != NULL)
+			keys = "j/k 選ぶ  Enter 実行  Esc 閉じる";
+		else if (c->todo_mode == TODO_MODE_SETTINGS) {
+			mode = "settings";
+			if (!c->todo_settings_right)
+				keys = "j/k 分類  l 中へ  Esc 看板へ";
+			else if (c->todo_settings_category ==
+			    TODO_SETTINGS_PROJECTS)
+				keys = "j/k 選ぶ  J/K 並べ替え  "
+				    "d 一覧から除く  h 分類へ  Esc 看板へ";
+			else
+				keys = "j/k 選ぶ  Enter 変える  "
+				    "h 分類へ  Esc 看板へ";
+		} else
+			keys = "Enter 会話  m 操作  a 追加  , 設定  "
+			    "[ ] プロジェクト  q 閉じる";
+		xasprintf(&left, "#[fg=%s,bg=%s] %s #[default] "
+		    "#[fg=%s]%s#[default]", todo_colour(TODO_ROLE_TEXT),
+		    todo_colour(TODO_ROLE_ACCENT), mode,
+		    todo_colour(TODO_ROLE_TEXT_DIM), keys);
+	}
+	usage = todo_usage_status(c, &left);
+	if (*usage == '\0') {
+		free(usage);
+		return (left);
+	}
+	xasprintf(&out, "%s#[align=right]%s", left, usage);
+	free(left);
+	free(usage);
 	return (out);
 }
 

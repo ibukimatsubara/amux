@@ -132,7 +132,7 @@ window_visible_ranges(struct window_pane *base_wp, int px, int py, u_int width,
 
 	/* The menu is above every pane in the window. */
 	md = w->menu;
-	if (md != NULL &&
+	if (md != NULL && !menu_is_centre(md) &&
 	    (u_int)py >= menu_y(md) &&
 	    (u_int)py - menu_y(md) < menu_height(md)) {
 		window_visible_ranges_remove(r, menu_x(md), menu_width(md));

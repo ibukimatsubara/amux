@@ -39,11 +39,13 @@ static const struct api_command api_commands[] = {
 	  { { "ID", API_STRING, 1, "The conversation id, like @12." } } },
 	{ "session start",
 	  "session start --project P --about issue:N|pr:N|todo:ID "
-	  "--message-stdin",
+	  "[--by NAME] --message-stdin",
 	  "Start a conversation with Claude Code on a card; the first message "
 	  "is read from stdin.", "Session", todo_api_session_start,
 	  { { "--project", API_STRING, 1, "The project (name or id)." },
 	    { "--about", API_STRING, 1, "The card: issue:N, pr:N or todo:ID." },
+	    { "--by", API_STRING, 0, "Who starts it, like Muse; the card "
+	        "shows \"by Muse\", or \"by CLI\" without it." },
 	    { "--message-stdin", API_FLAG, 1, "The first message." } } },
 	{ "session send", "session send ID --message-stdin",
 	  "Type a message into a conversation; it is read from stdin.",

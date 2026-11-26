@@ -1,6 +1,8 @@
 mod candidates;
+mod usage;
 
 use candidates::Candidate;
+use usage::Service;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -18,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Status {
     Todo,
@@ -217,6 +219,7 @@ enum Change {
     Todo(Todo),
     Project(Project),
     Candidates(Arc<Vec<Candidate>>),
+    Usage(Arc<Vec<Service>>),
     CardState {
         project_id: i64,
         kind: CardKind,
@@ -372,6 +375,12 @@ struct CandidatesEvent<'a> {
     candidates: &'a [Candidate],
 }
 
+#[derive(Serialize)]
+struct UsageEvent<'a> {
+    event: &'static str,
+    services: &'a [Service],
+}
+
 struct State {
     todos: BTreeMap<i64, Todo>,
     next_todo_id: i64,
@@ -382,6 +391,7 @@ struct State {
     subscribers: Vec<Sender<Change>>,
     subscribed: usize,
     candidates: Option<Arc<Vec<Candidate>>>,
+    usage: Arc<Vec<Service>>,
 }
 
 fn main() {
@@ -395,6 +405,7 @@ fn main() {
                 1
             }
         },
+        "statusline" => usage::statusline(),
         "add" => {
             let project_id = args.next().unwrap_or_else(|| usage());
             let project_id: i64 = project_id.parse().unwrap_or_else(|_| usage());
@@ -450,6 +461,7 @@ fn main() {
 
 fn usage() -> ! {
     eprintln!("usage: amux-todo serve");
+    eprintln!("       amux-todo statusline");
     eprintln!("       amux-todo add <project_id> <title>");
     eprintln!("       amux-todo list <project_id>");
     eprintln!("       amux-todo set <id> <status>");
@@ -671,6 +683,7 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
         subscribers: Vec::new(),
         subscribed: 0,
         candidates: None,
+        usage: Arc::new(Vec::new()),
     }));
 
     {
@@ -681,6 +694,22 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
             let mut guard = state.lock().unwrap();
             guard.candidates = Some(Arc::clone(&found));
             publish(&mut guard, &Change::Candidates(found));
+        });
+    }
+
+    {
+        let state = Arc::clone(&state);
+        thread::spawn(move || loop {
+            let previous = Arc::clone(&state.lock().unwrap().usage);
+            let services = Arc::new(usage::read(&previous));
+            {
+                let mut guard = state.lock().unwrap();
+                if *guard.usage != *services {
+                    guard.usage = Arc::clone(&services);
+                    publish(&mut guard, &Change::Usage(services));
+                }
+            }
+            thread::sleep(Duration::from_secs(5 * 60));
         });
     }
 
@@ -877,6 +906,7 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
                 )?;
             }
             Change::Candidates(_) => {}
+            Change::Usage(_) => {}
             Change::CardState {
                 project_id,
                 kind,
@@ -1073,8 +1103,10 @@ fn handle_connection(
                     } else {
                         let updated = match guard.todos.get_mut(&id) {
                             Some(todo) => {
-                                todo.status = status;
-                                todo.updated_at = now();
+                                if todo.status != status {
+                                    todo.status = status;
+                                    todo.updated_at = now();
+                                }
                                 Some(todo.clone())
                             }
                             None => None,
@@ -1413,16 +1445,17 @@ fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) {
     let (tx, rx) = mpsc::channel::<Change>();
     // Keep a snapshot in the subscriber thread so publishing a change only clones
     // the changed item instead of the whole list on the request thread.
-    let (mut local, mut local_projects, mut local_card_states, mut local_conversations, found) = {
+    let (mut local, mut local_projects, mut local_card_states, mut local_conversations, found, usage) = {
         let mut guard = state.lock().unwrap();
         let local = guard.todos.clone();
         let local_projects = guard.projects.clone();
         let local_card_states = guard.card_states.clone();
         let local_conversations = guard.conversations.clone();
         let found = guard.candidates.clone();
+        let usage = Arc::clone(&guard.usage);
         guard.subscribers.push(tx);
         guard.subscribed += 1;
-        (local, local_projects, local_card_states, local_conversations, found)
+        (local, local_projects, local_card_states, local_conversations, found, usage)
     };
 
     thread::spawn(move || {
@@ -1460,6 +1493,9 @@ fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) {
                 return;
             }
         }
+        if !usage.is_empty() && send_usage(&mut stream, &usage).is_err() {
+            return;
+        }
         while let Ok(change) = rx.recv() {
             match change {
                 Change::Todo(todo) => {
@@ -1485,6 +1521,11 @@ fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) {
                 }
                 Change::Candidates(found) => {
                     if send_candidates(&mut stream, &found).is_err() {
+                        break;
+                    }
+                }
+                Change::Usage(services) => {
+                    if send_usage(&mut stream, &services).is_err() {
                         break;
                     }
                 }
@@ -1552,6 +1593,14 @@ fn send_candidates(stream: &mut UnixStream, candidates: &[Candidate]) -> io::Res
     let event = CandidatesEvent {
         event: "candidates",
         candidates,
+    };
+    send_json(stream, &event)
+}
+
+fn send_usage(stream: &mut UnixStream, services: &[Service]) -> io::Result<()> {
+    let event = UsageEvent {
+        event: "usage",
+        services,
     };
     send_json(stream, &event)
 }

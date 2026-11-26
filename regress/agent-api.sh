@@ -337,6 +337,8 @@ assert {"session_start", "session_send", "session_stop", "project_list",
         "schedule_edit", "todo_list"} <= set(tools)
 assert "message" in tools["session_start"]["inputSchema"]["properties"]
 assert "message" in tools["session_start"]["inputSchema"]["required"]
+assert "by" in tools["session_start"]["inputSchema"]["properties"]
+assert "by" not in tools["session_start"]["inputSchema"]["required"]
 out = json.loads(r[3]["result"]["content"][0]["text"])
 assert [p["name"] for p in out["items"]] == ["proj"], out
 assert not r[3]["result"].get("isError")

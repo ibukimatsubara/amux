@@ -196,6 +196,28 @@ fn add_list_and_set_status() {
     assert_eq!(titles(&still["todos"]), vec!["elsewhere"]);
 }
 
+// The board hides a 完了 TODO by updated_at, so setting the status it already
+// has must not move it.
+#[test]
+fn updated_at_changes_only_with_the_status() {
+    let env = Env::new("updated");
+    let server = env.start();
+    let mut c = server.connect();
+
+    let a = c.call(json!({"op": "add", "project_id": 1, "title": "task"}));
+    let id = a["todo"]["id"].as_u64().unwrap();
+    let done = c.call(json!({"op": "set_status", "id": id, "status": "done"}));
+    let done_at = done["todo"]["updated_at"].as_u64().unwrap();
+    thread::sleep(Duration::from_millis(1100));
+
+    let again = c.call(json!({"op": "set_status", "id": id, "status": "done"}));
+    assert_eq!(again["ok"], true, "{again}");
+    assert_eq!(again["todo"]["updated_at"].as_u64().unwrap(), done_at, "{again}");
+
+    let reopened = c.call(json!({"op": "set_status", "id": id, "status": "todo"}));
+    assert!(reopened["todo"]["updated_at"].as_u64().unwrap() > done_at, "{reopened}");
+}
+
 #[test]
 fn files_live_in_the_amux_socket_dir_and_state_dir() {
     let env = Env::new("paths");
