@@ -121,6 +121,13 @@ struct todo_conversation {
 
 TAILQ_HEAD(todo_conversations, todo_conversation);
 
+/* A project folder the amux-todo server suggests. */
+struct todo_candidate {
+	char			*dir;
+	char			*name;
+	int			 history;
+};
+
 /* TODOs for a project. */
 struct todo_project {
 	int64_t			 project_id;
@@ -293,6 +300,8 @@ void	todo_sort_todos(struct session *, struct todo_project *);
 void	todo_sort_all(void);
 
 struct todo_project *todo_find_project_dir(const char *);
+
+u_int	todo_history_candidates(struct todo_candidate **);
 
 struct session *todo_ensure_session(int64_t, const char *,
 		    const char *);

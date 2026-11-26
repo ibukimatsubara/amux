@@ -1057,15 +1057,13 @@ todo_schedule_run(int64_t project_id, int kind, int64_t id,
 	return (1);
 }
 
-static char *
-todo_helper_path(const char *name)
+/* Find an executable in the server's PATH, or NULL. */
+char *
+todo_path_search(const char *name)
 {
 	const char	*path, *look;
 	char		*copy, *dir, *next;
 	char		*program;
-
-	if ((program = todo_sibling_path(name)) != NULL)
-		return (program);
 
 	path = getenv("PATH");
 	if (path == NULL)
@@ -1084,6 +1082,16 @@ todo_helper_path(const char *name)
 	}
 	free(copy);
 	return (NULL);
+}
+
+static char *
+todo_helper_path(const char *name)
+{
+	char	*program;
+
+	if ((program = todo_sibling_path(name)) != NULL)
+		return (program);
+	return (todo_path_search(name));
 }
 
 /*
