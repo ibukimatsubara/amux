@@ -226,17 +226,27 @@ print(s.makefile().readline(), end="")
 ' "$SOCKET" "$1"
 }
 
-# The column the given text starts at on the screen.
-column()
+# The dialog's border is as far from the right edge of the screen as from its
+# left edge, and about as far from the bottom as from the top. Wide characters
+# on the board beside it take two columns.
+centred()
 {
 	screen | python3 -c '
-import sys
-for line in sys.stdin:
-    i = line.find(sys.argv[1])
-    if i != -1:
-        print(len(line[:i]))
-        break
-' "$1"
+import sys, unicodedata
+width, height = int(sys.argv[1]), int(sys.argv[2])
+rows = sys.stdin.read().split("\n")[:height]
+def col(row, i):
+    return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in row[:i])
+top = [y for y, r in enumerate(rows) if "\u250c" in r and "\u2510" in r]
+bottom = [y for y, r in enumerate(rows) if "\u2514" in r and "\u2518" in r]
+if not top or not bottom:
+    sys.exit(1)
+r = rows[top[0]]
+left = col(r, r.index("\u250c"))
+right = width - 1 - col(r, r.rindex("\u2510"))
+below = height - 1 - bottom[-1]
+sys.exit(0 if abs(left - right) <= 1 and abs(top[0] - below) <= 2 else 1)
+' 160 24
 }
 
 dialog()
@@ -261,8 +271,7 @@ wait_for 'board' "C-] does not go back to the board"
 keys m
 wait_for 'dialog' "m does not open the dialog"
 board || fail "the board is not shown behind the dialog"
-[ "$(column "新しい会話を始める")" -gt 20 ] ||
-	fail "the dialog is not in the middle of the screen"
+centred || fail "the dialog is not in the middle of the screen"
 screen | grep -q "シェルを開く" || fail "the dialog has no shell row"
 screen | grep -q "Claude Code" || fail "the dialog does not list the conversation"
 screen | grep -q "GitHub に任せる" && fail "the dialog still has GitHub に任せる"
