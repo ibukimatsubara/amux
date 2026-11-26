@@ -33,12 +33,13 @@ static char	*todo_claude_settings(const char *, int64_t,
 		    const struct todo_card *);
 static char	*todo_uuid(void);
 static char *
-todo_codex_hook_command(const char *state, const char *name_todo);
+todo_codex_hook_command(const char *state);
+static char *
+todo_codex_name_command(const char *name_todo);
 static int
-todo_codex_hook_found(struct json_node *event);
+todo_codex_hook_found(struct json_node *event, const char *marker);
 static void
-todo_codex_hook_add(struct json_node *event, const char *state,
-		    const char *name_todo);
+todo_codex_hook_add(struct json_node *event, const char *command);
 static void	todo_codex_hooks(struct client *);
 static char	*todo_pi_extension(void);
 static char *
@@ -476,23 +477,10 @@ todo_uuid(void)
 
 /* A Codex hook that only does anything inside an amux card pane. */
 static char *
-todo_codex_hook_command(const char *state, const char *name_todo)
+todo_codex_hook_command(const char *state)
 {
 	char	*command;
 
-	if (name_todo != NULL) {
-		xasprintf(&command,
-		    "if [ -n \"${AMUX_PANE-}\" ] && "
-		    "[ -n \"${AMUX_BIN-}\" ]; then "
-		    "\"$AMUX_BIN\" set -w -t \"$AMUX_PANE\" "
-		    "@ai_state %s >/dev/null 2>&1; "
-		    "if [ -n \"${AMUX_TODO_ID-}\" ]; then "
-		    "'%s' name-todo \"$AMUX_TODO_ID\" codex || true; "
-		    "else cat >/dev/null 2>&1; fi; "
-		    "else cat >/dev/null 2>&1; fi; :", state,
-		    name_todo);
-		return (command);
-	}
 	xasprintf(&command,
 	    "[ -n \"${AMUX_PANE-}\" ] && [ -n \"${AMUX_BIN-}\" ] && "
 	    "\"$AMUX_BIN\" set -w -t \"$AMUX_PANE\" @ai_state %s "
@@ -500,9 +488,22 @@ todo_codex_hook_command(const char *state, const char *name_todo)
 	return (command);
 }
 
-/* Whether a Codex event already holds one of amux's hooks. */
+static char *
+todo_codex_name_command(const char *name_todo)
+{
+	char	*command;
+
+	xasprintf(&command,
+	    "if [ -n \"${AMUX_PANE-}\" ] && [ -n \"${AMUX_BIN-}\" ] && "
+	    "[ -n \"${AMUX_TODO_ID-}\" ]; then "
+	    "'%s' name-todo \"$AMUX_TODO_ID\" codex || true; "
+	    "else cat >/dev/null 2>&1; fi; :", name_todo);
+	return (command);
+}
+
+/* Whether a Codex event already holds the hook for marker. */
 static int
-todo_codex_hook_found(struct json_node *event)
+todo_codex_hook_found(struct json_node *event, const char *marker)
 {
 	struct json_node	*group, *hooks, *hook;
 	const char		*command;
@@ -514,7 +515,7 @@ todo_codex_hook_found(struct json_node *event)
 		for (hook = json_array_first(hooks); hook != NULL;
 		    hook = json_array_next(hook)) {
 			if (json_find_string(hook, "command", &command,
-			    NULL) == 0 && strstr(command, "AMUX_PANE") != NULL)
+			    NULL) == 0 && strstr(command, marker) != NULL)
 				return (1);
 		}
 	}
@@ -522,19 +523,15 @@ todo_codex_hook_found(struct json_node *event)
 }
 
 static void
-todo_codex_hook_add(struct json_node *event, const char *state,
-    const char *name_todo)
+todo_codex_hook_add(struct json_node *event, const char *command)
 {
 	struct json_node	*group, *hooks, *hook;
-	char			*command;
 
-	command = todo_codex_hook_command(state, name_todo);
 	group = json_add_object(event, NULL);
 	hooks = json_add_array(group, "hooks");
 	hook = json_add_object(hooks, NULL);
 	json_add_string(hook, "type", "command");
 	json_add_string(hook, "command", command);
-	free(command);
 }
 
 /*
@@ -547,15 +544,15 @@ todo_codex_hooks(struct client *c)
 	static const struct {
 		const char	*event;
 		const char	*state;
-		int		 names;
 	} events[] = {
-		{ "UserPromptSubmit", "working", 1 },
-		{ "PermissionRequest", "waiting", 0 },
-		{ "Stop", "replied", 0 }
+		{ "UserPromptSubmit", "working" },
+		{ "PermissionRequest", "waiting" },
+		{ "Stop", "replied" }
 	};
 	const char		*home = find_home();
 	struct json_node	*root, *hooks, *event;
 	char			*dir, *path, *input, *output, *name_todo = NULL;
+	char			*command;
 	u_int			 i;
 	int			 changed = 0;
 
@@ -580,18 +577,26 @@ todo_codex_hooks(struct client *c)
 			goto unreadable_root;
 		hooks = json_add_object(root, "hooks");
 	}
-	if ((name_todo = todo_helper_path("amux-todo")) == NULL)
-		name_todo = xstrdup("amux-todo");
 	for (i = 0; i < nitems(events); i++) {
 		event = json_find(hooks, events[i].event);
 		if (event == NULL)
 			event = json_add_array(hooks, events[i].event);
 		else if (json_get_array(event, &event) != 0)
 			goto unreadable_root;
-		if (todo_codex_hook_found(event))
+		if (todo_codex_hook_found(event, "@ai_state"))
 			continue;
-		todo_codex_hook_add(event, events[i].state,
-		    events[i].names ? name_todo : NULL);
+		command = todo_codex_hook_command(events[i].state);
+		todo_codex_hook_add(event, command);
+		free(command);
+		changed = 1;
+	}
+	if ((name_todo = todo_helper_path("amux-todo")) == NULL)
+		name_todo = xstrdup("amux-todo");
+	event = json_find(hooks, "UserPromptSubmit");
+	if (!todo_codex_hook_found(event, "name-todo")) {
+		command = todo_codex_name_command(name_todo);
+		todo_codex_hook_add(event, command);
+		free(command);
 		changed = 1;
 	}
 	if (changed) {
@@ -1042,10 +1047,6 @@ todo_helper_path(const char *name)
 	char		*program;
 
 	if ((program = todo_sibling_path(name)) != NULL)
-		return (program);
-
-	if (strcmp(name, "amux-todo") == 0 &&
-	    (program = todo_server_path()) != NULL)
 		return (program);
 
 	path = getenv("PATH");

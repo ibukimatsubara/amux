@@ -18,10 +18,6 @@
 #include <string.h>
 #include <unistd.h>
 
-#ifdef __APPLE__
-#include <libproc.h>
-#endif
-
 #include "tmux.h"
 #include "todo.h"
 
@@ -1188,40 +1184,6 @@ todo_retry_callback(__unused int fd, __unused short events, __unused void *data)
 	todo_connect();
 	if (todo_event == NULL)
 		todo_helper_pid = todo_spawn_helper("amux-todo");
-}
-
-/* The executable of the amux-todo this amux is connected to, or NULL. */
-char *
-todo_server_path(void)
-{
-#ifdef __APPLE__
-	char		path[PATH_MAX];
-	pid_t		pid;
-	socklen_t	len = sizeof pid;
-
-	if (todo_fd == -1 ||
-	    getsockopt(todo_fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &len) != 0)
-		return (NULL);
-	if (proc_pidpath(pid, path, sizeof path) <= 0)
-		return (NULL);
-	return (xstrdup(path));
-#elif defined(__linux__)
-	struct ucred	uc;
-	char		path[PATH_MAX], link[64];
-	socklen_t	len = sizeof uc;
-	ssize_t		n;
-
-	if (todo_fd == -1 ||
-	    getsockopt(todo_fd, SOL_SOCKET, SO_PEERCRED, &uc, &len) != 0)
-		return (NULL);
-	snprintf(link, sizeof link, "/proc/%ld/exe", (long)uc.pid);
-	if ((n = readlink(link, path, sizeof path - 1)) <= 0)
-		return (NULL);
-	path[n] = '\0';
-	return (xstrdup(path));
-#else
-	return (NULL);
-#endif
 }
 
 char *

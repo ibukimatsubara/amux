@@ -315,8 +315,6 @@ void	todo_first_picker(void);
 
 void	todo_connect(void);
 
-char	*todo_server_path(void);
-
 const char *todo_colour(enum todo_colour_role);
 
 void	todo_make_dir(const char *);
