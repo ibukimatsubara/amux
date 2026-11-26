@@ -296,7 +296,7 @@ void	todo_usage_update(struct json_node *);
 
 void	todo_usage_clear(void);
 
-char	*todo_usage_status(struct client *, u_int);
+char	*todo_usage_status(struct client *, char **);
 
 void	todo_usage_terminal(struct client *);
 

@@ -882,7 +882,7 @@ todo_mode_status(struct client *c)
 		    todo_colour(TODO_ROLE_ACCENT), mode,
 		    todo_colour(TODO_ROLE_TEXT_DIM), keys);
 	}
-	usage = todo_usage_status(c, format_width(left));
+	usage = todo_usage_status(c, &left);
 	if (*usage == '\0') {
 		free(usage);
 		return (left);

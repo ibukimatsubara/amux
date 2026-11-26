@@ -409,15 +409,16 @@ todo_usage_build(struct client *c, int resets, time_t now)
 }
 
 char *
-todo_usage_status(struct client *c, u_int left_width)
+todo_usage_status(struct client *c, char **left)
 {
-	char	*long_text;
+	char	*long_text, *short_text, *trimmed;
 	time_t	 now;
-	u_int	 width;
+	u_int	 left_width, width, limit;
 
 	if (c == NULL)
 		return (xstrdup(""));
 	now = time(NULL);
+	left_width = format_width(*left);
 	long_text = todo_usage_build(c, 1, now);
 	if (*long_text == '\0')
 		return (long_text);
@@ -425,7 +426,17 @@ todo_usage_status(struct client *c, u_int left_width)
 	if (left_width + 1 + width <= c->tty.sx)
 		return (long_text);
 	free(long_text);
-	return (todo_usage_build(c, 0, now));
+	short_text = todo_usage_build(c, 0, now);
+	width = format_width(short_text);
+	if (left_width + 1 + width <= c->tty.sx)
+		return (short_text);
+	limit = 0;
+	if (width + 1 < c->tty.sx)
+		limit = c->tty.sx - width - 1;
+	trimmed = format_trim_left(*left, limit);
+	free(*left);
+	*left = trimmed;
+	return (short_text);
 }
 
 static void

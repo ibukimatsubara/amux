@@ -40,14 +40,15 @@ pub fn statusline() -> i32 {
     let Ok(input) = serde_json::from_slice::<Value>(&raw) else {
         return 0;
     };
-    if let Some(command) = user_statusline(&input) {
-        run_statusline(&command, &raw);
-    }
+    let status = match user_statusline(&input) {
+        Some(command) => run_statusline(&command, &raw),
+        None => 0,
+    };
     save_claude_usage(&input);
-    0
+    status
 }
 
-fn run_statusline(command: &str, input: &[u8]) {
+fn run_statusline(command: &str, input: &[u8]) -> i32 {
     let Ok(mut child) = Command::new("/bin/sh")
         .arg("-c")
         .arg(command)
@@ -56,12 +57,15 @@ fn run_statusline(command: &str, input: &[u8]) {
         .stderr(Stdio::inherit())
         .spawn()
     else {
-        return;
+        return 1;
     };
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(input);
     }
-    let _ = child.wait();
+    match child.wait() {
+        Ok(status) => status.code().unwrap_or(1),
+        Err(_) => 1,
+    }
 }
 
 fn user_statusline(input: &Value) -> Option<String> {
@@ -246,7 +250,7 @@ fn codex_reading(child: &mut Child) -> Result<Reading, ()> {
         &mut input,
         1,
         "initialize",
-        json!({"clientInfo": {"name": "amux", "version": env!("CARGO_PKG_VERSION")}}),
+        Some(json!({"clientInfo": {"name": "amux", "version": env!("CARGO_PKG_VERSION")}})),
     )?;
     wait_result(&rx, deadline, 1)?;
     send_notification(&mut input, "initialized")?;
@@ -254,21 +258,28 @@ fn codex_reading(child: &mut Child) -> Result<Reading, ()> {
         &mut input,
         2,
         "account/read",
-        json!({"refreshToken": false}),
+        Some(json!({"refreshToken": false})),
     )?;
     if !signed_in(&wait_result(&rx, deadline, 2)?)? {
         return Ok(Reading::Absent);
     }
-    send_request(&mut input, 3, "account/rateLimits/read", json!({}))?;
+    // Codex 0.150.0 takes no params for this request.
+    send_request(&mut input, 3, "account/rateLimits/read", None)?;
     let windows = codex_windows(&wait_result(&rx, deadline, 3)?).ok_or(())?;
     Ok(Reading::Windows(windows))
 }
 
-fn send_request(stdin: &mut ChildStdin, id: i64, method: &str, params: Value) -> Result<(), ()> {
-    send_message(
-        stdin,
-        &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
-    )
+fn send_request(
+    stdin: &mut ChildStdin,
+    id: i64,
+    method: &str,
+    params: Option<Value>,
+) -> Result<(), ()> {
+    let mut message = json!({"jsonrpc": "2.0", "id": id, "method": method});
+    if let Some(params) = params {
+        message["params"] = params;
+    }
+    send_message(stdin, &message)
 }
 
 fn send_notification(stdin: &mut ChildStdin, method: &str) -> Result<(), ()> {
