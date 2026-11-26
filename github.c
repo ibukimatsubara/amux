@@ -53,6 +53,8 @@ struct github_project {
 	char			*login;
 	char			*banner;
 	int			 loaded;
+	int			 refreshing;	/* a sync is out, waiting for checked */
+	uint64_t		 refresh_sent;	/* get_timer() when the sync was sent */
 	struct github_card_items cards;
 
 	RB_ENTRY(github_project) entry;
@@ -129,6 +131,37 @@ github_banner(struct session *s)
 	if (p == NULL)
 		return (NULL);
 	return (p->banner);
+}
+
+void
+github_refresh(struct session *s)
+{
+	struct github_project	*p;
+	int64_t			 project_id;
+
+	if (github_event == NULL)
+		return;
+	if (!todo_project_id(s, &project_id))
+		return;
+	p = github_find_project(project_id);
+	if (p == NULL || p->repo == NULL)
+		return;
+	if (p->refresh_sent != 0 &&
+	    get_timer() - p->refresh_sent < 10000)
+		return;
+	p->refreshing = 1;
+	p->refresh_sent = get_timer();
+	github_send("{\"op\":\"sync\",\"project\":\"%lld\"}\n",
+	    (long long)project_id);
+	todo_cards_changed(project_id, 0);
+}
+
+int
+github_refreshing(struct session *s)
+{
+	struct github_project	*p = github_session_project(s);
+
+	return (p != NULL && p->refreshing);
 }
 
 u_int
@@ -427,6 +460,8 @@ github_update(int64_t project_id, const char *repo, const char *login,
 		p->login = NULL;
 		p->banner = NULL;
 		p->loaded = 0;
+		p->refreshing = 0;
+		p->refresh_sent = 0;
 		TAILQ_INIT(&p->cards);
 		RB_INSERT(github_projects, &github_projects, p);
 	}
@@ -555,6 +590,7 @@ github_handle_line(const char *line)
 	int64_t			 project_id;
 	const char		*errstr;
 	int			 loaded = 1;
+	struct github_project	*p;
 
 	if ((root = json_parse_extended(line, NULL)) == NULL)
 		return;
@@ -573,6 +609,17 @@ github_handle_line(const char *line)
 			json_find_boolean(root, "loaded", &loaded, NULL);
 			github_update(project_id, repo, login, banner, cards,
 			    loaded);
+		}
+	} else if (json_find_string(root, "event", &event, NULL) == 0 &&
+	    strcmp(event, "checked") == 0 &&
+	    json_find_string(root, "project", &project, NULL) == 0) {
+		project_id = strtonum(project, 0, LLONG_MAX, &errstr);
+		if (errstr == NULL) {
+			p = github_find_project(project_id);
+			if (p != NULL && p->refreshing) {
+				p->refreshing = 0;
+				todo_cards_changed(project_id, 0);
+			}
 		}
 	}
 	json_destroy_node(root);
@@ -611,6 +658,8 @@ github_schedule_retry(void)
 static void
 github_disconnect(void)
 {
+	struct github_project	*p;
+
 	if (github_event != NULL) {
 		bufferevent_free(github_event);
 		github_event = NULL;
@@ -619,6 +668,8 @@ github_disconnect(void)
 		close(github_fd);
 		github_fd = -1;
 	}
+	RB_FOREACH(p, github_projects, &github_projects)
+		p->refreshing = 0;
 }
 
 static char *

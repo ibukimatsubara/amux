@@ -683,7 +683,17 @@ todo_get(struct client *c, struct session *s)
 			todo_on_selection = selected;
 			todo_add_fg(buffer, frame && selected ?
 			    TODO_ROLE_ACCENT : TODO_ROLE_TEXT_DIM);
-			todo_add_heading(buffer, headings[i], columns[i]);
+			if (i == 1 && github_refreshing(s)) {
+				used = todo_add_text(buffer, headings[i],
+				    columns[i]);
+				if (used + 2 <= columns[i]) {
+					evbuffer_add(buffer, " ", 1);
+					todo_add_spinner(buffer);
+					used += 2;
+				}
+				todo_pad(buffer, used, columns[i]);
+			} else
+				todo_add_heading(buffer, headings[i], columns[i]);
 			todo_on_selection = 0;
 			todo_add_fg(buffer, TODO_ROLE_TEXT);
 			if (selected)
