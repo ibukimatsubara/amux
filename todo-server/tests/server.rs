@@ -1251,8 +1251,9 @@ fn wait_title(c: &mut Conn, pid: u64, id: u64, want: &str) {
     }
 }
 
+// A on the board marks its TODO as waiting for the first prompt.
 fn add_quick(c: &mut Conn, pid: u64) -> u64 {
-    let a = c.call(json!({"op": "add", "project_id": pid, "title": "指示待ち"}));
+    let a = c.call(json!({"op": "add", "project_id": pid, "title": "指示待ち", "waiting": true}));
     assert_eq!(a["ok"], true, "{a}");
     a["todo"]["id"].as_u64().unwrap()
 }
@@ -1321,4 +1322,49 @@ fn a_waiting_todo_closed_without_a_prompt_is_removed() {
     let named = named["todo"]["id"].as_u64().unwrap();
     c.call(json!({"op": "discard_waiting", "id": named}));
     assert_eq!(todo_title(&mut c, 1, named).as_deref(), Some("普通の TODO"));
+
+    // Named 指示待ち by hand, not made by A.
+    let by_hand = c.call(json!({"op": "add", "project_id": 1, "title": "指示待ち"}));
+    let by_hand = by_hand["todo"]["id"].as_u64().unwrap();
+    c.call(json!({"op": "discard_waiting", "id": by_hand}));
+    assert_eq!(todo_title(&mut c, 1, by_hand).as_deref(), Some("指示待ち"));
+}
+
+#[test]
+fn a_removed_waiting_todo_takes_its_conversations() {
+    let env = Env::new("quickconv");
+    let server = env.start();
+    let mut c = server.connect();
+    let id = add_quick(&mut c, 1);
+    let card = id.to_string();
+    session_start_hook(&env, &["1", "todo", &card], S1, "clear");
+
+    c.call(json!({"op": "discard_waiting", "id": id}));
+    let l = c.call(json!({"op": "list_conversations", "project_id": 1}));
+    assert_eq!(l["conversations"], json!([]), "{l}");
+}
+
+#[test]
+fn a_naming_call_that_does_not_end_falls_back_to_the_first_line() {
+    let env = Env::new("quickhang");
+    let bin = env.home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("claude"), "#!/bin/sh
+exec sleep 1000
+").unwrap();
+    Command::new("chmod").arg("+x").arg(bin.join("claude")).status().unwrap();
+    let path = format!("{}:/bin:/usr/bin", bin.display());
+    let server = start_with_path(&env, &path);
+    let mut c = server.connect();
+    let id = add_quick(&mut c, 1);
+
+    name_todo_hook(&env, &path, id, "claude", "止まらない呼び出し");
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        if todo_title(&mut c, 1, id).as_deref() == Some("止まらない呼び出し") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no fallback title after the naming call hung");
+        thread::sleep(Duration::from_millis(200));
+    }
 }

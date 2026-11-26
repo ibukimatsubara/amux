@@ -154,4 +154,17 @@ type_line /quit
 wait_for '! board | grep -q "指示待ち"' "the TODO of a conversation closed without a prompt stayed"
 board | grep -q "ログの出力先を変える" || fail "the named TODO went away too"
 
+# A conversation whose AI showed a state was given a prompt, even when its hook
+# could not say so (dsh-tui, a Codex hook not trusted yet): its TODO stays.
+keys C-]
+keys A
+wait_for 'board | grep -q "指示待ち"' "the third A did not add a TODO"
+wait_for '[ "$($INNER display -p -t proj "#{@card_kind}")" = todo ]' \
+	"the third A did not open its conversation"
+$INNER set -w -t proj @ai_state working || exit 1
+type_line /quit
+sleep 1
+board | grep -q "指示待ち" ||
+	fail "the TODO of a conversation that had an AI state went away"
+
 exit 0
