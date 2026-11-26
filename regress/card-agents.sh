@@ -41,6 +41,7 @@ for a in claude codex pi dsh-tui; do
 	cat >"$DIR/bin/$a" <<EOF
 #!/bin/sh
 printf '%s\n' "\$*" >"$HOME/$a-args"
+printf '%s\n' "\${AMUX_NAME_TODO-}" >"$HOME/$a-name"
 stty -echo
 while IFS= read -r line; do
 	printf '%s\n' "\$line" >>"$HOME/$a-input"
@@ -123,18 +124,6 @@ state()
 }
 
 # Type a line into the agent the keys are on.
-# A TODO made with A, waiting for its first prompt. Prints its id.
-waiting_todo()
-{
-	python3 -c '
-import json, socket, sys
-s = socket.socket(socket.AF_UNIX)
-s.connect(sys.argv[1])
-s.sendall(json.dumps({"op": "add", "project_id": 1, "title": "指示待ち", "waiting": True}).encode() + b"\n")
-print(json.loads(s.makefile().readline())["todo"]["id"])
-' "$SOCKET"
-}
-
 titles()
 {
 	$TEST_AMUX_TODO list 1
@@ -236,11 +225,39 @@ for event in agent_start agent_settled; do
 done
 grep -q 7501 "$ext" || fail "the pi extension does not report its state with OSC 7501"
 
-# The first prompt has Pi's own model name a TODO made with A, and the
-# extension hands amux-todo the finished name. Later prompts ask nothing. It
-# asks with streamSimple, which routes a virtual model such as local/ds.
-id=$(waiting_todo)
-AMUX_TODO_ID=$id "$NODE" --input-type=module -e '
+wait_for 'screen | grep -q "pi  fix the bug"' "the header does not name pi"
+[ -z "$(cat "$HOME/pi-name")" ] || fail "a named TODO has Pi name it"
+
+# dsh-tui reports its state with OSC 7501. A named TODO opens it without
+# amux's plugin.
+keys C-]
+agent dsh-tui
+keys m
+wait_for 'screen | grep -q "新しい会話を始める"' "m does not show the dialog for dsh-tui"
+keys Enter
+wait_for '[ -f "$HOME/dsh-tui-args" ]' "新しい会話を始める did not start dsh-tui"
+grep -q -- "--patch" "$HOME/dsh-tui-args" &&
+	fail "a named TODO gives dsh-tui a patch: $(cat "$HOME/dsh-tui-args")"
+[ -z "$(cat "$HOME/dsh-tui-name")" ] || fail "a named TODO has dsh-tui name it"
+type_line working
+wait_for '[ "$(state dsh-tui)" = working ]' "dsh-tui's working did not set working"
+type_line blocked
+wait_for '[ "$(state dsh-tui)" = waiting ]' "dsh-tui's blocked did not set waiting"
+type_line done
+wait_for '[ "$(state dsh-tui)" = replied ]' "dsh-tui's done did not set replied"
+
+# A on the board opens a TODO waiting for its first prompt. With Pi, the
+# extension asks Pi's own model for a name with the prompt Pi took, and hands
+# amux-todo the finished name. It asks once, with streamSimple, which routes a
+# virtual model such as local/ds. A reply cut short by an error names nothing.
+keys C-]
+agent pi
+keys A
+wait_for '[ -n "$(cat "$HOME/pi-name" 2>/dev/null)" ]' "A did not have Pi name its TODO"
+cp "$(sed -n 's/.*-e \([^ ]*\).*/\1/p' "$HOME/pi-args")" "$DIR/pi-extension.mjs"
+pi_names()
+{
+	AMUX_NAME_TODO=$(cat "$HOME/pi-name") "$NODE" --input-type=module -e '
 const ext = await import(process.argv[1]);
 const handlers = {};
 ext.default({ on: (name, f) => { handlers[name] = f; } });
@@ -250,60 +267,64 @@ const ctx = {
 	modelRegistry: {
 		streamSimple: (model, context) => {
 			asked.push(context.messages[0].content[0].text);
-			return { result: async () => ({ stopReason: "stop", content: [{ type: "text", text: "列幅を直す" }] }) };
+			return { result: async () => JSON.parse(process.argv[2]) };
 		},
 	},
 };
-await handlers.input({ type: "input", text: "一覧の列幅がずれているので直してほしい", source: "interactive" }, ctx);
-await handlers.input({ type: "input", text: "もう一つ", source: "interactive" }, ctx);
+const start = (prompt) => handlers.before_agent_start({
+	type: "before_agent_start", messageType: "user", prompt,
+}, ctx);
+await start("一覧の列幅がずれているので直してほしい");
+await start("もう一つ");
 await new Promise((r) => setTimeout(r, 200));
 if (asked.length !== 1 || !asked[0].includes("列幅")) {
 	console.error("asked", asked);
 	process.exit(1);
 }
-' "$ext" >/dev/null || fail "the pi extension did not ask its model once with the first prompt"
+' "$DIR/pi-extension.mjs" "$1" >/dev/null
+}
+pi_names '{"stopReason": "error", "content": [{"type": "text", "text": "列幅"}]}' ||
+	fail "the pi extension did not ask its model once with the first prompt"
+sleep 0.5
+titles | grep -q "指示待ち" || fail "a reply cut short by an error named the TODO"
+pi_names '{"stopReason": "stop", "content": [{"type": "text", "text": "列幅を直す"}]}' ||
+	fail "the pi extension did not ask its model once with the first prompt"
 wait_for 'titles | grep -q "列幅を直す"' "the pi extension did not name the TODO"
 titles | grep -q "指示待ち" && fail "the TODO kept its placeholder name"
-wait_for 'screen | grep -q "pi  fix the bug"' "the header does not name pi"
 
-# dsh-tui reports its state with OSC 7501.
+# With dsh-tui, amux's plugin comes as a --patch overlay so the user's dsh
+# profile is left alone. The plugin hands amux-todo the title dsh-tui's own
+# model made for the session of the first prompt, and not the stand-in title
+# dsh makes when that model fails, nor another session's title.
 keys C-]
 agent dsh-tui
-keys m
-wait_for 'screen | grep -q "新しい会話を始める"' "m does not show the dialog for dsh-tui"
-keys Enter
-wait_for '[ -f "$HOME/dsh-tui-args" ]' "新しい会話を始める did not start dsh-tui"
-
-# dsh-tui runs with amux's plugin, given as a --patch overlay so the user's dsh
-# profile is left alone. The plugin hands amux-todo the title dsh-tui's own
-# model made, and not the stand-in title dsh makes when that model fails.
+keys A
+wait_for '[ -n "$(cat "$HOME/dsh-tui-name" 2>/dev/null)" ]' "A did not have dsh-tui name its TODO"
 patch=$(sed -n 's/^--patch \([^ ]*\).*/\1/p' "$HOME/dsh-tui-args")
 [ -n "$patch" ] && [ -f "$patch" ] ||
 	fail "dsh-tui is not given a patch: $(cat "$HOME/dsh-tui-args")"
 plugin=$(sed -n 's/^ *name: *"\(.*\)"$/\1/p' "$patch")
 [ -n "$plugin" ] && [ -f "$plugin" ] || fail "the patch names no plugin: $(cat "$patch")"
-id=$(waiting_todo)
-AMUX_TODO_ID=$id "$NODE" --input-type=module -e '
+AMUX_NAME_TODO=$(cat "$HOME/dsh-tui-name") "$NODE" --input-type=module -e '
 const plugin = await import(process.argv[1]);
 const handlers = {};
 plugin.apply({ on: (name, f) => { handlers[name] = f; } });
-const title = (text, kind) => handlers["session/event"]({}, {
-	type: "session/title",
-	data: { title: text, messageSeqs: [1], source: { kind } },
+const first = { id: "session-first" };
+const other = { id: "session-other" };
+const event = (session, type, data) => handlers["session/event"](session, { type, data });
+const title = (session, text, kind) => event(session, "session/title", {
+	title: text, messageSeqs: [1], source: { kind },
 });
-handlers["session/event"]({}, { type: "user/message", data: {} });
-title("一覧の列幅が", "fallback");
-title("テストを足す", "provider");
-title("別の名前", "provider");
+event(first, "user/message", { message: { role: "user" } });
+event(other, "user/message", { message: { role: "user" } });
+title(other, "別の会話の名前", "provider");
+title(first, "一覧の列幅が", "fallback");
+title(first, "テストを足す", "provider");
+title(first, "後の名前", "provider");
 ' "$plugin" || fail "the dsh-tui plugin failed"
 wait_for 'titles | grep -q "テストを足す"' "the dsh-tui plugin did not name the TODO"
-titles | grep -q "一覧の列幅が\|別の名前" && fail "the dsh-tui plugin named it from another title"
-type_line working
-wait_for '[ "$(state dsh-tui)" = working ]' "dsh-tui's working did not set working"
-type_line blocked
-wait_for '[ "$(state dsh-tui)" = waiting ]' "dsh-tui's blocked did not set waiting"
-type_line done
-wait_for '[ "$(state dsh-tui)" = replied ]' "dsh-tui's done did not set replied"
+titles | grep -q "別の会話の名前\|一覧の列幅が\|後の名前" &&
+	fail "the dsh-tui plugin named it from another title"
 
 # Claude Code still opens with its hooks.
 keys C-]
