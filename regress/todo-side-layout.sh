@@ -104,13 +104,14 @@ until [ -S "$SOCKET" ]; do
 	sleep 0.1
 	i=$((i + 1))
 done
-$TEST_AMUX_TODO add 1 "longtitle overflowing the first column by far" >/dev/null ||
-	fail "add failed"
+# The newest is on top: longtitle, then task 13 down to task 02.
 n=2
 while [ "$n" -le 13 ]; do
 	$TEST_AMUX_TODO add 1 "$(printf 'task %02d' "$n")" >/dev/null || fail "add failed"
 	n=$((n + 1))
 done
+$TEST_AMUX_TODO add 1 "longtitle overflowing the first column by far" >/dev/null ||
+	fail "add failed"
 
 $INNER new-session -d -s proj -x 80 -y 12 "exec sleep 100" || exit 1
 $INNER set -t proj @project_id 1 || exit 1
@@ -161,17 +162,17 @@ while [ "$n" -le 12 ]; do
 	keys j
 	n=$((n + 1))
 done
-wait_screen "task 13"
-# Space moves task 13 up to 作業中; the cursor stays at the bottom, on task 12,
-# and the board keeps it in view.
+wait_screen "task 02"
+# Space moves task 02 up to 作業中; the cursor goes with it and the board
+# keeps it in view.
 keys Space
-wait_list 1 '"title":"task 13","status":"doing"'
+wait_list 1 '"title":"task 02","status":"doing"'
 i=0
 until $OUTER capture-pane -ept outer | python3 -c '
 import re, sys
-# task 12 has a background colour set before it and not reset in between.
+# task 02 has a background colour set before it and not reset in between.
 def selected(l):
-    i = l.find("task 12")
+    i = l.find("task 02")
     if i < 0:
         return False
     codes = re.findall("\x1b\\[([0-9;]*)m", l[:i])
@@ -185,7 +186,7 @@ def selected(l):
     return bg
 sys.exit(0 if any(selected(l) for l in sys.stdin.read().splitlines()) else 1)
 '; do
-	[ "$i" -lt 40 ] || fail "the selected task 12 is not shown after Space"
+	[ "$i" -lt 40 ] || fail "the selected task 02 is not shown after Space"
 	sleep 0.05
 	i=$((i + 1))
 done

@@ -161,7 +161,10 @@ static int64_t	todo_card_ai_at(struct session *, struct todo_card *,
 static u_int	todo_items_count(struct todo_items *);
 static int
 todo_order_cmp(const void *pa, const void *pb);
-static void	todo_forget_selection(int64_t);
+static struct todo *
+todo_item_find(struct todo_items *items, int64_t id);
+static void
+todo_keep_selection(int64_t, struct todo_items *, struct todo_items *);
 static int
 todo_status_parse(const char *name, enum todo_status *status);
 static void	todo_update(int64_t, struct json_node *);
@@ -677,15 +680,21 @@ todo_order_cmp(const void *pa, const void *pb)
 	if (a->when != b->when)
 		return (a->when > b->when ? -1 : 1);
 	if (a->todo->id != b->todo->id)
-		return (a->todo->id < b->todo->id ? -1 : 1);
+		return (a->todo->id > b->todo->id ? -1 : 1);
 	return (0);
 }
 
-/* A change by hand keeps the cursor at its row, on the card now there. */
+/*
+ * Keep the cursor on the TODO a client chose when it stays on the board with
+ * the same status. A client that has not pressed a key keeps the cursor at its
+ * row, and a GitHub card is left to its own selection.
+ */
 static void
-todo_forget_selection(int64_t project_id)
+todo_keep_selection(int64_t project_id, struct todo_items *old,
+    struct todo_items *new)
 {
 	struct client	*c;
+	struct todo	*before, *after;
 	int64_t		 id;
 
 	TAILQ_FOREACH(c, &clients, entry) {
@@ -693,6 +702,16 @@ todo_forget_selection(int64_t project_id)
 			continue;
 		if (!todo_project_id(c->session, &id) || id != project_id)
 			continue;
+		if (!c->todo_sel_set ||
+		    c->todo_sel_kind != TODO_CARD_TODO)
+			continue;
+		if (c->todo_touched) {
+			before = todo_item_find(old, c->todo_sel_id);
+			after = todo_item_find(new, c->todo_sel_id);
+			if (before != NULL && after != NULL &&
+			    before->status == after->status)
+				continue;
+		}
 		c->todo_sel_set = 0;
 	}
 }
@@ -899,10 +918,23 @@ todo_ensure_session(int64_t project_id, const char *name, const char *dir)
 	return (s);
 }
 
+static struct todo *
+todo_item_find(struct todo_items *items, int64_t id)
+{
+	struct todo	*t;
+
+	TAILQ_FOREACH(t, items, entry) {
+		if (t->id == id)
+			return (t);
+	}
+	return (NULL);
+}
+
 static void
 todo_update(int64_t project_id, struct json_node *todos)
 {
 	struct todo_project	*p;
+	struct todo_items	 new_todos;
 	struct todo		*todo, *todo1;
 	struct json_node	*node;
 	const char		*title, *status;
@@ -910,12 +942,7 @@ todo_update(int64_t project_id, struct json_node *todos)
 	enum todo_status	 st;
 
 	p = todo_project_get(project_id);
-	TAILQ_FOREACH_SAFE(todo, &p->todos, entry, todo1) {
-		TAILQ_REMOVE(&p->todos, todo, entry);
-		free(todo->title);
-		free(todo);
-	}
-
+	TAILQ_INIT(&new_todos);
 	for (node = json_array_first(todos); node != NULL;
 	    node = json_array_next(node)) {
 		if (json_find_number(node, "id", &id, NULL) != 0)
@@ -931,13 +958,19 @@ todo_update(int64_t project_id, struct json_node *todos)
 		todo->id = id;
 		todo->title = json_decode_string(title);
 		todo->status = st;
-		TAILQ_INSERT_TAIL(&p->todos, todo, entry);
+		TAILQ_INSERT_TAIL(&new_todos, todo, entry);
 	}
+	todo_keep_selection(project_id, &p->todos, &new_todos);
+	TAILQ_FOREACH_SAFE(todo, &p->todos, entry, todo1) {
+		TAILQ_REMOVE(&p->todos, todo, entry);
+		free(todo->title);
+		free(todo);
+	}
+	TAILQ_CONCAT(&p->todos, &new_todos, entry);
 	p->has_todos = 1;
 	todo_sort_todos(todo_project_session(project_id), p);
 	schedule_todos_changed(project_id);
 	todo_close_project(project_id);
-	todo_forget_selection(project_id);
 	todo_quick_open(project_id);
 	todo_redraw(project_id, 0);
 }
@@ -1386,15 +1419,16 @@ todo_cycle(struct client *c)
 {
 	struct todo		*t;
 	struct todo_project	*p;
-	enum todo_status	 status;
+	enum todo_status	 from, status;
 	int64_t			 project_id;
-	int			 have_project;
+	int			 have_project, follow;
 
 	t = todo_selected(c);
 	if (t == NULL)
 		return;
 
-	switch (t->status) {
+	from = t->status;
+	switch (from) {
 	case TODO_STATUS_TODO:
 		status = TODO_STATUS_DOING;
 		break;
@@ -1407,10 +1441,16 @@ todo_cycle(struct client *c)
 	}
 	t->status = status;
 	todo_send_status(t->id, status);
+	follow = (from == TODO_STATUS_TODO && status == TODO_STATUS_DOING);
+	/* Save while the cursor is on the card, to follow it after the sort. */
+	if (follow)
+		todo_sel_save(c);
 	have_project = todo_project_id(c->session, &project_id);
 	if (have_project && (p = todo_find_project(project_id)) != NULL)
 		todo_sort_todos(c->session, p);
 	todo_clamp_selection(c);
+	if (follow)
+		todo_sel_follow(c);
 	todo_sel_save(c);
 	if (have_project)
 		todo_redraw(project_id, 0);
@@ -1512,6 +1552,7 @@ todo_session_changed(__unused const char *name, struct event_payload *ep,
 	if ((c = event_payload_get_client(ep, "client")) == NULL)
 		return;
 	c->todo_sel_set = 0;
+	c->todo_touched = 0;
 	c->todo_quick_set = 0;
 	/* Settings are not per project: taking one off keeps them open. */
 	if (c->todo_mode != TODO_MODE_SETTINGS)
@@ -1834,6 +1875,7 @@ cmd_todo_exec(struct cmd *self, struct cmdq_item *item)
 		return (api_exec(item, "todo", args));
 	if (c == NULL || c->session == NULL)
 		return (CMD_RETURN_NORMAL);
+	c->todo_touched = 1;
 	if (strcmp(action, "down") == 0)
 		todo_move(c, 0, 1);
 	else if (strcmp(action, "up") == 0)

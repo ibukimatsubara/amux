@@ -2404,6 +2404,7 @@ struct client {
 	int			 todo_sel_set;
 	int			 todo_sel_kind;
 	int64_t			 todo_sel_id;
+	int			 todo_touched;
 	u_int			 todo_window;
 	enum todo_mode		 todo_mode;
 	int			 todo_quick_set;
