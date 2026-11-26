@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Status {
     Todo,
@@ -1071,8 +1071,10 @@ fn handle_connection(
                     } else {
                         let updated = match guard.todos.get_mut(&id) {
                             Some(todo) => {
-                                todo.status = status;
-                                todo.updated_at = now();
+                                if todo.status != status {
+                                    todo.status = status;
+                                    todo.updated_at = now();
+                                }
                                 Some(todo.clone())
                             }
                             None => None,

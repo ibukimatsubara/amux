@@ -88,6 +88,8 @@ struct todo {
 	int64_t			 id;
 	char			*title;
 	enum todo_status	 status;
+	time_t			 updated_at;	/* when the status was last set */
+	int			 hidden;		/* a done TODO off the board */
 
 	TAILQ_ENTRY(todo)	 entry;
 };
@@ -156,6 +158,8 @@ struct todo_settings {
 	u_int		width_percent;
 	enum todo_agent	agent;
 	char		*theme;	/* NULL is the terminal theme */
+	u_int		done_hours;	/* 0: never hide by time */
+	u_int		done_limit;	/* 0: show every done TODO */
 };
 
 extern struct todo_projects	 todo_projects;
@@ -284,6 +288,8 @@ u_int	todo_card_block_height(struct session *, u_int);
 struct todo *todo_item_at(struct todo_items *, u_int);
 
 void	todo_sort_todos(struct session *, struct todo_project *);
+
+void	todo_sort_all(void);
 
 struct todo_project *todo_find_project_dir(const char *);
 
