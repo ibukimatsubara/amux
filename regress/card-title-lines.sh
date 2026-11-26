@@ -200,7 +200,7 @@ kill "$TODO_PID" 2>/dev/null
 wait "$TODO_PID" 2>/dev/null
 $TEST_AMUX_TODO serve &
 TODO_PID=$!
-wait_for '[ -S "$SOCKET" ]' "amux-todo did not start again"
+wait_for '$TEST_AMUX_TODO list 1 >/dev/null 2>&1' "amux-todo did not start again"
 $TEST_AMUX_TODO list 1 2>/dev/null | grep -q aaaaaaaaaa ||
 	$TEST_AMUX_TODO add 1 \
 	"aaaaaaaaaa bbbbbbbbbb cccccccccc dddddddddd eeeeeeeeee ffffffffff gggggggggg" \
