@@ -52,7 +52,8 @@ const char *todo_action_names[TODO_ACTION_COUNT] = {
 	"project_previous",
 	"project_next",
 	"quit",
-	"settings"
+	"settings",
+	"browse"
 };
 
 const char *todo_action_defaults[TODO_ACTION_COUNT][TODO_KEYS_MAX] = {
@@ -70,7 +71,8 @@ const char *todo_action_defaults[TODO_ACTION_COUNT][TODO_KEYS_MAX] = {
 	{ "[" },
 	{ "]" },
 	{ "q" },
-	{ "," }
+	{ "," },
+	{ "o" }
 };
 
 const char *todo_agent_names[TODO_AGENT_COUNT] = {
@@ -1780,6 +1782,32 @@ todo_action(struct client *c, const char *action)
 	github_action(project_id, card.number, action);
 }
 
+/* Open the GitHub page of the selected Issue or PR card in the browser. */
+static void
+todo_browse(struct client *c)
+{
+	struct github_card	 card;
+	const char		*repo;
+	char			*url, *argv[2];
+	int64_t			 project_id;
+
+	if (!todo_selected_github(c, &card, &project_id))
+		return;
+	if ((repo = github_repo(project_id)) == NULL)
+		return;
+	xasprintf(&url, "https://github.com/%s/%s/%lld", repo,
+	    card.is_pr ? "pull" : "issues", (long long)card.number);
+#ifdef __APPLE__
+	argv[0] = (char *)"open";
+#else
+	argv[0] = (char *)"xdg-open";
+#endif
+	argv[1] = url;
+	job_run(NULL, 2, argv, NULL, c->session, NULL, NULL, NULL, NULL, NULL,
+	    JOB_NOWAIT, -1, -1);
+	free(url);
+}
+
 static enum cmd_retval
 cmd_todo_exec(struct cmd *self, struct cmdq_item *item)
 {
@@ -1823,6 +1851,8 @@ cmd_todo_exec(struct cmd *self, struct cmdq_item *item)
 		server_client_detach(c, MSG_DETACH);
 	else if (strcmp(action, "settings") == 0)
 		todo_settings_open(c);
+	else if (strcmp(action, "browse") == 0)
+		todo_browse(c);
 	else if (strcmp(action, "new") == 0)
 		todo_new(c, item, 0);
 	else if (strcmp(action, "shell") == 0)
