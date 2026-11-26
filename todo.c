@@ -504,7 +504,7 @@ todo_clamp_offset(struct client *c, struct session *s, u_int count,
 		return;
 	used = 0;
 	for (i = c->todo_offset; i < count; i++) {
-		used += todo_card_block_height(s, i);
+		used += todo_card_block_height(c, s, i);
 		if (i + 1 == count && used != 0)
 			used--;
 		/* Too tall to move back; skip the rest of the tail. */
@@ -512,7 +512,7 @@ todo_clamp_offset(struct client *c, struct session *s, u_int count,
 			return;
 	}
 	while (c->todo_offset > 0) {
-		height = todo_card_block_height(s, c->todo_offset - 1);
+		height = todo_card_block_height(c, s, c->todo_offset - 1);
 		if (used + height > visible)
 			break;
 		used += height;
