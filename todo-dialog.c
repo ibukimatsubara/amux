@@ -225,14 +225,17 @@ todo_dialog_entries(struct session *s, struct todo_card *card,
 	return (n);
 }
 
-/* A conversation's row: how long ago, its title and an open one's state. */
+/*
+ * A conversation's row: how long ago, its title, then for an open one who
+ * started it and its state. Only the title is cut to fit.
+ */
 static char *
 todo_dialog_entry_text(struct todo_dialog_entry *e, u_int width)
 {
 	struct options	*oo = (e->wl != NULL) ? e->wl->window->options : NULL;
 	const char	*title = "Claude Code", *state = "", *value, *agent;
-	const char	*started = NULL;
-	char		*ago, *cut, *out, *by = NULL;
+	const char	*by = NULL;
+	char		*ago, *cut, *out, *tail;
 	u_int		 used, i;
 
 	if (e->conv != NULL && e->conv->title != NULL &&
@@ -261,24 +264,16 @@ todo_dialog_entry_text(struct todo_dialog_entry *e, u_int width)
 			state = "✓返答済み";
 	}
 	ago = todo_ago(e->at);
-	if (oo != NULL && options_get_only(oo, "@started_by") != NULL) {
-		started = options_get_string(oo, "@started_by");
-		if (*started != '\0')
-			xasprintf(&by, "by %s", started);
-	}
-	/* Cut the title, not who started it or the state after it, to fit. */
-	used = utf8_cstrwidth(ago) + 2;
-	if (by != NULL)
-		used += 2 + utf8_cstrwidth(by);
-	if (*state != '\0')
-		used += 2 + utf8_cstrwidth(state);
+	if (oo != NULL && options_get_only(oo, "@started_by") != NULL)
+		by = options_get_string(oo, "@started_by");
+	xasprintf(&tail, "%s%s%s%s", by != NULL ? "  by " : "",
+	    by != NULL ? by : "", *state != '\0' ? "  " : "", state);
+	used = utf8_cstrwidth(ago) + 2 + utf8_cstrwidth(tail);
 	cut = todo_cut(title, width > used ? width - used : 0);
-	xasprintf(&out, "%s  %s%s%s%s%s", ago, cut,
-	    by != NULL ? "  " : "", by != NULL ? by : "",
-	    *state != '\0' ? "  " : "", state);
+	xasprintf(&out, "%s  %s%s", ago, cut, tail);
 	free(cut);
 	free(ago);
-	free(by);
+	free(tail);
 	return (out);
 }
 

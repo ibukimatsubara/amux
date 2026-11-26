@@ -772,7 +772,6 @@ todo_api_session_start(struct cmdq_item *item, struct api_call *call)
 	oo = wl->window->options;
 	options_set_string(oo, "@ai_state", 0, "working");
 	window_ai_state_changed(oo, s, wl->window, NULL, "working", 1);
-	/* Who started it, for the card's conversation row in the dialog. */
 	if (by == NULL || *by == '\0')
 		by = "CLI";
 	options_set_string(oo, "@started_by", 0, "%s", by);
