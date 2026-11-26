@@ -230,9 +230,9 @@ wait_for 'screen | grep -q "my todo"' "the TODO is not shown"
 ISSUE_TAIL="プロジェクトのフォルダ: ~/proj
 worktreeを切って実装を行う"
 
-# Claude Code on Issue #53.
+# Claude Code on Issue #53, at the bottom: the larger number is on top.
 agent claude
-keys l Enter
+keys l j j j Enter
 check claude claude "対象: o/r の Issue #53
 タイトル: the dialog
 URL: https://github.com/o/r/issues/53
@@ -245,7 +245,7 @@ printf 'model = "x"\ndeveloper_instructions = "keep the user rule"\n\n[tui]\nfoo
     >"$HOME/.codex/config.toml"
 keys C-]
 agent codex
-keys j Enter
+keys k Enter
 check codex codex "対象: o/r の Issue #54
 タイトル: the cli
 URL: https://github.com/o/r/issues/54
@@ -256,7 +256,7 @@ told codex codex | grep -qF '"keep the user rule\n\n対象: o/r の Issue #54' |
 # Pi on Issue #55.
 keys C-]
 agent pi
-keys j Enter
+keys k Enter
 check pi pi "対象: o/r の Issue #55
 タイトル: the bug
 URL: https://github.com/o/r/issues/55
@@ -265,7 +265,7 @@ $ISSUE_TAIL"
 # dsh-tui on Issue #56, after its default first sentence.
 keys C-]
 agent dsh-tui
-keys j Enter
+keys k Enter
 check dsh-tui persona "You are a coding agent.
 対象: o/r の Issue #56
 URL: https://github.com/o/r/issues/56
