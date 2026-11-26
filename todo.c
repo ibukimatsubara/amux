@@ -119,6 +119,9 @@ static struct event		 todo_retry;
 
 static struct event		 todo_reshow_timer;
 
+/* Set while the board unlinks a window itself, not because it closed. */
+static int			 todo_unlinking;
+
 struct event		 todo_spin_timer;
 
 static int			 todo_fd = -1;
@@ -251,6 +254,13 @@ todo_schedule_retry(void)
 	struct timeval	tv = { .tv_sec = 1 };
 
 	evtimer_add(&todo_retry, &tv);
+}
+
+/* An unlink the board makes itself is not a card window that closed. */
+void
+todo_set_unlinking(int unlinking)
+{
+	todo_unlinking = unlinking;
 }
 
 static void
@@ -1179,6 +1189,57 @@ todo_item_find(struct todo_items *items, int64_t id)
 	return (NULL);
 }
 
+/*
+ * A TODO that moved into a project takes the window the home had for it.
+ * Until the project has a session, it stays on the home.
+ */
+static void
+todo_move_windows(int64_t project_id, struct todo_items *todos)
+{
+	struct session		*home = todo_home_session(), *s;
+	struct winlink		*wl, *wl1;
+	struct todo_card	 card;
+	struct client		*c;
+	const char		*value;
+	int			 used;
+
+	if (project_id < 1 || home == NULL)
+		return;
+	if ((s = todo_project_session(project_id)) == NULL)
+		return;
+	RB_FOREACH_SAFE(wl, winlinks, &home->windows, wl1) {
+		if (!todo_window_card(wl->window, &card) ||
+		    card.kind != TODO_CARD_TODO)
+			continue;
+		if (options_get_only(wl->window->options,
+		    "@card_project") == NULL)
+			continue;
+		value = options_get_string(wl->window->options,
+		    "@card_project");
+		if (strtoll(value, NULL, 10) != 0)
+			continue;
+		if (todo_item_find(todos, card.id) == NULL)
+			continue;
+		if (todo_link_window(s, wl) == NULL)
+			continue;
+		options_set_string(wl->window->options, "@card_project", 0,
+		    "%lld", (long long)project_id);
+		used = (wl == home->curw);
+		TAILQ_FOREACH(c, &clients, entry) {
+			if ((c->flags & CLIENT_TODO_WINDOW) &&
+			    c->todo_window == wl->window->id) {
+				used = 1;
+				break;
+			}
+		}
+		if (used)
+			continue;
+		todo_set_unlinking(1);
+		server_unlink_window(home, wl);
+		todo_set_unlinking(0);
+	}
+}
+
 static void
 todo_update(int64_t project_id, struct json_node *todos)
 {
@@ -1217,6 +1278,7 @@ todo_update(int64_t project_id, struct json_node *todos)
 	}
 	TAILQ_CONCAT(&p->todos, &new_todos, entry);
 	p->has_todos = 1;
+	todo_move_windows(project_id, &p->todos);
 	todo_sort_todos(project_id == 0 ? todo_home_session() :
 	    todo_project_session(project_id), p);
 	schedule_todos_changed(project_id);
@@ -1833,6 +1895,44 @@ todo_session_changed(__unused const char *name, struct event_payload *ep,
 	todo_show(c);
 }
 
+/* Let go of the home's windows of a project whose session has gone. */
+static void
+todo_unlink_closed(struct session *home)
+{
+	struct winlink		*wl, *wl1;
+	struct client		*c;
+	const char		*value;
+	int64_t			 project_id;
+	int			 used;
+
+	if (home == NULL)
+		return;
+	RB_FOREACH_SAFE(wl, winlinks, &home->windows, wl1) {
+		if (options_get_only(wl->window->options,
+		    "@card_project") == NULL)
+			continue;
+		value = options_get_string(wl->window->options,
+		    "@card_project");
+		project_id = strtoll(value, NULL, 10);
+		if (project_id < 1 ||
+		    todo_project_session(project_id) != NULL)
+			continue;
+		used = 0;
+		TAILQ_FOREACH(c, &clients, entry) {
+			if ((c->flags & CLIENT_TODO_WINDOW) &&
+			    c->todo_window == wl->window->id) {
+				used = 1;
+				break;
+			}
+		}
+		if (used)
+			continue;
+		todo_set_unlinking(1);
+		server_unlink_window(home, wl);
+		todo_set_unlinking(0);
+	}
+}
+
 static void
 todo_reshow_callback(__unused int fd, __unused short events,
     __unused void *data)
@@ -1851,6 +1951,7 @@ todo_reshow_callback(__unused int fd, __unused short events,
 		github_cards_resort(project_id);
 	}
 	todo_home_sort();
+	todo_unlink_closed(todo_home_session());
 
 	TAILQ_FOREACH(c, &clients, entry) {
 		if (c->session != NULL)
@@ -1869,6 +1970,8 @@ todo_reshow_soon(__unused const char *name,
 {
 	struct timeval	tv = { 0 };
 
+	if (todo_unlinking)
+		return;
 	evtimer_add(&todo_reshow_timer, &tv);
 }
 
@@ -1918,9 +2021,21 @@ todo_new(struct client *c, struct cmdq_item *item, int shell)
 static void
 todo_back(struct client *c)
 {
+	struct window	*w;
+	const char	*value;
+	int64_t		 project_id = 0;
+
+	if ((c->flags & CLIENT_TODO_WINDOW) &&
+	    (w = window_find_by_id(c->todo_window)) != NULL &&
+	    options_get_only(w->options, "@card_project") != NULL) {
+		value = options_get_string(w->options, "@card_project");
+		project_id = strtoll(value, NULL, 10);
+	}
 	c->flags &= ~CLIENT_TODO_WINDOW;
 	c->flags |= CLIENT_REDRAWSTATUS;
 	todo_close_gone(c->session);
+	if (project_id >= 1)
+		todo_close_gone(todo_project_session(project_id));
 	todo_show_card(c);
 }
 
@@ -1954,9 +2069,7 @@ todo_prompt_add(struct client *c)
 
 	add = xmalloc(sizeof *add);
 	add->project_id = project_id;
-	/* A non-breaking space keeps the home prompt's last space on screen. */
-	status_prompt_set(c, NULL, todo_is_home(c->session) ?
-	    "Title: \xc2\xa0" : "Title: ", NULL, todo_add_callback,
+	status_prompt_set(c, NULL, "Title: ", NULL, todo_add_callback,
 	    todo_add_free, add, 0, PROMPT_TYPE_COMMAND);
 }
 
@@ -2067,19 +2180,13 @@ todo_switch_project(struct client *c, int delta)
 		server_client_set_session(c, to);
 }
 
-/* Move a TODO of no project into a project, with its open windows. */
+/* Move a TODO of no project into a project; its windows follow the lists. */
 void
 todo_move_project(struct client *c, struct todo_card *card, int64_t project_id)
 {
 	struct todo_project	*from, *to;
 	struct session		*home = todo_home_session(), *s;
 	struct todo		*t;
-	struct winlink		*wl, *wl1;
-	struct todo_card	 window_card;
-	struct client		*c1;
-	const char		*value;
-	char			*cause = NULL;
-	int			 keep;
 
 	if (card->kind != TODO_CARD_TODO || project_id < 1)
 		return;
@@ -2095,39 +2202,6 @@ todo_move_project(struct client *c, struct todo_card *card, int64_t project_id)
 	todo_send("{\"op\":\"set_project\",\"id\":%lld,\"project_id\":"
 	    "%lld}\n", (long long)card->id, (long long)project_id);
 
-	if (home != NULL) {
-		RB_FOREACH_SAFE(wl, winlinks, &home->windows, wl1) {
-			if (!todo_window_card(wl->window, &window_card) ||
-			    window_card.kind != TODO_CARD_TODO ||
-			    window_card.id != card->id)
-				continue;
-			if (options_get_only(wl->window->options,
-			    "@card_project") == NULL)
-				continue;
-			value = options_get_string(wl->window->options,
-			    "@card_project");
-			if (strtoll(value, NULL, 10) != 0)
-				continue;
-			options_set_string(wl->window->options, "@card_project",
-			    0, "%lld", (long long)project_id);
-			if (s != NULL) {
-				server_link_window(home, wl, s, -1, 0, 0,
-				    &cause);
-				free(cause);
-				cause = NULL;
-			}
-			keep = (wl == home->curw);
-			TAILQ_FOREACH(c1, &clients, entry) {
-				if ((c1->flags & CLIENT_TODO_WINDOW) &&
-				    c1->todo_window == wl->window->id) {
-					keep = 1;
-					break;
-				}
-			}
-			if (!keep)
-				session_detach(home, wl);
-		}
-	}
 	if (c != NULL && c->todo_sel_set && c->todo_sel_project == 0 &&
 	    c->todo_sel_kind == TODO_CARD_TODO && c->todo_sel_id == card->id)
 		c->todo_sel_set = 0;

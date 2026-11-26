@@ -254,6 +254,8 @@ void	todo_clamp_offset(struct client *, struct session *, u_int,
 
 void	todo_redraw(int64_t, int);
 
+void	todo_set_unlinking(int);
+
 void	todo_spin_callback(int, short, void *);
 
 const struct todo_state_info *

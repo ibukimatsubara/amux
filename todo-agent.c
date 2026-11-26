@@ -281,7 +281,9 @@ todo_unlink_stale(struct client *c)
 		if (wl->window == cur &&
 		    todo_project_session(project_id) != NULL)
 			continue;
-		session_detach(s, wl);
+		todo_set_unlinking(1);
+		server_unlink_window(s, wl);
+		todo_set_unlinking(0);
 	}
 }
 
@@ -1081,6 +1083,7 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			todo_sort_todos(s, p);
 		github_cards_resort(project_id);
 	}
+	todo_home_sort();
 	server_redraw_session_group(s);
 	return (wl);
 }

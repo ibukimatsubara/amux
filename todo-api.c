@@ -336,7 +336,7 @@ todo_api_add_todo(struct api_call *call, struct todo_project *p,
 {
 	static const char	*statuses[] = { "todo", "implementing", "done" };
 	struct evbuffer		*evb = call->json;
-	struct session		*s = todo_project_session(p->project_id);
+	struct session		*s;
 	struct winlink		*wl = NULL;
 	struct todo_card	 card;
 	const char		*status;
@@ -345,11 +345,18 @@ todo_api_add_todo(struct api_call *call, struct todo_project *p,
 	card.id = t->id;
 	if ((status = schedule_todo_state(p->project_id, t->id)) == NULL)
 		status = statuses[t->status];
+	if (p->project_id == 0)
+		s = todo_home_session();
+	else
+		s = todo_project_session(p->project_id);
 	if (s != NULL)
 		wl = todo_card_ai_window(s, &card, NULL);
 	evbuffer_add_printf(evb, "{\"id\":\"%lld\",\"project\":",
 	    (long long)t->id);
-	todo_api_add_project(evb, p, 0);
+	if (p->name != NULL)
+		todo_api_add_project(evb, p, 0);
+	else
+		evbuffer_add(evb, "null", 4);
 	evbuffer_add(evb, ",\"title\":", 9);
 	api_string(evb, t->title);
 	evbuffer_add_printf(evb, ",\"board\":{\"column\":\"todo\","
@@ -359,7 +366,7 @@ todo_api_add_todo(struct api_call *call, struct todo_project *p,
 		todo_api_add_sessions(evb, s, &card, NULL);
 	evbuffer_add(evb, "}", 1);
 	todo_api_add_text(call->text, "%lld\t%s\t%s\t%s", (long long)t->id,
-	    p->name, status, t->title);
+	    p->name != NULL ? p->name : "-", status, t->title);
 }
 
 static void
@@ -467,9 +474,13 @@ todo_api_list(struct cmdq_item *item, struct api_call *call,
 		return;
 	evbuffer_add(call->json, "{\"items\":[", 10);
 	RB_FOREACH(p, todo_projects, &todo_projects) {
-		if (p->name == NULL || p->dir == NULL ||
-		    (only != NULL && p != only))
-			continue;
+		if (only != NULL) {
+			if (p != only)
+				continue;
+		} else if (p->name == NULL || p->dir == NULL) {
+			if (kind != TODO_CARD_TODO || p->project_id != 0)
+				continue;
+		}
 		s = todo_project_session(p->project_id);
 		if (kind == TODO_CARD_TODO) {
 			TAILQ_FOREACH(t, &p->todos, entry) {
@@ -598,8 +609,10 @@ todo_api_todo_show(struct cmdq_item *item, struct api_call *call)
 	id = strtonum(value, 1, LLONG_MAX, &errstr);
 	if (errstr == NULL) {
 		RB_FOREACH(p, todo_projects, &todo_projects) {
-			if (p->name == NULL || p->dir == NULL)
-				continue;
+			if (p->name == NULL || p->dir == NULL) {
+				if (p->project_id != 0)
+					continue;
+			}
 			TAILQ_FOREACH(t, &p->todos, entry) {
 				if (t->id == id) {
 					todo_api_add_todo(call, p, t, 1);
@@ -619,9 +632,18 @@ todo_api_todo_add(struct cmdq_item *item, struct api_call *call)
 	const char		*title = api_get(call, "TITLE");
 	int64_t			 project_id = 0;
 
+	if (title == NULL || *title == '\0') {
+		api_error(item, call, "invalid_argument", "title is empty");
+		return;
+	}
 	if (api_get(call, "--project") != NULL &&
 	    (p = todo_api_project(item, call)) == NULL)
 		return;
+	if (todo_event == NULL) {
+		api_error(item, call, "unexpected",
+		    "amux-todo is not connected");
+		return;
+	}
 	if (p != NULL)
 		project_id = p->project_id;
 	todo_add(project_id, title);
