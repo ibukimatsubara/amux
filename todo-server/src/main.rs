@@ -1122,8 +1122,10 @@ fn handle_connection(
                 let spawn = {
                     let mut guard = state.lock().unwrap();
                     match guard.todos.get(&id) {
+                        // A finished title from Pi or dsh-tui still names it
+                        // after an earlier naming call failed.
                         Some(todo) if todo.title == WAITING_TITLE => {
-                            guard.received_prompt.insert(id)
+                            guard.received_prompt.insert(id) || !title.is_empty()
                         }
                         _ => false,
                     }
