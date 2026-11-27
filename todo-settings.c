@@ -145,6 +145,7 @@ static const struct todo_key_row {
 	{ "操作画面を開く", TODO_ACTION_MENU, NULL },
 	{ "TODO を足す", TODO_ACTION_ADD, NULL },
 	{ "設定を開く", TODO_ACTION_SETTINGS, NULL },
+	{ "GitHub を読み込み直す", TODO_ACTION_REFRESH, NULL },
 	{ "プロジェクトを開く", TODO_ACTION_PROJECT, NULL },
 	{ "前のプロジェクト", TODO_ACTION_PROJECT_PREVIOUS, NULL },
 	{ "次のプロジェクト", TODO_ACTION_PROJECT_NEXT, NULL },
