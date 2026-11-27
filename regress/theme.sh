@@ -198,10 +198,10 @@ esc_line()
 heading=$(screen | grep "承認済み" | head -1)
 [ "$(printf '%s' "$heading" | grep -o '│' | wc -l)" -ge 4 ] ||
 	fail "the columns are not split by vertical lines: $heading"
-screen | grep -q '[┌┐└┘]' && fail "the board still draws boxes"
+screen | grep -q '[┌└]' && fail "the board still draws boxes"
 
 # A line under the project row and one over the status line.
-[ "$(screen | grep -c '^─\{20,\}')" -ge 2 ] ||
+[ "$(screen | grep -c '^[┬┴]─\{20,\}')" -ge 2 ] ||
 	fail "there are no lines under the project row and over the status line"
 
 # The project row shows numbered tabs; the current one has a background and

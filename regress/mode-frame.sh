@@ -257,11 +257,39 @@ last_line()
 	screen | tail -1
 }
 
+# The screen columns of the characters $2 on the first line matching $1, and
+# the last of them, as "0 16 32 ┐".
+marks()
+{
+	screen | python3 -c '
+import re, sys, unicodedata
+pattern, chars = sys.argv[1:3]
+line = next((l for l in sys.stdin.read().split("\n") if re.search(pattern, l)), "")
+x, at, last = 0, [], "none"
+for c in line:
+    if c in chars:
+        at.append(x)
+        last = c
+    x += 2 if unicodedata.east_asian_width(c) in "WF" else 1
+print(*at, last)
+' "$1" "$2"
+}
+
 HEAD='TODO.*承認済み'
 
 # The board: the selected column is outlined and its heading is accented, the
 # line to the agent pane is not, and a line runs down the left edge.
 screen | grep -q "^│TODO" || fail "there is no line down the left edge"
+
+# The lines over and under the board join the column lines and the line to
+# the agent pane: no half-cell gap where they meet.
+BARS=$(marks "$HEAD" '│' | sed 's/ │$//')
+[ "$(marks '^[─┬]' '┬┐┼')" = "$BARS ┐" ] ||
+	fail "the line over the board does not join the column lines: $(marks '^[─┬]' '┬┐┼') (bars at $BARS)"
+[ "$(marks '^[─┴]' '┴┘┼')" = "$BARS ┘" ] ||
+	fail "the line under the board does not join the column lines: $(marks '^[─┴]' '┴┘┼') (bars at $BARS)"
+screen | grep -q '[┌└]' && fail "the board is boxed on the left"
+
 [ "$(bar_fg "$HEAD" 1)" = "$ACCENT" ] ||
 	fail "the left line of the selected column is not accented"
 [ "$(fg_of "$HEAD" TODO)" = "$ACCENT" ] ||
@@ -274,7 +302,7 @@ screen | grep -q "^│TODO" || fail "there is no line down the left edge"
 	fail "a heading that is not selected is accented"
 [ "$(bar_fg "$HEAD" 5)" = "$ACCENT" ] &&
 	fail "the line to the agent pane is accented on the board"
-[ "$(char_fg '^─' 4)" = "$ACCENT" ] ||
+[ "$(char_fg '^┬' 4)" = "$ACCENT" ] ||
 	fail "the line over the selected column is not accented"
 
 # The column lines run down to the bottom line, also under the last card.
@@ -282,7 +310,7 @@ EMPTY='^│ +│ +│ +│ +│'
 screen | grep -Eq "$EMPTY" || fail "the column lines stop under the last card"
 [ "$(bar_fg "$EMPTY" 1)" = "$ACCENT" ] ||
 	fail "the outline stops under the last card"
-[ "$(char_fg '^─' 100)" = "$ACCENT" ] &&
+[ "$(char_fg '^┬' 100)" = "$ACCENT" ] &&
 	fail "the line over the other columns is accented"
 
 # The status line starts with the board label and the keys of the board.
@@ -322,8 +350,12 @@ last_line | grep -q "Enter 会話" && fail "the board keys are shown in the pane
 	fail "the column lines are accented in the pane"
 [ "$(fg_of 'claude  fix the bug' 'claude')" = "$ACCENT" ] ||
 	fail "the agent pane header is not accented in the pane"
-[ "$(char_fg '^─' 4)" = "$ACCENT" ] &&
+[ "$(char_fg '^┬' 4)" = "$ACCENT" ] &&
 	fail "the line over the columns is accented in the pane"
+
+# The header line over the agent pane goes on from the line over the board.
+[ "$(marks '^[─┬]' '┬┐┼')" = "$BARS ┬" ] ||
+	fail "the line over the board does not join the agent pane header: $(marks '^[─┬]' '┬┐┼')"
 
 # Back on the board, at once.
 keys C-]
