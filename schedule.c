@@ -147,6 +147,7 @@ static struct event	 schedule_save_timer;
 
 static void	schedule_free_schedules(void);
 static void	schedule_load(void);
+static void	schedule_reload(void);
 static void	schedule_timer_callback(int, short, void *);
 static void	schedule_set_timer(struct schedule *);
 static void	schedule_pi_models_start(void);
@@ -1392,8 +1393,9 @@ schedule_todo_failure(int64_t project_id, int64_t number)
 	return (schedule_state(project_id, SCHEDULE_CARD_TODO, number, 1));
 }
 
-void
-schedule_reload_settings(void)
+/* Read schedules.json again, as after saving a schedule. */
+static void
+schedule_reload(void)
 {
 	u_int	i;
 
@@ -1408,6 +1410,18 @@ schedule_reload_settings(void)
 		    &schedules[i]);
 		schedule_set_timer(&schedules[i]);
 	}
+}
+
+/*
+ * At startup and reload-settings, also read the agents' model lists again.
+ * Saving a schedule does not: pi takes most of a second to list them.
+ */
+void
+schedule_reload_settings(void)
+{
+	if (!schedule_started)
+		return;
+	schedule_reload();
 	schedule_codex_models_load();
 	schedule_pi_models_start();
 }
@@ -1559,7 +1573,7 @@ schedule_save_callback(__unused int fd, __unused short events,
 		json_destroy_node(root);
 		free(path);
 		todo_settings_message("schedules.json changed; not saved");
-		schedule_reload_settings();
+		schedule_reload();
 		return;
 	}
 	if (changed) {
@@ -1835,14 +1849,14 @@ schedule_set_json(u_int i, const char *json, char **error)
 	if (node == NULL ||
 	    json_find_string(node, "name", &value, NULL) != 0) {
 		*error = xstrdup("schedules.json changed; not saved");
-		schedule_reload_settings();
+		schedule_reload();
 		goto fail;
 	}
 	name = json_decode_string(value);
 	if (strcmp(name, schedules[i].name) != 0) {
 		free(name);
 		*error = xstrdup("schedules.json changed; not saved");
-		schedule_reload_settings();
+		schedule_reload();
 		goto fail;
 	}
 	free(name);
@@ -1851,7 +1865,7 @@ schedule_set_json(u_int i, const char *json, char **error)
 	if (schedule_edit_save(root, error) != 0)
 		goto fail;
 	json_destroy_node(root);
-	schedule_reload_settings();
+	schedule_reload();
 	return (0);
 
 fail:
@@ -1892,7 +1906,7 @@ schedule_add_json(const char *json, char **error)
 	if (schedule_edit_save(root, error) != 0)
 		goto fail;
 	json_destroy_node(root);
-	schedule_reload_settings();
+	schedule_reload();
 	return (0);
 
 fail:
@@ -2181,7 +2195,7 @@ schedule_api_save(struct cmdq_item *item, struct api_call *call,
 	free(path);
 	if (error != 0)
 		return (-1);
-	schedule_reload_settings();
+	schedule_reload();
 	return (0);
 }
 
