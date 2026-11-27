@@ -4,6 +4,7 @@
 
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 
 #include <errno.h>
 #include <event.h>
@@ -16,6 +17,7 @@
 #include <unistd.h>
 
 #include "tmux.h"
+#include "todo.h"
 
 enum schedule_trigger_type {
 	SCHEDULE_EVERY,
@@ -53,6 +55,7 @@ struct schedule {
 	int			 enabled;
 	int			 save_enabled;
 	int			 save_projects;
+	int			 save_agent;
 	char			**projects;
 	u_int			 nprojects;
 	enum schedule_trigger_type trigger;
@@ -69,6 +72,8 @@ struct schedule {
 	u_int			 nlabels;
 	enum schedule_mark	 mark;
 	char			*prompt;
+	enum todo_agent		 agent;
+	char			*model;	/* NULL is the agent's default */
 	struct event		 timer;
 	int			 timer_added;
 };
@@ -105,6 +110,8 @@ struct schedule_pending {
 	int64_t		 after;
 	char		*title;
 	char		*prompt;
+	enum todo_agent	 agent;
+	char		*model;
 	enum schedule_mark mark;
 
 	TAILQ_ENTRY(schedule_pending) entry;
@@ -140,8 +147,13 @@ static struct event	 schedule_save_timer;
 
 static void	schedule_free_schedules(void);
 static void	schedule_load(void);
+static void	schedule_reload(void);
 static void	schedule_timer_callback(int, short, void *);
 static void	schedule_set_timer(struct schedule *);
+static void	schedule_pi_models_start(void);
+static void	schedule_pi_models_callback(struct job *);
+static void	schedule_pi_models_free(void);
+static void	schedule_codex_models_load(void);
 static int	schedule_next_time(struct schedule *, time_t, time_t *);
 static void	schedule_time_run(struct schedule *);
 static void	schedule_window_unlinked(const char *, struct event_payload *,
@@ -153,8 +165,8 @@ static int	schedule_when_matches(struct schedule *, int, char **, u_int,
 		    char **, u_int, const char *, int);
 static int	schedule_has_project(struct schedule *, int64_t);
 static int	schedule_run_card(int64_t, enum schedule_card_kind, int64_t,
-		    const char *, const char *, enum schedule_mark,
-		    const char *, int);
+		    const char *, const char *, enum todo_agent, const char *,
+		    enum schedule_mark, const char *, int);
 static int	schedule_is_time(struct schedule *);
 static void	schedule_refresh(int64_t);
 static const char *schedule_mark_name(enum schedule_mark);
@@ -168,6 +180,18 @@ static const char *schedule_mark_names[] = {
 	"reviewing",
 	"fixing"
 };
+
+/* The agents a schedule can use; the rest can only be a card's default. */
+const enum todo_agent schedule_agents[SCHEDULE_AGENT_COUNT] = {
+	TODO_AGENT_CLAUDE,
+	TODO_AGENT_CODEX,
+	TODO_AGENT_PI
+};
+
+static char		**schedule_pi_models;
+static u_int		  schedule_pi_model_count;
+static char		**schedule_codex_models;
+static u_int		  schedule_codex_model_count;
 
 static const char schedule_default_json[] =
 "{\n"
@@ -486,6 +510,7 @@ schedule_free(struct schedule *sc)
 	free(sc->labels);
 	free(sc->name);
 	free(sc->prompt);
+	free(sc->model);
 }
 
 static void
@@ -521,6 +546,20 @@ schedule_parse_when(struct json_node *when, struct schedule *sc)
 	schedule_parse_strings(when, "labels", &sc->labels, &sc->nlabels);
 }
 
+static int
+schedule_parse_agent(const char *value, enum todo_agent *agent)
+{
+	u_int	i;
+
+	for (i = 0; i < SCHEDULE_AGENT_COUNT; i++) {
+		if (strcmp(value, todo_agent_names[schedule_agents[i]]) == 0) {
+			*agent = schedule_agents[i];
+			return (0);
+		}
+	}
+	return (-1);
+}
+
 /*
  * Parse one schedule as loading does. Returns 0 and fills out, or -1 with
  * reason set when loading would discard it. The caller owns out.
@@ -535,6 +574,7 @@ schedule_parse_schedule(struct json_node *node, u_int index,
 
 	memset(&sc, 0, sizeof sc);
 	sc.index = index;
+	sc.agent = TODO_AGENT_CLAUDE;
 	if (json_find_string(node, "name", &value, NULL) != 0) {
 		if (reason != NULL)
 			*reason = "no name";
@@ -556,6 +596,17 @@ schedule_parse_schedule(struct json_node *node, u_int index,
 		schedule_parse_when(when, &sc);
 	if (json_find_string(node, "marks", &value, NULL) == 0)
 		sc.mark = schedule_mark_parse(value);
+	if (json_find_string(node, "agent", &value, NULL) == 0) {
+		if (schedule_parse_agent(value, &sc.agent) != 0) {
+			if (reason != NULL)
+				*reason = "an unsupported agent";
+			goto fail;
+		}
+	}
+	if (json_find_string(node, "model", &value, NULL) == 0) {
+		if (*value != '\0')
+			sc.model = json_decode_string(value);
+	}
 	if (json_find_string(node, "prompt", &value, NULL) != 0) {
 		if (reason != NULL)
 			*reason = "no prompt";
@@ -778,6 +829,9 @@ schedule_time_run(struct schedule *sc)
 		p->project_id = project_id;
 		p->title = xstrdup(sc->name);
 		p->prompt = xstrdup(sc->prompt);
+		p->agent = sc->agent;
+		if (sc->model != NULL)
+			p->model = xstrdup(sc->model);
 		p->mark = sc->mark;
 		r = schedule_find_reserved(project_id, 1);
 		last = todo_todo_last_id(project_id);
@@ -933,7 +987,8 @@ schedule_card_prompt(enum schedule_card_kind kind, int64_t number,
 static int
 schedule_run_card(int64_t project_id, enum schedule_card_kind kind,
     int64_t number, const char *title, const char *prompt,
-    enum schedule_mark mark, const char *run_state, int hook)
+    enum todo_agent agent, const char *model, enum schedule_mark mark,
+    const char *run_state, int hook)
 {
 	struct schedule_card	*sc;
 	struct schedule_fix_count *fc;
@@ -957,8 +1012,8 @@ schedule_run_card(int64_t project_id, enum schedule_card_kind kind,
 	schedule_clear_failure(sc);
 	if (mark != SCHEDULE_MARK_NONE)
 		schedule_set_auto(sc, schedule_mark_name(mark), run_state);
-	if (!todo_schedule_run(project_id, (int)kind, number, text, hook,
-	    &window_id)) {
+	if (!todo_schedule_run(project_id, (int)kind, number, text, agent,
+	    model, hook, &window_id)) {
 		free(text);
 		if (mark != SCHEDULE_MARK_NONE)
 			schedule_clear_auto(sc, 1);
@@ -1184,8 +1239,8 @@ schedule_cards_changed(int64_t project_id, const char *login,
 			schedule_run_card(project_id,
 			    cards[i].is_pr ? SCHEDULE_CARD_PR :
 			    SCHEDULE_CARD_ISSUE, cards[i].number,
-			    cards[i].title, sc->prompt, sc->mark,
-			    cards[i].state, 0);
+			    cards[i].title, sc->prompt, sc->agent, sc->model,
+			    sc->mark, cards[i].state, 0);
 		}
 	}
 }
@@ -1220,10 +1275,11 @@ schedule_todos_changed(int64_t project_id)
 		used = xreallocarray(used, nused + 1, sizeof *used);
 		used[nused++] = id;
 		schedule_run_card(project_id, SCHEDULE_CARD_TODO, id,
-		    p->title, p->prompt, p->mark, NULL, 0);
+		    p->title, p->prompt, p->agent, p->model, p->mark, NULL, 0);
 		TAILQ_REMOVE(&schedule_pending, p, entry);
 		free(p->title);
 		free(p->prompt);
+		free(p->model);
 		free(p);
 	}
 	free(used);
@@ -1291,7 +1347,8 @@ schedule_ai_state_changed(struct session *s, struct window *w,
 		    login, 0))
 			continue;
 		schedule_run_card(project_id, kind, number,
-		    cardp == NULL ? NULL : cardp->title, sc->prompt, sc->mark,
+		    cardp == NULL ? NULL : cardp->title, sc->prompt,
+		    sc->agent, sc->model, sc->mark,
 		    cardp == NULL ? NULL : cardp->state, 1);
 	}
 }
@@ -1336,8 +1393,9 @@ schedule_todo_failure(int64_t project_id, int64_t number)
 	return (schedule_state(project_id, SCHEDULE_CARD_TODO, number, 1));
 }
 
-void
-schedule_reload_settings(void)
+/* Read schedules.json again, as after saving a schedule. */
+static void
+schedule_reload(void)
 {
 	u_int	i;
 
@@ -1352,6 +1410,20 @@ schedule_reload_settings(void)
 		    &schedules[i]);
 		schedule_set_timer(&schedules[i]);
 	}
+}
+
+/*
+ * At startup and reload-settings, also read the agents' model lists again.
+ * Saving a schedule does not: pi takes most of a second to list them.
+ */
+void
+schedule_reload_settings(void)
+{
+	if (!schedule_started)
+		return;
+	schedule_reload();
+	schedule_codex_models_load();
+	schedule_pi_models_start();
 }
 
 static const char *schedule_weekday_names[] = {
@@ -1454,7 +1526,8 @@ schedule_save_callback(__unused int fd, __unused short events,
 	 * file again, so the wrong schedule is never turned on or off.
 	 */
 	for (i = 0; i < schedule_count && !mismatch; i++) {
-		if (!schedules[i].save_enabled && !schedules[i].save_projects)
+		if (!schedules[i].save_enabled && !schedules[i].save_projects &&
+		    !schedules[i].save_agent)
 			continue;
 		node = json_array_first(array);
 		for (index = 0; node != NULL && index < schedules[i].index;
@@ -1482,6 +1555,17 @@ schedule_save_callback(__unused int fd, __unused short events,
 					    schedules[i].projects[j]);
 				}
 			}
+			if (schedules[i].save_agent) {
+				json_set_string(node, "agent",
+				    todo_agent_names[schedules[i].agent]);
+				if (schedules[i].model == NULL) {
+					if ((old = json_find(node, "model")) != NULL)
+						json_remove(old);
+				} else {
+					json_set_string(node, "model",
+					    schedules[i].model);
+				}
+			}
 			changed = 1;
 		}
 	}
@@ -1489,7 +1573,7 @@ schedule_save_callback(__unused int fd, __unused short events,
 		json_destroy_node(root);
 		free(path);
 		todo_settings_message("schedules.json changed; not saved");
-		schedule_reload_settings();
+		schedule_reload();
 		return;
 	}
 	if (changed) {
@@ -1503,6 +1587,7 @@ schedule_save_callback(__unused int fd, __unused short events,
 	for (i = 0; i < schedule_count; i++) {
 		schedules[i].save_enabled = 0;
 		schedules[i].save_projects = 0;
+		schedules[i].save_agent = 0;
 	}
 	json_destroy_node(root);
 	free(path);
@@ -1568,6 +1653,86 @@ schedule_toggle(u_int i)
 	sc->save_enabled = 1;
 	if (!evtimer_pending(&schedule_save_timer, NULL))
 		evtimer_add(&schedule_save_timer, &tv);
+}
+
+/* The i-th schedule's agent and model, for the settings screen. */
+enum todo_agent
+schedule_agent(u_int i)
+{
+	if (i >= schedule_count)
+		return (TODO_AGENT_CLAUDE);
+	return (schedules[i].agent);
+}
+
+const char *
+schedule_model(u_int i)
+{
+	if (i >= schedule_count)
+		return (NULL);
+	return (schedules[i].model);
+}
+
+/* Change the i-th schedule's agent at once; the file follows. */
+void
+schedule_set_agent(u_int i, enum todo_agent agent)
+{
+	struct schedule	*sc;
+	struct timeval	 tv = { 0 };
+	u_int		 j;
+
+	if (i >= schedule_count)
+		return;
+	for (j = 0; j < SCHEDULE_AGENT_COUNT; j++) {
+		if (schedule_agents[j] == agent)
+			break;
+	}
+	if (j == SCHEDULE_AGENT_COUNT)
+		return;
+	sc = &schedules[i];
+	if (sc->agent == agent)
+		return;
+	sc->agent = agent;
+	free(sc->model);
+	sc->model = NULL;
+	sc->save_agent = 1;
+	if (!evtimer_pending(&schedule_save_timer, NULL))
+		evtimer_add(&schedule_save_timer, &tv);
+}
+
+/* Change the i-th schedule's model at once; NULL is the agent's default. */
+void
+schedule_set_model(u_int i, const char *model)
+{
+	struct schedule	*sc;
+	struct timeval	 tv = { 0 };
+
+	if (i >= schedule_count)
+		return;
+	sc = &schedules[i];
+	free(sc->model);
+	if (model != NULL && *model != '\0')
+		sc->model = xstrdup(model);
+	else
+		sc->model = NULL;
+	sc->save_agent = 1;
+	if (!evtimer_pending(&schedule_save_timer, NULL))
+		evtimer_add(&schedule_save_timer, &tv);
+}
+
+/* The models pi listed at startup; NULL until then. */
+u_int
+schedule_pi_model_names(const char ***listp)
+{
+	*listp = (const char **)schedule_pi_models;
+	return (schedule_pi_model_count);
+}
+
+/* The models Codex listed when the schedules were loaded; NULL until then. */
+u_int
+schedule_codex_model_names(const char ***listp)
+{
+	*listp = (const char **)schedule_codex_models;
+	return (schedule_codex_model_count);
 }
 
 /* The i-th schedule's JSON, for editing; NULL when there is no such one. */
@@ -1684,14 +1849,14 @@ schedule_set_json(u_int i, const char *json, char **error)
 	if (node == NULL ||
 	    json_find_string(node, "name", &value, NULL) != 0) {
 		*error = xstrdup("schedules.json changed; not saved");
-		schedule_reload_settings();
+		schedule_reload();
 		goto fail;
 	}
 	name = json_decode_string(value);
 	if (strcmp(name, schedules[i].name) != 0) {
 		free(name);
 		*error = xstrdup("schedules.json changed; not saved");
-		schedule_reload_settings();
+		schedule_reload();
 		goto fail;
 	}
 	free(name);
@@ -1700,7 +1865,7 @@ schedule_set_json(u_int i, const char *json, char **error)
 	if (schedule_edit_save(root, error) != 0)
 		goto fail;
 	json_destroy_node(root);
-	schedule_reload_settings();
+	schedule_reload();
 	return (0);
 
 fail:
@@ -1741,7 +1906,7 @@ schedule_add_json(const char *json, char **error)
 	if (schedule_edit_save(root, error) != 0)
 		goto fail;
 	json_destroy_node(root);
-	schedule_reload_settings();
+	schedule_reload();
 	return (0);
 
 fail:
@@ -1760,6 +1925,132 @@ schedule_start(void)
 	schedule_unlinked_sink = events_add_sink("window-unlinked",
 	    schedule_window_unlinked, NULL);
 	schedule_reload_settings();
+}
+
+/*
+ * Ask pi for its models once, in the background: it takes long enough that
+ * the server's event loop must not wait for it. Without pi the list stays
+ * empty and the settings screen offers only the default and the value held.
+ */
+static void
+schedule_pi_models_start(void)
+{
+	char	*argv[3];
+
+	argv[0] = xstrdup("pi");
+	argv[1] = xstrdup("--list-models");
+	argv[2] = NULL;
+	if (job_run(NULL, 2, argv, NULL, NULL, NULL, NULL,
+	    schedule_pi_models_callback, NULL, NULL, JOB_NOWAIT, -1,
+	    -1) == NULL)
+		log_debug("could not start pi --list-models");
+	free(argv[0]);
+	free(argv[1]);
+}
+
+/* The first line is a heading; each row is a provider and a model. */
+static void
+schedule_pi_models_callback(struct job *job)
+{
+	struct evbuffer	*evb = job_get_event(job)->input;
+	char		*output, *line, *next, *provider, *model, *end;
+	size_t		 len;
+	int		 first = 1, status = job_get_status(job);
+
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		return;
+	schedule_pi_models_free();
+	len = EVBUFFER_LENGTH(evb);
+	output = xmalloc(len + 1);
+	if (len != 0)
+		memcpy(output, EVBUFFER_DATA(evb), len);
+	output[len] = '\0';
+	for (next = output; next != NULL; ) {
+		line = strsep(&next, "\n");
+		if (first) {
+			first = 0;
+			continue;
+		}
+		provider = line + strspn(line, " \t");
+		end = provider + strcspn(provider, " \t");
+		if (*end != '\0')
+			*end++ = '\0';
+		model = end + strspn(end, " \t");
+		end = model + strcspn(model, " \t");
+		*end = '\0';
+		if (*provider == '\0' || *model == '\0')
+			continue;
+		xasprintf(&line, "%s/%s", provider, model);
+		schedule_pi_models = xreallocarray(schedule_pi_models,
+		    schedule_pi_model_count + 1,
+		    sizeof *schedule_pi_models);
+		schedule_pi_models[schedule_pi_model_count++] = line;
+	}
+	free(output);
+}
+
+static void
+schedule_pi_models_free(void)
+{
+	u_int	i;
+
+	for (i = 0; i < schedule_pi_model_count; i++)
+		free(schedule_pi_models[i]);
+	free(schedule_pi_models);
+	schedule_pi_models = NULL;
+	schedule_pi_model_count = 0;
+}
+
+/*
+ * Read the models Codex lists in ~/.codex/models_cache.json. Codex writes
+ * string arrays and nulls, so this is the extended parse.
+ */
+static void
+schedule_codex_models_load(void)
+{
+	const char		*home = find_home();
+	struct json_node	*root, *array, *member;
+	const char		*slug, *visibility;
+	char			*path, *input, *decoded;
+	u_int			 i;
+
+	for (i = 0; i < schedule_codex_model_count; i++)
+		free(schedule_codex_models[i]);
+	free(schedule_codex_models);
+	schedule_codex_models = NULL;
+	schedule_codex_model_count = 0;
+	if (home == NULL)
+		return;
+	xasprintf(&path, "%s/.codex/models_cache.json", home);
+	input = todo_read_file(path);
+	free(path);
+	if (input == NULL)
+		return;
+	root = json_parse_extended(input, NULL);
+	free(input);
+	if (root == NULL)
+		return;
+	if (json_find_array(root, "models", &array, NULL) == 0) {
+		for (member = json_array_first(array); member != NULL;
+		    member = json_array_next(member)) {
+			if (json_find_string(member, "slug", &slug,
+			    NULL) != 0)
+				continue;
+			if (json_find_string(member, "visibility", &visibility,
+			    NULL) != 0)
+				continue;
+			if (strcmp(visibility, "list") != 0)
+				continue;
+			decoded = json_decode_string(slug);
+			schedule_codex_models = xreallocarray(
+			    schedule_codex_models,
+			    schedule_codex_model_count + 1,
+			    sizeof *schedule_codex_models);
+			schedule_codex_models[schedule_codex_model_count++] =
+			    decoded;
+		}
+	}
+	json_destroy_node(root);
 }
 
 static const char *schedule_api_triggers[] = {
@@ -1904,13 +2195,13 @@ schedule_api_save(struct cmdq_item *item, struct api_call *call,
 	free(path);
 	if (error != 0)
 		return (-1);
-	schedule_reload_settings();
+	schedule_reload();
 	return (0);
 }
 
 /*
- * Apply the trigger, --project, --name and prompt of a create or edit to a
- * schedule. Returns -1 after an error.
+ * Apply the trigger, --project, --name, --agent, --model and prompt of a
+ * create or edit to a schedule. Returns -1 after an error.
  */
 static int
 schedule_api_apply(struct cmdq_item *item, struct api_call *call,
@@ -1919,8 +2210,10 @@ schedule_api_apply(struct cmdq_item *item, struct api_call *call,
 	struct json_node	*trigger, *projects, *old;
 	struct schedule		 sc;
 	const char		*value, *flag = NULL, *project, *name;
+	const char		*agent, *model;
 	char			 option[16];
 	u_int			 i;
+	int			 same_agent;
 
 	for (i = 0; i < nitems(schedule_api_triggers); i++) {
 		xsnprintf(option, sizeof option, "--%s",
@@ -1955,6 +2248,34 @@ schedule_api_apply(struct cmdq_item *item, struct api_call *call,
 			json_remove(old);
 		projects = json_add_array(node, "projects");
 		json_add_string(projects, NULL, project);
+	}
+	agent = api_get(call, "--agent");
+	model = api_get(call, "--model");
+	if (agent != NULL) {
+		for (i = 0; i < SCHEDULE_AGENT_COUNT; i++) {
+			if (strcmp(agent,
+			    todo_agent_names[schedule_agents[i]]) == 0)
+				break;
+		}
+		if (i == SCHEDULE_AGENT_COUNT) {
+			api_error(item, call, "invalid_argument",
+			    "an agent a schedule can not use: %s", agent);
+			return (-1);
+		}
+		same_agent = (json_find_string(node, "agent", &value,
+		    NULL) == 0) ? strcmp(value, agent) == 0 :
+		    strcmp("claude", agent) == 0;
+		schedule_api_set_string(node, "agent", agent);
+		if (model == NULL && !same_agent &&
+		    (old = json_find(node, "model")) != NULL)
+			json_remove(old);
+	}
+	if (model != NULL) {
+		if (*model == '\0') {
+			if ((old = json_find(node, "model")) != NULL)
+				json_remove(old);
+		} else
+			schedule_api_set_string(node, "model", model);
 	}
 	if ((name = api_get(call, "--name")) != NULL ||
 	    (name = api_get(call, "--rename")) != NULL) {
