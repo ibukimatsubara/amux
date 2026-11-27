@@ -4493,6 +4493,8 @@ void		 github_ai_state_changed(struct session *, struct window *,
 		     const char *);
 void		 github_action(int64_t, int64_t, const char *);
 const char	*github_banner(struct session *);
+void		 github_refresh(struct session *);
+int		 github_refreshing(struct session *);
 u_int		 github_card_count(struct session *, u_int);
 u_int		 github_cards_column(struct session *, u_int,
 		     struct github_card **);

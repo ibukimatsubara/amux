@@ -53,6 +53,7 @@ const char *todo_action_names[TODO_ACTION_COUNT] = {
 	"project_next",
 	"quit",
 	"settings",
+	"refresh",
 	"browse"
 };
 
@@ -72,6 +73,7 @@ const char *todo_action_defaults[TODO_ACTION_COUNT][TODO_KEYS_MAX] = {
 	{ "]" },
 	{ "q" },
 	{ "," },
+	{ "r" },
 	{ "o" }
 };
 
@@ -2520,6 +2522,8 @@ cmd_todo_exec(struct cmd *self, struct cmdq_item *item)
 		server_client_detach(c, MSG_DETACH);
 	else if (strcmp(action, "settings") == 0)
 		todo_settings_open(c);
+	else if (strcmp(action, "refresh") == 0)
+		github_refresh(c->session);
 	else if (strcmp(action, "browse") == 0)
 		todo_browse(c);
 	else if (strcmp(action, "new") == 0)
