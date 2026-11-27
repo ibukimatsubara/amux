@@ -2054,8 +2054,12 @@ cmd_todo_exec(struct cmd *self, struct cmdq_item *item)
 		todo_open_picker(c);
 	else if (strcmp(action, "cycle") == 0)
 		todo_cycle(c);
-	else if (strcmp(action, "open") == 0)
-		todo_open(c, item);
+	else if (strcmp(action, "open") == 0) {
+		if (todo_settings.nsnippets != 0)
+			todo_snippet_dialog(c);
+		else
+			todo_open(c, item);
+	}
 	else if (strcmp(action, "back") == 0)
 		todo_back(c);
 	else if (strcmp(action, "menu") == 0)

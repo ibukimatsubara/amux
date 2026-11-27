@@ -973,14 +973,7 @@ todo_spawn_card_common(struct session *s, struct client *c,
 				argv[argc++] = xstrdup("--model");
 				argv[argc++] = xstrdup(model);
 			}
-			if (prompt != NULL) {
-				/* A prompt like "- do it" is not an option. */
-				if (*prompt == '-')
-					argv[argc++] = xstrdup("--");
-				argv[argc++] = xstrdup(prompt);
-			}
 			break;
-		/* Schedules and the API give all three agents a prompt. */
 		case TODO_AGENT_CODEX:
 			todo_codex_hooks(c);
 			argv = xcalloc(8, sizeof *argv);
@@ -995,12 +988,6 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			if (model != NULL) {
 				argv[argc++] = xstrdup("-m");
 				argv[argc++] = xstrdup(model);
-			}
-			if (prompt != NULL) {
-				/* A prompt like "- do it" is not an option. */
-				if (*prompt == '-')
-					argv[argc++] = xstrdup("--");
-				argv[argc++] = xstrdup(prompt);
 			}
 			break;
 		case TODO_AGENT_PI:
@@ -1020,13 +1007,9 @@ todo_spawn_card_common(struct session *s, struct client *c,
 				argv[argc++] = xstrdup("--model");
 				argv[argc++] = xstrdup(model);
 			}
-			if (prompt != NULL) {
-				argv[argc++] = xstrdup("--");
-				argv[argc++] = xstrdup(prompt);
-			}
 			break;
 		case TODO_AGENT_DSH_TUI:
-			argv = xcalloc(2, sizeof *argv);
+			argv = xcalloc(4, sizeof *argv);
 			argv[0] = xstrdup("dsh-tui");
 			argc = 1;
 			if (context != NULL) {
@@ -1036,6 +1019,14 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			break;
 		case TODO_AGENT_COUNT:
 			break;
+		}
+		/*
+		 * Every agent takes its first message after --, so a prompt
+		 * like "- do it" is not an option.
+		 */
+		if (prompt != NULL && argc != 0) {
+			argv[argc++] = xstrdup("--");
+			argv[argc++] = xstrdup(prompt);
 		}
 	}
 	if (!shell && argc != 0) {
