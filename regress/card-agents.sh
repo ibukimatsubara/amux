@@ -146,14 +146,15 @@ wait_for '[ -f "$HOME/codex-args" ]' "Enter did not open codex from settings.jso
 [ -f "$HOME/claude-args" ] && fail "Enter opened claude, not the settings' agent"
 wait_for 'screen | grep -q "codex  fix the bug"' "the header does not name codex"
 
-# amux adds its hooks to ~/.codex/hooks.json once and keeps the user's own.
+# amux adds its hooks to ~/.codex/hooks.json once and keeps the user's own:
+# one for the state of each event, and one that names a TODO made with A.
 python3 -c '
 import json, sys
 hooks = json.load(open(sys.argv[1]))["hooks"]
-for event in ("UserPromptSubmit", "PermissionRequest", "Stop"):
+for event, want in (("UserPromptSubmit", 2), ("PermissionRequest", 1), ("Stop", 1)):
     n = sum(1 for g in hooks.get(event, []) for h in g["hooks"]
         if "AMUX_PANE" in h["command"])
-    if n != 1:
+    if n != want:
         sys.exit("%s has %d amux hooks" % (event, n))
 if not any("mine" in h["command"] for g in hooks["Stop"] for h in g["hooks"]):
     sys.exit("the user hook is gone")

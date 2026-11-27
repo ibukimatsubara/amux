@@ -1291,3 +1291,248 @@ fn cli_takes_project_id_0_for_no_project() {
     assert_eq!(list.len(), 1, "{l}");
     assert_eq!(list[0]["title"], "牛乳を買う", "{l}");
 }
+
+// The first prompt of the conversation that A opened, as the agent's hook
+// hands it to amux-todo.
+fn name_todo_hook(env: &Env, path: &str, id: u64, agent: &str, prompt: &str) {
+    let mut child = env
+        .command()
+        .env("PATH", path)
+        .args(["name-todo", &id.to_string(), agent])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = json!({"session_id": S1, "hook_event_name": "UserPromptSubmit", "prompt": prompt});
+    child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "name-todo failed");
+    assert!(out.stdout.is_empty(), "the hook's output would be added to the prompt");
+}
+
+// A stand-in for an agent CLI's one-shot call: prints $2 as its answer, or
+// fails when $2 is empty.
+fn fake_agent(env: &Env, name: &str, answer: &str) -> String {
+    let bin = env.home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let script = if answer.is_empty() {
+        "#!/bin/sh\nexit 1\n".to_string()
+    } else {
+        format!("#!/bin/sh\nprintf '%s\\n' '{answer}'\n")
+    };
+    let file = bin.join(name);
+    std::fs::write(&file, script).unwrap();
+    Command::new("chmod").arg("+x").arg(&file).status().unwrap();
+    format!("{}:/bin:/usr/bin", bin.display())
+}
+
+// The server runs the agent's one-shot call, so the stand-in is on its PATH.
+fn start_with_path(env: &Env, path: &str) -> Server {
+    let child = env.command().env("PATH", path).arg("serve").spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while UnixStream::connect(env.socket()).is_err() {
+        assert!(Instant::now() < deadline, "server did not listen");
+        thread::sleep(Duration::from_millis(10));
+    }
+    Server {
+        child,
+        socket: env.socket(),
+    }
+}
+
+fn todo_title(c: &mut Conn, pid: u64, id: u64) -> Option<String> {
+    let l = c.call(json!({"op": "list", "project_id": pid}));
+    l["todos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"].as_u64() == Some(id))
+        .map(|t| t["title"].as_str().unwrap().to_string())
+}
+
+fn wait_title(c: &mut Conn, pid: u64, id: u64, want: &str) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let got = todo_title(c, pid, id);
+        if got.as_deref() == Some(want) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "title is {got:?}, want {want:?}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+// A on the board marks its TODO as waiting for the first prompt.
+fn add_quick(c: &mut Conn, pid: u64) -> u64 {
+    let a = c.call(json!({"op": "add", "project_id": pid, "title": "指示待ち", "waiting": true}));
+    assert_eq!(a["ok"], true, "{a}");
+    a["todo"]["id"].as_u64().unwrap()
+}
+
+#[test]
+fn the_agent_names_a_waiting_todo_from_its_first_prompt() {
+    let env = Env::new("quickname");
+    let path = fake_agent(&env, "claude", "列幅を直す");
+    let server = start_with_path(&env, &path);
+    let mut c = server.connect();
+    let id = add_quick(&mut c, 1);
+
+    name_todo_hook(&env, &path, id, "claude", "一覧の列幅がずれているので直してほしい\n詳しくは…");
+    wait_title(&mut c, 1, id, "列幅を直す");
+}
+
+fn recording_agent(env: &Env, name: &str) -> (String, std::path::PathBuf) {
+    let bin = env.home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let args = env.home.join(format!("{name}-args"));
+    let script = format!(
+        "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done >'{}'\ncat >/dev/null\nprintf '名前\\n'\n",
+        args.display()
+    );
+    let file = bin.join(name);
+    std::fs::write(&file, script).unwrap();
+    Command::new("chmod").arg("+x").arg(&file).status().unwrap();
+    (format!("{}:/bin:/usr/bin", bin.display()), args)
+}
+
+fn has_pair(args: &[String], flag: &str, value: &str) -> bool {
+    args.windows(2).any(|w| w[0] == flag && w[1] == value)
+}
+
+#[test]
+fn the_naming_call_passes_flags_for_a_light_model_without_tools_settings_or_sessions() {
+    let env = Env::new("quickargs");
+    let (path, claude_args) = recording_agent(&env, "claude");
+    let (_, codex_args) = recording_agent(&env, "codex");
+    let server = start_with_path(&env, &path);
+    let mut c = server.connect();
+
+    let id = add_quick(&mut c, 1);
+    name_todo_hook(&env, &path, id, "claude", "頼む");
+    wait_title(&mut c, 1, id, "名前");
+    let args: Vec<String> = std::fs::read_to_string(&claude_args)
+        .unwrap()
+        .lines()
+        .map(String::from)
+        .collect();
+    assert!(args.iter().any(|a| a == "-p"), "{args:?}");
+    assert!(has_pair(&args, "--model", "haiku"), "{args:?}");
+    assert!(has_pair(&args, "--tools", ""), "{args:?}");
+    assert!(has_pair(&args, "--setting-sources", ""), "{args:?}");
+    for flag in ["--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"] {
+        assert!(args.iter().any(|a| a == flag), "no {flag}: {args:?}");
+    }
+    assert!(!args.iter().any(|a| a == "--settings"), "{args:?}");
+
+    let id = add_quick(&mut c, 1);
+    name_todo_hook(&env, &path, id, "codex", "頼む");
+    wait_title(&mut c, 1, id, "名前");
+    let args: Vec<String> = std::fs::read_to_string(&codex_args)
+        .unwrap()
+        .lines()
+        .map(String::from)
+        .collect();
+    assert_eq!(args.first().map(String::as_str), Some("exec"), "{args:?}");
+    assert!(has_pair(&args, "--sandbox", "read-only"), "{args:?}");
+    assert!(args.iter().any(|a| a == "--ephemeral"), "{args:?}");
+    assert_eq!(args.last().map(String::as_str), Some("-"), "{args:?}");
+}
+
+#[test]
+fn a_waiting_todo_is_named_by_the_first_line_when_the_agent_cannot() {
+    let env = Env::new("quickline");
+    let path = fake_agent(&env, "claude", "");
+    let server = start_with_path(&env, &path);
+    let mut c = server.connect();
+
+    let failed = add_quick(&mut c, 1);
+    name_todo_hook(&env, &path, failed, "claude", "\n  ログの出力先を変える  \n二行目");
+    wait_title(&mut c, 1, failed, "ログの出力先を変える");
+
+    let pi = add_quick(&mut c, 1);
+    let long = "あ".repeat(40);
+    name_todo_hook(&env, &path, pi, "pi", &long);
+    wait_title(&mut c, 1, pi, &"あ".repeat(30));
+}
+
+#[test]
+fn only_a_todo_still_waiting_is_renamed() {
+    let env = Env::new("quickkeep");
+    let path = fake_agent(&env, "claude", "別の名前");
+    let server = start_with_path(&env, &path);
+    let mut c = server.connect();
+    let a = c.call(json!({"op": "add", "project_id": 1, "title": "自分で付けた名前"}));
+    let id = a["todo"]["id"].as_u64().unwrap();
+
+    name_todo_hook(&env, &path, id, "claude", "何か頼む");
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(todo_title(&mut c, 1, id).as_deref(), Some("自分で付けた名前"));
+}
+
+#[test]
+fn a_waiting_todo_closed_without_a_prompt_is_removed() {
+    let env = Env::new("quickdrop");
+    let path = fake_agent(&env, "claude", "名前");
+    let server = start_with_path(&env, &path);
+    let mut c = server.connect();
+
+    let unused = add_quick(&mut c, 1);
+    let d = c.call(json!({"op": "discard_waiting", "id": unused}));
+    assert_eq!(d["ok"], true, "{d}");
+    assert_eq!(todo_title(&mut c, 1, unused), None, "closed without a prompt");
+
+    let prompted = add_quick(&mut c, 1);
+    name_todo_hook(&env, &path, prompted, "claude", "頼む");
+    c.call(json!({"op": "discard_waiting", "id": prompted}));
+    wait_title(&mut c, 1, prompted, "名前");
+
+    let named = c.call(json!({"op": "add", "project_id": 1, "title": "普通の TODO"}));
+    let named = named["todo"]["id"].as_u64().unwrap();
+    c.call(json!({"op": "discard_waiting", "id": named}));
+    assert_eq!(todo_title(&mut c, 1, named).as_deref(), Some("普通の TODO"));
+
+    // Named 指示待ち by hand, not made by A.
+    let by_hand = c.call(json!({"op": "add", "project_id": 1, "title": "指示待ち"}));
+    let by_hand = by_hand["todo"]["id"].as_u64().unwrap();
+    c.call(json!({"op": "discard_waiting", "id": by_hand}));
+    assert_eq!(todo_title(&mut c, 1, by_hand).as_deref(), Some("指示待ち"));
+}
+
+#[test]
+fn a_removed_waiting_todo_takes_its_conversations() {
+    let env = Env::new("quickconv");
+    let server = env.start();
+    let mut c = server.connect();
+    let id = add_quick(&mut c, 1);
+    let card = id.to_string();
+    session_start_hook(&env, &["1", "todo", &card], S1, "clear");
+
+    c.call(json!({"op": "discard_waiting", "id": id}));
+    let l = c.call(json!({"op": "list_conversations", "project_id": 1}));
+    assert_eq!(l["conversations"], json!([]), "{l}");
+}
+
+#[test]
+fn a_naming_call_that_does_not_end_falls_back_to_the_first_line() {
+    let env = Env::new("quickhang");
+    let bin = env.home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("claude"), "#!/bin/sh
+exec sleep 1000
+").unwrap();
+    Command::new("chmod").arg("+x").arg(bin.join("claude")).status().unwrap();
+    let path = format!("{}:/bin:/usr/bin", bin.display());
+    let server = start_with_path(&env, &path);
+    let mut c = server.connect();
+    let id = add_quick(&mut c, 1);
+
+    name_todo_hook(&env, &path, id, "claude", "止まらない呼び出し");
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        if todo_title(&mut c, 1, id).as_deref() == Some("止まらない呼び出し") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no fallback title after the naming call hung");
+        thread::sleep(Duration::from_millis(200));
+    }
+}

@@ -18,12 +18,11 @@
 #include <string.h>
 #include <unistd.h>
 
-#ifdef __APPLE__
-#include <libproc.h>
-#endif
-
 #include "tmux.h"
 #include "todo.h"
+
+/* The name A gives the TODO it adds, until the first prompt names it. */
+#define TODO_QUICK_TITLE "指示待ち"
 
 static const char *todo_status_names[] = {
 	"todo",
@@ -44,6 +43,7 @@ const char *todo_action_names[TODO_ACTION_COUNT] = {
 	"right",
 	"next",
 	"add",
+	"quick",
 	"project",
 	"cycle",
 	"open",
@@ -64,6 +64,7 @@ const char *todo_action_defaults[TODO_ACTION_COUNT][TODO_KEYS_MAX] = {
 	{ "l" },
 	{ "Tab" },
 	{ "a" },
+	{ "A" },
 	{ "P" },
 	{ "Space" },
 	{ "Enter" },
@@ -215,7 +216,7 @@ static void	todo_handle_line(const char *);
 static void	todo_read_callback(struct bufferevent *, void *);
 static void	todo_error_callback(struct bufferevent *, short, void *);
 static void	todo_retry_callback(int, short, void *);
-static void	todo_send_add(int64_t, const char *);
+static void	todo_send_add(int64_t, const char *, int);
 static void	todo_send_status(int64_t, enum todo_status);
 static void	todo_send_card_state(int64_t, int, int64_t, const char *);
 static void	todo_move(struct client *, int, int);
@@ -232,6 +233,10 @@ static enum prompt_result todo_add_callback(struct client *, void *,
 		    const char *, enum prompt_key_result);
 static void	todo_add_free(void *);
 static void	todo_prompt_add(struct client *);
+static void	todo_quick(struct client *);
+static void	todo_quick_open(int64_t);
+static void	todo_window_closed(const char *, struct event_payload *,
+		    void *);
 static int	todo_selected_github(struct client *, struct github_card *,
 		    int64_t *);
 static void
@@ -1520,6 +1525,7 @@ todo_update(int64_t project_id, struct json_node *todos)
 	    todo_project_session(project_id), p);
 	schedule_todos_changed(project_id);
 	todo_close_project(project_id);
+	todo_quick_open(project_id);
 	todo_redraw(project_id, 0);
 }
 
@@ -1832,20 +1838,20 @@ todo_send(const char *fmt, ...)
 }
 
 static void
-todo_send_add(int64_t project_id, const char *title)
+todo_send_add(int64_t project_id, const char *title, int waiting)
 {
 	char	*escaped;
 
 	escaped = todo_json_escape(title);
-	todo_send("{\"op\":\"add\",\"project_id\":%lld,\"title\":\"%s\"}\n",
-	    (long long)project_id, escaped);
+	todo_send("{\"op\":\"add\",\"project_id\":%lld,\"title\":\"%s\"%s}\n",
+	    (long long)project_id, escaped, waiting ? ",\"waiting\":true" : "");
 	free(escaped);
 }
 
 void
 todo_add(int64_t project_id, const char *title)
 {
-	todo_send_add(project_id, title);
+	todo_send_add(project_id, title, 0);
 }
 
 int64_t
@@ -2122,6 +2128,7 @@ todo_session_changed(__unused const char *name, struct event_payload *ep,
 		return;
 	c->todo_sel_set = 0;
 	c->todo_touched = 0;
+	c->todo_quick_set = 0;
 	/* Settings are not per project: taking one off keeps them open. */
 	if (c->todo_mode != TODO_MODE_SETTINGS)
 		c->todo_mode = TODO_MODE_BOARD;
@@ -2279,7 +2286,7 @@ todo_add_callback(struct client *c, void *data, const char *s,
 	struct todo_add_data	*add = data;
 
 	if (s != NULL && *s != '\0' && (~c->flags & CLIENT_DEAD))
-		todo_send_add(add->project_id, s);
+		todo_send_add(add->project_id, s, 0);
 	return (PROMPT_CLOSE);
 }
 
@@ -2304,6 +2311,71 @@ todo_prompt_add(struct client *c)
 	add->project_id = project_id;
 	status_prompt_set(c, NULL, "Title: ", NULL, todo_add_callback,
 	    todo_add_free, add, 0, PROMPT_TYPE_COMMAND);
+}
+
+/* A on the board: a TODO to name from the first prompt, opened at once. */
+static void
+todo_quick(struct client *c)
+{
+	int64_t	project_id;
+
+	if (c == NULL || c->session == NULL ||
+	    c->todo_mode != TODO_MODE_BOARD || todo_typing(c))
+		return;
+	if (todo_event == NULL || !todo_board_project(c->session, &project_id))
+		return;
+	c->todo_quick_set = 1;
+	c->todo_quick_project = project_id;
+	c->todo_quick_after = todo_todo_last_id(project_id);
+	todo_send_add(project_id, TODO_QUICK_TITLE, 1);
+}
+
+/* Open the TODO the add made for a waiting client. */
+static void
+todo_quick_open(int64_t project_id)
+{
+	struct client		*c;
+	struct todo_card	 card;
+	struct winlink		*wl;
+	int64_t			 id;
+
+	TAILQ_FOREACH(c, &clients, entry) {
+		if (!c->todo_quick_set || c->todo_quick_project != project_id ||
+		    (c->flags & CLIENT_DEAD) || c->session == NULL)
+			continue;
+		id = todo_todo_find(project_id, TODO_QUICK_TITLE,
+		    c->todo_quick_after + 1);
+		if (id == 0)
+			continue;
+		c->todo_quick_set = 0;
+		card.kind = TODO_CARD_TODO;
+		card.id = id;
+		c->todo_column = 0;
+		c->todo_sel_kind = TODO_CARD_TODO;
+		c->todo_sel_id = id;
+		c->todo_sel_set = 1;
+		todo_sel_follow(c);
+		wl = todo_spawn_card_agent(c->session, c, NULL, &card,
+		    todo_settings.agent);
+		if (wl != NULL)
+			todo_enter(c, wl);
+	}
+}
+
+static void
+todo_window_closed(__unused const char *name, struct event_payload *ep,
+    __unused void *data)
+{
+	struct window		*w;
+	struct todo_card	 card;
+
+	if ((w = event_payload_get_window(ep, "window")) == NULL ||
+	    !todo_window_card(w, &card) || card.kind != TODO_CARD_TODO ||
+	    options_get_only(w->options, "@card_agent") == NULL ||
+	    options_get_only(w->options, "@ai_state") != NULL)
+		return;
+	todo_send("{\"op\":\"discard_waiting\",\"id\":%lld}\n",
+	    (long long)card.id);
 }
 
 static int
@@ -2504,12 +2576,18 @@ cmd_todo_exec(struct cmd *self, struct cmdq_item *item)
 		todo_move(c, TODO_COLUMNS, 0);
 	else if (strcmp(action, "add") == 0)
 		todo_prompt_add(c);
+	else if (strcmp(action, "quick") == 0)
+		todo_quick(c);
 	else if (strcmp(action, "project") == 0)
 		todo_open_picker(c);
 	else if (strcmp(action, "cycle") == 0)
 		todo_cycle(c);
-	else if (strcmp(action, "open") == 0)
-		todo_open(c, item);
+	else if (strcmp(action, "open") == 0) {
+		if (todo_settings.nsnippets != 0)
+			todo_snippet_dialog(c);
+		else
+			todo_open(c, item);
+	}
 	else if (strcmp(action, "back") == 0)
 		todo_back(c);
 	else if (strcmp(action, "menu") == 0)
@@ -2572,5 +2650,6 @@ todo_start(void)
 	evtimer_set(&todo_reshow_timer, todo_reshow_callback, NULL);
 	evtimer_set(&todo_spin_timer, todo_spin_callback, NULL);
 	events_add_sink("window-unlinked", todo_reshow_soon, NULL);
+	events_add_sink("window-closed", todo_window_closed, NULL);
 	events_add_sink("window-resized", todo_reshow_soon, NULL);
 }

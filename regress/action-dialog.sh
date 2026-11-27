@@ -311,6 +311,8 @@ title = [h for h in submits if "conversation-title" in h["command"]]
 state = [h for h in submits if "@ai_state" in h["command"]]
 assert title and title[0].get("async") is True, "the title hook waits for the request"
 assert state and not any(h.get("async") for h in state), "the state hook is asynchronous"
+names = [h for h in submits if "name-todo" in h["command"]]
+assert names and names[0].get("async") is True, "the naming hook waits for the request"
 sessions = [h for g in hooks.get("SessionStart", []) for h in g["hooks"]]
 set_options = [h for h in sessions if "@conversation" in h["command"]]
 records = [h for h in sessions if "conversation-session" in h["command"]]
