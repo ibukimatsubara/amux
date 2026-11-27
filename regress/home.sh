@@ -434,6 +434,39 @@ sys.exit(0 if json.loads(s.makefile().readline())["ok"] else 1)' \
 wait_for '[ -n "$(card_window beta todo $CALL)" ]' \
 	"call mom's conversation did not follow it to beta"
 
+# A on the home adds a 指示待ち TODO of no project and opens its conversation
+# on the home.
+keys A
+wait_for 'todos 0 | grep -qx "指示待ち"' \
+	"A on the home did not add 指示待ち with no project"
+QUICK=$(amux-todo list 0 | python3 -c '
+import json, sys
+print([t["id"] for t in json.load(sys.stdin)["todos"]
+       if t["title"] == "指示待ち"][0])')
+wait_for '[ "$($INNER display -p -t home "#{@card_kind} #{@card_id}")" = "todo $QUICK" ]' \
+	"A on the home did not open the conversation of 指示待ち"
+wait_for 'screen | grep -q "claude in home"' \
+	"the conversation of 指示待ち does not run in the home folder"
+keys C-]
+
+# With snippets, Enter on a gathered card offers its conversation in the
+# project, and a snippet is typed into it.
+printf '{"snippets": ["スニペットを送る"]}\n' >"$HOME/.config/amux/settings.json"
+$INNER reload-settings || fail "reload-settings failed"
+keys l
+in_column "fix login" 1
+keys Enter
+wait_for 'screen | grep -q "会話を開く"' \
+	"Enter with snippets on the home does not offer fix login's conversation"
+keys Down Enter
+wait_for 'grep -q "スニペットを送る" "$HOME/claude-input" 2>/dev/null' \
+	"the snippet was not typed into fix login's conversation"
+[ -n "$(card_window alpha todo 1)" ] ||
+	fail "the snippet took fix login's conversation out of alpha"
+printf '{}\n' >"$HOME/.config/amux/settings.json"
+$INNER reload-settings || fail "reload-settings failed"
+keys h
+
 # Starting again opens the home again.
 keys q
 wait_for '[ -z "$(client_session)" ]' "q did not detach"
