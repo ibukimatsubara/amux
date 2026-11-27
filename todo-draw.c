@@ -42,7 +42,8 @@ static void	todo_spinner_update(void);
 static u_int	todo_content_width(struct client *);
 static void	todo_column_widths(u_int, u_int *);
 static u_int	todo_add_text(struct evbuffer *, const char *, u_int);
-static void	todo_add_rule(struct evbuffer *, u_int, u_int, u_int);
+static void	todo_add_rule(struct evbuffer *, const u_int *, u_int, u_int,
+		    u_int, const char *);
 static void	todo_add_state(struct evbuffer *,
 		    const struct todo_state_info *);
 static void	todo_add_spinner(struct evbuffer *);
@@ -144,6 +145,22 @@ todo_content_width(struct client *c)
 	return (width);
 }
 
+/*
+ * Whether the board draws the lines over and under its columns. The side
+ * status line joins them where it crosses.
+ */
+int
+todo_board_rule(struct client *c)
+{
+	if (c == NULL || c->session == NULL)
+		return (0);
+	if (c->todo_mode == TODO_MODE_SETTINGS)
+		return (0);
+	if (todo_content_width(c) == 0)
+		return (0);
+	return (status_side_rows(c) >= 4);
+}
+
 static void
 todo_column_widths(u_int width, u_int *columns)
 {
@@ -209,18 +226,26 @@ todo_add_fg(struct evbuffer *line, enum todo_colour_role role)
 	evbuffer_add_printf(line, "#[fg=%s]", todo_colour(role));
 }
 
-/* A horizontal line, in the accent colour from column from up to to. */
+/*
+ * A horizontal line, in the accent colour from column from up to to, with the
+ * junction character where the column lines cross it.
+ */
 static void
-todo_add_rule(struct evbuffer *line, u_int width, u_int from, u_int to)
+todo_add_rule(struct evbuffer *line, const u_int *columns, u_int width,
+    u_int from, u_int to, const char *junction)
 {
-	u_int	i;
+	u_int	i, column = 0, at = 0;
 
 	for (i = 0; i < width; i++) {
 		if (i == from && from < to)
 			todo_add_fg(line, TODO_ROLE_ACCENT);
 		else if (i == 0 || i == to)
 			todo_add_fg(line, TODO_ROLE_SEPARATOR);
-		evbuffer_add(line, "─", strlen("─"));
+		if (column < TODO_COLUMNS && i == at) {
+			evbuffer_add(line, junction, strlen(junction));
+			at += columns[column++] + 1;
+		} else
+			evbuffer_add(line, "─", strlen("─"));
 	}
 	todo_add_fg(line, TODO_ROLE_TEXT);
 }
@@ -740,7 +765,7 @@ todo_get(struct client *c, struct session *s)
 			row = c->todo_row;
 			rows = status_side_rows(c);
 		}
-		rule = (rows >= 4);
+		rule = todo_board_rule(c);
 		/* On the board, the selected column is outlined in the accent. */
 		frame = (c != NULL && !todo_typing(c));
 		for (i = 0; i < column; i++)
@@ -748,13 +773,14 @@ todo_get(struct client *c, struct session *s)
 
 		/* The line under the project row, and the board's text colour. */
 		todo_add_fg(buffer, TODO_ROLE_TEXT);
+		banner = github_banner(s);
 		if (rule) {
-			todo_add_rule(buffer, width, from,
-			    frame ? from + columns[column] + 2 : from);
+			todo_add_rule(buffer, columns, width, from,
+			    frame ? from + columns[column] + 2 : from,
+			    banner != NULL ? "─" : "┬");
 			line++;
 		}
 
-		banner = github_banner(s);
 		if (banner != NULL) {
 			evbuffer_add(buffer, "#[nl]", strlen("#[nl]"));
 			todo_add_literal(buffer, banner, width);
@@ -848,7 +874,8 @@ todo_get(struct client *c, struct session *s)
 				line++;
 			}
 			evbuffer_add(buffer, "#[nl]", strlen("#[nl]"));
-			todo_add_rule(buffer, width, 0, 0);
+			todo_add_rule(buffer, columns, width, from,
+			    frame ? from + columns[column] + 2 : from, "┴");
 			line++;
 		}
 	}
