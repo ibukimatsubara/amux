@@ -32,6 +32,7 @@
 static void	 status_message_area(struct client *, u_int *, u_int *);
 static void	 status_message_callback(int, short, void *);
 static void	 status_timer_callback(int, short, void *);
+static int	 status_side_junction(struct client *, int);
 
 /* Status timer callback. */
 static void
@@ -461,6 +462,24 @@ status_side_get_range(struct client *c, u_int x, u_int y)
 	return (style_ranges_get_range_at(&ss->ranges, x, y));
 }
 
+/*
+ * The character the line between the board and the window uses where it
+ * crosses one of the board's rules: a corner, or a tee when the top of the
+ * window is drawn there and the line goes on to the right.
+ */
+static int
+status_side_junction(struct client *c, int top)
+{
+	struct session	*s = c->session;
+
+	if (top && s->curw != NULL &&
+	    window_get_pane_status(s->curw->window) == PANE_STATUS_TOP)
+		return ('w');
+	if (s->sidestatusat == 0)
+		return (top ? 'k' : 'j');
+	return (top ? 'l' : 'm');
+}
+
 /* Draw side status line for client. Returns 1 if changed. */
 int
 status_side_redraw(struct client *c)
@@ -472,7 +491,7 @@ status_side_redraw(struct client *c)
 	struct format_tree		*ft;
 	char				*expanded;
 	u_int				 width, rows, n;
-	int				 flags, force = 0, linex;
+	int				 flags, force = 0, linex, cell, rule;
 
 	log_debug("%s enter", __func__);
 
@@ -537,9 +556,13 @@ status_side_redraw(struct client *c)
 		lgc.attr |= GRID_ATTR_CHARSET;
 		if (todo_side_line_accent(c))
 			lgc.fg = todo_accent();
+		rule = todo_board_rule(c);
 		for (n = 0; n < rows; n++) {
+			cell = 'x';
+			if (rule && (n == 0 || n == rows - 1))
+				cell = status_side_junction(c, n == 0);
 			screen_write_cursormove(&ctx, linex, n, 0);
-			screen_write_putc(&ctx, &lgc, 'x');
+			screen_write_putc(&ctx, &lgc, cell);
 		}
 		width--;
 	}
