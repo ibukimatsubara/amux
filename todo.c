@@ -53,6 +53,7 @@ const char *todo_action_names[TODO_ACTION_COUNT] = {
 	"project_next",
 	"quit",
 	"settings",
+	"refresh",
 	"browse"
 };
 
@@ -73,6 +74,7 @@ const char *todo_action_defaults[TODO_ACTION_COUNT][TODO_KEYS_MAX] = {
 	{ "]" },
 	{ "q" },
 	{ "," },
+	{ "r" },
 	{ "o" }
 };
 
@@ -909,15 +911,41 @@ todo_github_order(struct session *s, const struct github_card *card,
 	return (2);
 }
 
+static void
+todo_ai_working(struct session *s, struct window *w)
+{
+	struct todo_project	*p;
+	struct todo		*t;
+	struct todo_card	 card;
+	int64_t			 project_id;
+
+	if (s == NULL || w == NULL || !todo_project_id(s, &project_id))
+		return;
+	if (!todo_window_card(w, &card) || card.kind != TODO_CARD_TODO)
+		return;
+	if ((p = todo_find_project(project_id)) == NULL)
+		return;
+	TAILQ_FOREACH(t, &p->todos, entry) {
+		if (t->id == card.id)
+			break;
+	}
+	if (t == NULL || t->status != TODO_STATUS_TODO)
+		return;
+	t->status = TODO_STATUS_DOING;
+	todo_send_status(t->id, t->status);
+}
+
 /* The AI state of a card changed: put the columns in order again. */
 void
-todo_ai_state_changed(struct session *s)
+todo_ai_state_changed(struct session *s, struct window *w, const char *state)
 {
 	struct todo_project	*p;
 	int64_t			 project_id;
 
 	if (s == NULL || !todo_project_id(s, &project_id))
 		return;
+	if (state != NULL && strcmp(state, "working") == 0)
+		todo_ai_working(s, w);
 	if ((p = todo_find_project(project_id)) != NULL)
 		todo_sort_todos(s, p);
 	github_cards_resort(project_id);
@@ -2039,6 +2067,8 @@ cmd_todo_exec(struct cmd *self, struct cmdq_item *item)
 		server_client_detach(c, MSG_DETACH);
 	else if (strcmp(action, "settings") == 0)
 		todo_settings_open(c);
+	else if (strcmp(action, "refresh") == 0)
+		github_refresh(c->session);
 	else if (strcmp(action, "browse") == 0)
 		todo_browse(c);
 	else if (strcmp(action, "new") == 0)

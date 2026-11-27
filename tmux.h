@@ -4491,9 +4491,12 @@ struct github_card {
 void		 github_start(void);
 void		 github_stop(void);
 void		 github_projects_changed(void);
-void		 github_ai_state_changed(struct session *, const char *);
+void		 github_ai_state_changed(struct session *, struct window *,
+		     const char *);
 void		 github_action(int64_t, int64_t, const char *);
 const char	*github_banner(struct session *);
+void		 github_refresh(struct session *);
+int		 github_refreshing(struct session *);
 u_int		 github_card_count(struct session *, u_int);
 int		 github_card_at(struct session *, u_int, u_int,
 		     struct github_card *);
@@ -4563,7 +4566,8 @@ int		 todo_write_file(const char *, const char *);
 void		 todo_add_project(const char *);
 void		 todo_add(int64_t, const char *);
 void		 todo_cards_changed(int64_t, int);
-void		 todo_ai_state_changed(struct session *);
+void		 todo_ai_state_changed(struct session *, struct window *,
+		     const char *);
 struct session	*todo_project_session(int64_t);
 int		 todo_project_id_by_name(const char *, int64_t *);
 int		 todo_project_is_named(int64_t, const char *);
@@ -4571,7 +4575,7 @@ int64_t		 todo_todo_last_id(int64_t);
 int64_t		 todo_todo_find(int64_t, const char *, int64_t);
 const char	*todo_todo_title(int64_t, int64_t);
 int		 todo_schedule_run(int64_t, int, int64_t, const char *, int,
-		     u_int *);
+		     const char *, int, u_int *);
 int		 todo_github_order(struct session *, const struct github_card *,
 		     int64_t *);
 int		 todo_typing(struct client *);

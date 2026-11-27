@@ -71,6 +71,7 @@ enum todo_action {
 	TODO_ACTION_PROJECT_NEXT,
 	TODO_ACTION_QUIT,
 	TODO_ACTION_SETTINGS,
+	TODO_ACTION_REFRESH,
 	TODO_ACTION_BROWSE,
 	TODO_ACTION_COUNT
 };
@@ -160,6 +161,23 @@ enum todo_agent {
 extern const char *todo_agent_names[TODO_AGENT_COUNT];
 
 extern const char *todo_agent_display_names[TODO_AGENT_COUNT];
+
+/* The agents a schedule can use, shared by loading, settings and the API. */
+#define SCHEDULE_AGENT_COUNT 3
+
+extern const enum todo_agent schedule_agents[SCHEDULE_AGENT_COUNT];
+
+enum todo_agent	schedule_agent(u_int);
+
+const char	*schedule_model(u_int);
+
+void		schedule_set_agent(u_int, enum todo_agent);
+
+void		schedule_set_model(u_int, const char *);
+
+u_int		schedule_pi_model_names(const char ***);
+
+u_int		schedule_codex_model_names(const char ***);
 
 /* TODO settings from settings.json. */
 struct todo_settings {
@@ -381,7 +399,7 @@ void	todo_enter(struct client *, struct winlink *);
 
 struct winlink *todo_spawn_card_common(struct session *,
 		    struct client *, struct cmdq_item *, struct todo_card *, int,
-		    enum todo_agent, const char *, const char *, int);
+		    enum todo_agent, const char *, const char *, const char *, int);
 
 struct winlink *todo_spawn_card(struct client *, struct cmdq_item *,
 		    struct todo_card *, int);

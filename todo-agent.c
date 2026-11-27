@@ -927,8 +927,8 @@ todo_login_shell_argv(const char *shell, u_int *argc, char ***argv)
 struct winlink *
 todo_spawn_card_common(struct session *s, struct client *c,
     struct cmdq_item *item, struct todo_card *card, int shell,
-    enum todo_agent agent, const char *prompt, const char *resume,
-    int detached)
+    enum todo_agent agent, const char *prompt, const char *model,
+    const char *resume, int detached)
 {
 	struct spawn_context		 sc = { 0 };
 	struct todo_project		*p;
@@ -958,7 +958,7 @@ todo_spawn_card_common(struct session *s, struct client *c,
 				conversation = xstrdup(resume);
 			else
 				conversation = todo_uuid();
-			argv = xcalloc(10, sizeof *argv);
+			argv = xcalloc(12, sizeof *argv);
 			argv[argc++] = xstrdup("claude");
 			argv[argc++] = xstrdup(resume != NULL ? "--resume" :
 			    "--session-id");
@@ -969,6 +969,10 @@ todo_spawn_card_common(struct session *s, struct client *c,
 				argv[argc++] = xstrdup("--append-system-prompt");
 				argv[argc++] = xstrdup(context);
 			}
+			if (model != NULL) {
+				argv[argc++] = xstrdup("--model");
+				argv[argc++] = xstrdup(model);
+			}
 			if (prompt != NULL) {
 				/* A prompt like "- do it" is not an option. */
 				if (*prompt == '-')
@@ -976,10 +980,10 @@ todo_spawn_card_common(struct session *s, struct client *c,
 				argv[argc++] = xstrdup(prompt);
 			}
 			break;
-		/* Only schedules and the API give a prompt, to Claude Code. */
+		/* Schedules and the API give all three agents a prompt. */
 		case TODO_AGENT_CODEX:
 			todo_codex_hooks(c);
-			argv = xcalloc(4, sizeof *argv);
+			argv = xcalloc(8, sizeof *argv);
 			argv[argc++] = xstrdup("codex");
 			if (context != NULL) {
 				escaped = todo_toml_escape(context);
@@ -988,9 +992,19 @@ todo_spawn_card_common(struct session *s, struct client *c,
 				argv[argc++] = xstrdup("-c");
 				argv[argc++] = option;
 			}
+			if (model != NULL) {
+				argv[argc++] = xstrdup("-m");
+				argv[argc++] = xstrdup(model);
+			}
+			if (prompt != NULL) {
+				/* A prompt like "- do it" is not an option. */
+				if (*prompt == '-')
+					argv[argc++] = xstrdup("--");
+				argv[argc++] = xstrdup(prompt);
+			}
 			break;
 		case TODO_AGENT_PI:
-			argv = xcalloc(6, sizeof *argv);
+			argv = xcalloc(10, sizeof *argv);
 			argv[0] = xstrdup("pi");
 			if ((extension = todo_pi_extension()) != NULL) {
 				argv[1] = xstrdup("-e");
@@ -1001,6 +1015,14 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			if (context != NULL) {
 				argv[argc++] = xstrdup("--append-system-prompt");
 				argv[argc++] = xstrdup(context);
+			}
+			if (model != NULL) {
+				argv[argc++] = xstrdup("--model");
+				argv[argc++] = xstrdup(model);
+			}
+			if (prompt != NULL) {
+				argv[argc++] = xstrdup("--");
+				argv[argc++] = xstrdup(prompt);
 			}
 			break;
 		case TODO_AGENT_DSH_TUI:
@@ -1085,7 +1107,7 @@ todo_spawn_card(struct client *c, struct cmdq_item *item,
     struct todo_card *card, int shell)
 {
 	return (todo_spawn_card_common(c->session, c, item, card, shell,
-	    todo_settings.agent, NULL, NULL, 0));
+	    todo_settings.agent, NULL, NULL, NULL, 0));
 }
 
 struct winlink *
@@ -1093,13 +1115,14 @@ todo_spawn_card_agent(struct client *c, struct cmdq_item *item,
     struct todo_card *card, enum todo_agent agent)
 {
 	return (todo_spawn_card_common(c->session, c, item, card, 0, agent,
-	    NULL, NULL, 0));
+	    NULL, NULL, NULL, 0));
 }
 
 /* Start a schedule's conversation on a card without switching to it. */
 int
 todo_schedule_run(int64_t project_id, int kind, int64_t id,
-    const char *prompt, int hook, u_int *window_id)
+    const char *prompt, int agent, const char *model, int hook,
+    u_int *window_id)
 {
 	struct session	*s;
 	struct todo_card	 card;
@@ -1109,8 +1132,8 @@ todo_schedule_run(int64_t project_id, int kind, int64_t id,
 		return (0);
 	card.kind = (enum todo_card_kind)kind;
 	card.id = id;
-	wl = todo_spawn_card_common(s, NULL, NULL, &card, 0, TODO_AGENT_CLAUDE,
-	    prompt, NULL, 1);
+	wl = todo_spawn_card_common(s, NULL, NULL, &card, 0,
+	    (enum todo_agent)agent, prompt, model, NULL, 1);
 	if (wl == NULL)
 		return (0);
 	options_set_string(wl->window->options, "@schedule_run", 0, "%d",
