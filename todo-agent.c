@@ -86,13 +86,27 @@ todo_card_windows(struct session *s, struct todo_card *card,
 {
 	struct winlink		*wl, **list = NULL, *swap;
 	struct todo_card	 card1;
-	int64_t			 lowest = 0;
+	int64_t			 lowest = 0, session_project = 0;
+	int64_t			 window_project;
 	u_int			 n = 0, i, j, m;
-	int			 own = 0;
+	int			 own = 0, have_session_project;
 
+	if (s == NULL) {
+		*wlp = NULL;
+		return (0);
+	}
+	have_session_project = todo_board_project(s, &session_project);
 	RB_FOREACH(wl, winlinks, &s->windows) {
 		if (!todo_window_card(wl->window, &card1))
 			continue;
+		if (options_get_only(wl->window->options,
+		    "@card_project") != NULL) {
+			window_project = strtoll(options_get_string(
+			    wl->window->options, "@card_project"), NULL, 10);
+			if (!have_session_project ||
+			    window_project != session_project)
+				continue;
+		}
 		if (card1.kind == card->kind && card1.id == card->id)
 			own = 1;
 		else {
@@ -140,24 +154,58 @@ todo_card_windows(struct session *s, struct todo_card *card,
 
 int
 todo_selected_card(struct client *c, struct todo_card *card, struct todo **tp,
-    struct github_card *gc)
+    struct github_card *gc, struct session **sp, int64_t *project_id)
 {
-	struct todo	*t;
+	struct todo_home_item	 item;
+	struct todo		*t;
+	struct session		*s;
+	int64_t			 board_project;
 
 	*tp = NULL;
+	if (sp != NULL)
+		*sp = c->session;
+	if (c->session == NULL)
+		return (0);
 	if (c->todo_column == 0) {
 		if ((t = todo_selected(c)) == NULL)
 			return (0);
 		*tp = t;
 		card->kind = TODO_CARD_TODO;
 		card->id = t->id;
+		if (todo_board_project(c->session, &board_project) &&
+		    project_id != NULL)
+			*project_id = board_project;
 		return (1);
 	}
 	todo_clamp_selection(c);
+	if (todo_is_home(c->session)) {
+		if (!todo_home_card(c->todo_column, c->todo_row, &item))
+			return (0);
+		*card = item.card;
+		if (tp != NULL && item.card.kind == TODO_CARD_TODO)
+			*tp = todo_find_todo(item.project_id, item.card.id);
+		if (gc != NULL && item.card.kind != TODO_CARD_TODO) {
+			github_card_find(item.project_id,
+			    item.card.kind == TODO_CARD_PR, item.card.id, gc);
+		}
+		if (project_id != NULL)
+			*project_id = item.project_id;
+		if (sp != NULL) {
+			if (item.project_id == 0)
+				*sp = c->session;
+			else {
+				s = todo_project_session(item.project_id);
+				*sp = (s != NULL) ? s : c->session;
+			}
+		}
+		return (1);
+	}
 	if (!github_card_at(c->session, c->todo_column, c->todo_row, gc))
 		return (0);
 	card->kind = gc->is_pr ? TODO_CARD_PR : TODO_CARD_ISSUE;
 	card->id = gc->number;
+	if (project_id != NULL)
+		todo_project_id(c->session, project_id);
 	return (1);
 }
 
@@ -201,36 +249,89 @@ todo_view_window(struct session *s, struct client *c)
 }
 
 /*
+ * The home shows the windows of other sessions it has linked; let go of the
+ * ones no longer shown and of those whose project is gone.
+ */
+static void
+todo_unlink_stale(struct client *c)
+{
+	struct session	*s = c->session;
+	struct winlink	*wl, *wl1;
+	struct window	*cur;
+	struct client	*c1;
+	const char	*value;
+	int64_t		 project_id;
+	int		 used;
+
+	cur = (s->curw != NULL) ? s->curw->window : NULL;
+	RB_FOREACH_SAFE(wl, winlinks, &s->windows, wl1) {
+		if (options_get_only(wl->window->options,
+		    "@card_project") == NULL)
+			continue;
+		value = options_get_string(wl->window->options,
+		    "@card_project");
+		project_id = strtoll(value, NULL, 10);
+		if (project_id < 1)
+			continue;
+		used = 0;
+		TAILQ_FOREACH(c1, &clients, entry) {
+			if ((c1->flags & CLIENT_TODO_WINDOW) &&
+			    c1->todo_window == wl->window->id) {
+				used = 1;
+				break;
+			}
+		}
+		if (used)
+			continue;
+		if (wl->window == cur &&
+		    todo_project_session(project_id) != NULL)
+			continue;
+		todo_set_unlinking(1);
+		server_unlink_window(s, wl);
+		todo_set_unlinking(0);
+	}
+}
+
+/*
  * Show the selected card on the right: its window, or its details. Only looks
  * at what amux already holds; the keys stay on the board.
  */
 void
 todo_show_card(struct client *c)
 {
-	struct session		*s = c->session;
+	struct session		*s = c->session, *sp = NULL;
 	struct winlink		*wl;
 	struct todo_card	 card;
 	struct todo		*t;
-	struct github_card	 gc;
-	int64_t			 project_id;
+	struct github_card	 gc = { 0 };
+	int64_t			 project_id = 0;
+	u_int			 column = c->todo_column;
 	int			 found;
 
-	if (s == NULL || !todo_project_id(s, &project_id) ||
-	    todo_others_typing(s, c))
+	if (s == NULL || !todo_is_board(s) || todo_others_typing(s, c))
 		return;
-	found = todo_selected_card(c, &card, &t, &gc);
-	wl = found ? todo_card_window(s, &card, &gc) : NULL;
+	if (todo_is_home(s) && column > 0)
+		column--;
+	found = todo_selected_card(c, &card, &t, &gc, &sp, &project_id);
+	wl = NULL;
+	if (found && sp != NULL) {
+		wl = todo_card_window(sp, &card, &gc);
+		if (wl != NULL && sp != s)
+			wl = todo_link_window(s, wl);
+	}
 	if (wl == NULL) {
 		if ((wl = todo_view_window(s, c)) == NULL)
 			return;
-		todo_draw_view(s, wl, found ? &card : NULL, t, &gc,
-		    c->todo_column);
+		todo_draw_view(sp != NULL ? sp : s, wl,
+		    found ? &card : NULL, t, &gc, column);
 	}
 	if (session_set_current(s, wl) == 0) {
 		wl->window->latest = c;
 		recalculate_sizes();
 		server_redraw_session(s);
 	}
+	if (todo_is_home(s))
+		todo_unlink_stale(c);
 }
 
 /* Show the selected card unless the client's keys are in a window. */
@@ -251,6 +352,12 @@ todo_card_exists(struct session *s, struct todo_card *card)
 	if (card->kind != TODO_CARD_TODO)
 		return (github_card_exists(s, card->kind == TODO_CARD_PR,
 		    card->id));
+	if (todo_is_home(s)) {
+		/* Until amux-todo sends the list, keep every TODO's window. */
+		if ((p = todo_find_project(0)) == NULL || !p->has_todos)
+			return (1);
+		return (todo_todo_exists(card->id));
+	}
 	/* Until amux-todo sends the list, keep every TODO's window. */
 	if (!todo_project_id(s, &project_id) ||
 	    (p = todo_find_project(project_id)) == NULL || !p->has_todos)
@@ -273,17 +380,26 @@ todo_close_gone(struct session *s)
 	struct client		 *c;
 	struct todo_card	  card;
 	struct window		**gone = NULL;
+	const char		 *value;
 	u_int			  n = 0, i;
-	int64_t			  project_id;
 
-	if (s == NULL || !todo_project_id(s, &project_id))
+	if (s == NULL || !todo_is_board(s))
 		return;
 	RB_FOREACH(wl, winlinks, &s->windows) {
-		if (!todo_window_card(wl->window, &card) ||
-		    todo_card_exists(s, &card))
+		if (!todo_window_card(wl->window, &card))
+			continue;
+		if (todo_is_home(s) &&
+		    options_get_only(wl->window->options,
+		    "@card_project") != NULL) {
+			value = options_get_string(wl->window->options,
+			    "@card_project");
+			if (strtoll(value, NULL, 10) != 0)
+				continue;
+		}
+		if (todo_card_exists(s, &card))
 			continue;
 		TAILQ_FOREACH(c, &clients, entry) {
-			if (c->session == s && (c->flags & CLIENT_TODO_WINDOW) &&
+			if ((c->flags & CLIENT_TODO_WINDOW) &&
 			    c->todo_window == wl->window->id)
 				break;
 		}
@@ -825,6 +941,39 @@ todo_enter(struct client *c, struct winlink *wl)
 	c->todo_window = wl->window->id;
 }
 
+/* Link a window into a session, or the winlink it already has there. */
+struct winlink *
+todo_link_window(struct session *s, struct winlink *srcwl)
+{
+	struct winlink	*wl;
+	char		*cause = NULL;
+
+	if ((wl = winlink_find_by_window(&s->windows,
+	    srcwl->window)) != NULL)
+		return (wl);
+	if (server_link_window(srcwl->session, srcwl, s, -1, 0, 0,
+	    &cause) != 0) {
+		free(cause);
+		return (NULL);
+	}
+	return (winlink_find_by_window(&s->windows, srcwl->window));
+}
+
+/* Enter a card's window from the board, linking it first if it is elsewhere. */
+void
+todo_enter_card(struct client *c, struct session *sp, struct winlink *wl)
+{
+	struct winlink	*link;
+
+	if (c == NULL || c->session == NULL || wl == NULL)
+		return;
+	if (sp == c->session)
+		link = wl;
+	else if ((link = todo_link_window(c->session, wl)) == NULL)
+		return;
+	todo_enter(c, link);
+}
+
 /* Escape a string as the inside of a TOML basic string. */
 static char *
 todo_toml_escape(const char *s)
@@ -1039,8 +1188,8 @@ todo_login_shell_argv(const char *shell, u_int *argc, char ***argv)
 struct winlink *
 todo_spawn_card_common(struct session *s, struct client *c,
     struct cmdq_item *item, struct todo_card *card, int shell,
-    enum todo_agent agent, const char *prompt, const char *resume,
-    int detached)
+    enum todo_agent agent, const char *prompt, const char *model,
+    const char *resume, int detached)
 {
 	struct spawn_context		 sc = { 0 };
 	struct todo_project		*p;
@@ -1078,7 +1227,7 @@ todo_spawn_card_common(struct session *s, struct client *c,
 				conversation = xstrdup(resume);
 			else
 				conversation = todo_uuid();
-			argv = xcalloc(10, sizeof *argv);
+			argv = xcalloc(12, sizeof *argv);
 			argv[argc++] = xstrdup("claude");
 			argv[argc++] = xstrdup(resume != NULL ? "--resume" :
 			    "--session-id");
@@ -1089,17 +1238,14 @@ todo_spawn_card_common(struct session *s, struct client *c,
 				argv[argc++] = xstrdup("--append-system-prompt");
 				argv[argc++] = xstrdup(context);
 			}
-			if (prompt != NULL) {
-				/* A prompt like "- do it" is not an option. */
-				if (*prompt == '-')
-					argv[argc++] = xstrdup("--");
-				argv[argc++] = xstrdup(prompt);
+			if (model != NULL) {
+				argv[argc++] = xstrdup("--model");
+				argv[argc++] = xstrdup(model);
 			}
 			break;
-		/* Only schedules and the API give a prompt, to Claude Code. */
 		case TODO_AGENT_CODEX:
 			todo_codex_hooks(c);
-			argv = xcalloc(4, sizeof *argv);
+			argv = xcalloc(8, sizeof *argv);
 			argv[argc++] = xstrdup("codex");
 			if (context != NULL) {
 				escaped = todo_toml_escape(context);
@@ -1108,9 +1254,13 @@ todo_spawn_card_common(struct session *s, struct client *c,
 				argv[argc++] = xstrdup("-c");
 				argv[argc++] = option;
 			}
+			if (model != NULL) {
+				argv[argc++] = xstrdup("-m");
+				argv[argc++] = xstrdup(model);
+			}
 			break;
 		case TODO_AGENT_PI:
-			argv = xcalloc(6, sizeof *argv);
+			argv = xcalloc(10, sizeof *argv);
 			argv[0] = xstrdup("pi");
 			if ((extension = todo_pi_extension()) != NULL) {
 				argv[1] = xstrdup("-e");
@@ -1121,6 +1271,10 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			if (context != NULL) {
 				argv[argc++] = xstrdup("--append-system-prompt");
 				argv[argc++] = xstrdup(context);
+			}
+			if (model != NULL) {
+				argv[argc++] = xstrdup("--model");
+				argv[argc++] = xstrdup(model);
 			}
 			break;
 		case TODO_AGENT_DSH_TUI:
@@ -1140,6 +1294,14 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			break;
 		case TODO_AGENT_COUNT:
 			break;
+		}
+		/*
+		 * Every agent takes its first message after --, so a prompt
+		 * like "- do it" is not an option.
+		 */
+		if (prompt != NULL && argc != 0) {
+			argv[argc++] = xstrdup("--");
+			argv[argc++] = xstrdup(prompt);
 		}
 	}
 	if (!shell && argc != 0) {
@@ -1178,6 +1340,8 @@ todo_spawn_card_common(struct session *s, struct client *c,
 	    (long long)card->id);
 	options_set_string(wl->window->options, "@card_pane", 0, "%u",
 	    wl->window->active->id);
+	options_set_string(wl->window->options, "@card_project", 0, "%lld",
+	    (long long)project_id);
 	if (shell)
 		options_set_string(wl->window->options, "@card_shell", 0, "1");
 	else {
@@ -1202,30 +1366,32 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			todo_sort_todos(s, p);
 		github_cards_resort(project_id);
 	}
+	todo_home_sort(project_id);
 	server_redraw_session_group(s);
 	return (wl);
 }
 
 struct winlink *
-todo_spawn_card(struct client *c, struct cmdq_item *item,
+todo_spawn_card(struct session *sp, struct client *c, struct cmdq_item *item,
     struct todo_card *card, int shell)
 {
-	return (todo_spawn_card_common(c->session, c, item, card, shell,
-	    todo_settings.agent, NULL, NULL, 0));
+	return (todo_spawn_card_common(sp, c, item, card, shell,
+	    todo_settings.agent, NULL, NULL, NULL, sp != c->session));
 }
 
 struct winlink *
-todo_spawn_card_agent(struct client *c, struct cmdq_item *item,
-    struct todo_card *card, enum todo_agent agent)
+todo_spawn_card_agent(struct session *sp, struct client *c,
+    struct cmdq_item *item, struct todo_card *card, enum todo_agent agent)
 {
-	return (todo_spawn_card_common(c->session, c, item, card, 0, agent,
-	    NULL, NULL, 0));
+	return (todo_spawn_card_common(sp, c, item, card, 0, agent,
+	    NULL, NULL, NULL, sp != c->session));
 }
 
 /* Start a schedule's conversation on a card without switching to it. */
 int
 todo_schedule_run(int64_t project_id, int kind, int64_t id,
-    const char *prompt, int hook, u_int *window_id)
+    const char *prompt, int agent, const char *model, int hook,
+    u_int *window_id)
 {
 	struct session	*s;
 	struct todo_card	 card;
@@ -1235,8 +1401,8 @@ todo_schedule_run(int64_t project_id, int kind, int64_t id,
 		return (0);
 	card.kind = (enum todo_card_kind)kind;
 	card.id = id;
-	wl = todo_spawn_card_common(s, NULL, NULL, &card, 0, TODO_AGENT_CLAUDE,
-	    prompt, NULL, 1);
+	wl = todo_spawn_card_common(s, NULL, NULL, &card, 0,
+	    (enum todo_agent)agent, prompt, model, NULL, 1);
 	if (wl == NULL)
 		return (0);
 	options_set_string(wl->window->options, "@schedule_run", 0, "%d",

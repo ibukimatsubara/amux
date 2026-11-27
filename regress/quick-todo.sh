@@ -58,6 +58,13 @@ done
 EOF
 chmod +x "$DIR/bin/codex"
 # The agents' hooks find amux-todo on PATH, as next to amux once installed.
+# While $HOME/no-todo exists it fails, so amux cannot start one on its own.
+cat >"$DIR/bin/amux-todo" <<EOF
+#!/bin/sh
+[ -f "$HOME/no-todo" ] && exit 1
+exec "$TEST_AMUX_TODO" "\$@"
+EOF
+chmod +x "$DIR/bin/amux-todo"
 PATH=$DIR/bin:$(dirname "$TEST_AMUX_TODO"):$PATH
 export PATH
 
@@ -171,5 +178,31 @@ type_line /quit
 sleep 1
 board | grep -q "指示待ち" ||
 	fail "the TODO of a conversation that had an AI state went away"
+
+# A pressed while amux-todo is away adds nothing, so a 指示待ち made later
+# by someone else does not pull this client into its conversation.
+keys C-]
+wait_for '$OUTER capture-pane -pt outer | grep -q "^ *board .*Enter 会話"' \
+	"C-] did not go back to the board before amux-todo went away"
+touch "$HOME/no-todo"
+kill "$TODO_PID"
+wait "$TODO_PID" 2>/dev/null
+TODO_PID=
+wait_for '! $OUTER capture-pane -pt outer | grep -q "ログの出力先を変える"' \
+	"the board did not notice amux-todo went away"
+# Count the conversations Codex was started for; app-server is not one.
+opened=$(grep -vc '^app-server' "$HOME/codex-args")
+keys A
+$TEST_AMUX_TODO serve &
+TODO_PID=$!
+rm -f "$HOME/no-todo"
+wait_for '$OUTER capture-pane -pt outer | grep -q "ログの出力先を変える"' \
+	"the board did not come back with amux-todo"
+$TEST_AMUX_TODO add 1 "指示待ち" >/dev/null || fail "add failed"
+wait_for '[ "$(board | grep -o 指示待ち | wc -l)" = 2 ]' \
+	"the 指示待ち added later is not there"
+sleep 1
+[ "$(grep -vc '^app-server' "$HOME/codex-args")" = "$opened" ] ||
+	fail "an A that could not reach amux-todo opened a TODO added later"
 
 exit 0

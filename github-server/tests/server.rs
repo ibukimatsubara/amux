@@ -589,6 +589,28 @@ fn subscribers_receive_cards_after_a_sync() {
 }
 
 #[test]
+fn subscribers_hear_each_finished_check_even_without_changes() {
+    let mut s = setup(&[("me", "tok")], &["tok"]);
+    let mut sub = s.server.connect();
+    sub.send(json!({"op": "subscribe"}));
+    let wait_checked = |sub: &mut Conn| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let ev = sub.recv();
+            if ev["event"] == "checked" && ev["project"] == "p" {
+                return;
+            }
+            assert!(Instant::now() < deadline, "no checked event");
+        }
+    };
+    s.gh.with(|f| f.issues = vec![issue(1, "OPEN", T1)]);
+    s.conn.sync();
+    wait_checked(&mut sub);
+    s.conn.sync();
+    wait_checked(&mut sub);
+}
+
+#[test]
 fn bad_requests_fail_without_closing_the_connection() {
     let mut s = setup(&[("me", "tok")], &["tok"]);
     s.conn.send(json!({"op": "nope"}));

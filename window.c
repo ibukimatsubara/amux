@@ -2038,13 +2038,28 @@ window_ai_state_changed(struct options *oo, struct session *s,
     struct window *w, const char *old_state, const char *state,
     int window_option)
 {
+	struct session	*target = s;
+	const char	*value;
+	int64_t		 project_id;
+
+	/* A window linked into the home reports from the home session. */
+	if (options_get_only(oo, "@card_project") != NULL) {
+		value = options_get_string(oo, "@card_project");
+		project_id = strtoll(value, NULL, 10);
+		if (project_id == 0)
+			target = todo_home_session();
+		else
+			target = todo_project_session(project_id);
+		if (target == NULL)
+			target = s;
+	}
 	if (state != NULL && window_option &&
 	    (old_state == NULL || strcmp(old_state, state) != 0)) {
 		options_set_string(oo, "@ai_state_at", 0, "%lld",
 		    ++window_ai_state_counter);
-		schedule_ai_state_changed(s, w, state);
+		schedule_ai_state_changed(target, w, state);
 	}
-	github_ai_state_changed(s, state);
+	github_ai_state_changed(target, w, state);
 }
 
 /* Clear program status. */

@@ -53,6 +53,8 @@ struct github_project {
 	char			*login;
 	char			*banner;
 	int			 loaded;
+	int			 refreshing;	/* a sync is out, waiting for checked */
+	uint64_t		 refresh_sent;	/* get_timer() when the sync was sent */
 	struct github_card_items cards;
 
 	RB_ENTRY(github_project) entry;
@@ -131,6 +133,37 @@ github_banner(struct session *s)
 	return (p->banner);
 }
 
+void
+github_refresh(struct session *s)
+{
+	struct github_project	*p;
+	int64_t			 project_id;
+
+	if (github_event == NULL)
+		return;
+	if (!todo_project_id(s, &project_id))
+		return;
+	p = github_find_project(project_id);
+	if (p == NULL || p->repo == NULL)
+		return;
+	if (p->refresh_sent != 0 &&
+	    get_timer() - p->refresh_sent < 10000)
+		return;
+	p->refreshing = 1;
+	p->refresh_sent = get_timer();
+	github_send("{\"op\":\"sync\",\"project\":\"%lld\"}\n",
+	    (long long)project_id);
+	todo_cards_changed(project_id, 0);
+}
+
+int
+github_refreshing(struct session *s)
+{
+	struct github_project	*p = github_session_project(s);
+
+	return (p != NULL && p->refreshing);
+}
+
 u_int
 github_card_count(struct session *s, u_int column)
 {
@@ -192,6 +225,31 @@ github_card_at(struct session *s, u_int column, u_int row,
 		return (1);
 	}
 	return (0);
+}
+
+/* The cards of a column, in the order the board shows them. */
+u_int
+github_cards_column(struct session *s, u_int column,
+    struct github_card **listp)
+{
+	struct github_project	*p = github_session_project(s);
+	struct github_card_item	*c;
+	struct github_card	*list;
+	u_int			 n, i = 0;
+
+	*listp = NULL;
+	if (p == NULL || column == 0 || column >= 4)
+		return (0);
+	n = github_card_count(s, column);
+	if (n == 0)
+		return (0);
+	list = xcalloc(n, sizeof *list);
+	TAILQ_FOREACH(c, &p->cards, entry) {
+		if (c->column == (int)column)
+			github_card_fill(&list[i++], c);
+	}
+	*listp = list;
+	return (n);
 }
 
 int
@@ -427,6 +485,8 @@ github_update(int64_t project_id, const char *repo, const char *login,
 		p->login = NULL;
 		p->banner = NULL;
 		p->loaded = 0;
+		p->refreshing = 0;
+		p->refresh_sent = 0;
 		TAILQ_INIT(&p->cards);
 		RB_INSERT(github_projects, &github_projects, p);
 	}
@@ -555,6 +615,7 @@ github_handle_line(const char *line)
 	int64_t			 project_id;
 	const char		*errstr;
 	int			 loaded = 1;
+	struct github_project	*p;
 
 	if ((root = json_parse_extended(line, NULL)) == NULL)
 		return;
@@ -573,6 +634,17 @@ github_handle_line(const char *line)
 			json_find_boolean(root, "loaded", &loaded, NULL);
 			github_update(project_id, repo, login, banner, cards,
 			    loaded);
+		}
+	} else if (json_find_string(root, "event", &event, NULL) == 0 &&
+	    strcmp(event, "checked") == 0 &&
+	    json_find_string(root, "project", &project, NULL) == 0) {
+		project_id = strtonum(project, 0, LLONG_MAX, &errstr);
+		if (errstr == NULL) {
+			p = github_find_project(project_id);
+			if (p != NULL && p->refreshing) {
+				p->refreshing = 0;
+				todo_cards_changed(project_id, 0);
+			}
 		}
 	}
 	json_destroy_node(root);
@@ -611,6 +683,8 @@ github_schedule_retry(void)
 static void
 github_disconnect(void)
 {
+	struct github_project	*p;
+
 	if (github_event != NULL) {
 		bufferevent_free(github_event);
 		github_event = NULL;
@@ -619,6 +693,8 @@ github_disconnect(void)
 		close(github_fd);
 		github_fd = -1;
 	}
+	RB_FOREACH(p, github_projects, &github_projects)
+		p->refreshing = 0;
 }
 
 static char *
@@ -734,11 +810,12 @@ github_projects_changed(void)
 }
 
 void
-github_ai_state_changed(struct session *s, const char *state)
+github_ai_state_changed(struct session *s, struct window *w,
+    const char *state)
 {
 	int64_t	project_id;
 
-	todo_ai_state_changed(s);
+	todo_ai_state_changed(s, w, state);
 	if (state == NULL || strcmp(state, "replied") != 0)
 		return;
 	if (!todo_project_id(s, &project_id))

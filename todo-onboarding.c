@@ -676,7 +676,7 @@ todo_onboarding_continue_callback(__unused struct cmdq_item *item, void *data)
 	/* Only the session plain amux made is closed when the user moves on. */
 	if (c->session != NULL &&
 	    options_get_only(c->session->options, "@amux_start") != NULL)
-		todo_open_first_project(c);
+		todo_open_home(c);
 	else if ((~c->flags & CLIENT_DEAD) &&
 	    (first = todo_first_project_session()) != NULL)
 		server_client_set_session(c, first);

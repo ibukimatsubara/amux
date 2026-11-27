@@ -68,6 +68,12 @@ static const struct api_command api_commands[] = {
 	  "Show a TODO card with its conversations.", "Todo",
 	  todo_api_todo_show,
 	  { { "ID", API_STRING, 1, "The TODO id." } } },
+	{ "todo add", "todo add TITLE [--project P]",
+	  "Add a TODO card; without --project it belongs to no project and "
+	  "shows on the home. \"todo add\" with no title opens the title "
+	  "prompt on the board.", "Todo", todo_api_todo_add,
+	  { { "TITLE", API_STRING, 1, "The title." },
+	    { "--project", API_STRING, 0, "The project (name or id)." } } },
 	{ "issue list", "issue list [--project P]", "List the Issue cards.",
 	  "IssueList", todo_api_issue_list, { API_PROJECT_FILTER } },
 	{ "issue show", "issue show NUMBER --project P",
@@ -89,23 +95,30 @@ static const struct api_command api_commands[] = {
 	  "Schedule", schedule_api_show,
 	  { { "NAME", API_STRING, 1, "The schedule name." } } },
 	{ "schedule create",
-	  "schedule create --name N --prompt-stdin TRIGGER [--project P]",
+	  "schedule create --name N --prompt-stdin TRIGGER [--project P] "
+	  "[--agent A] [--model M]",
 	  "Create a schedule, turned on; TRIGGER is one of --every, --daily, "
 	  "--weekly, --monthly, --github or --hook, and the prompt is read "
 	  "from stdin.", "Schedule", schedule_api_create,
 	  { { "--name", API_STRING, 1, "The schedule name." },
 	    { "--prompt-stdin", API_FLAG, 1, "The prompt to run." },
 	    { "--project", API_STRING, 0, "The project to run in." },
+	    { "--agent", API_STRING, 0, "The agent: claude, codex or pi." },
+	    { "--model", API_STRING, 0, "The agent's model; empty is the "
+	        "default." },
 	    API_TRIGGERS } },
 	{ "schedule edit",
 	  "schedule edit NAME [--rename N] [TRIGGER] [--project P] "
-	  "[--prompt-stdin]",
+	  "[--prompt-stdin] [--agent A] [--model M]",
 	  "Change a schedule; what is not given stays.", "Schedule",
 	  schedule_api_edit,
 	  { { "NAME", API_STRING, 1, "The schedule name." },
 	    { "--rename", API_STRING, 0, "A new name." },
 	    { "--prompt-stdin", API_FLAG, 0, "A new prompt." },
 	    { "--project", API_STRING, 0, "The project to run in." },
+	    { "--agent", API_STRING, 0, "The agent: claude, codex or pi." },
+	    { "--model", API_STRING, 0, "The agent's model; empty is the "
+	        "default." },
 	    API_TRIGGERS } },
 	{ "schedule enable", "schedule enable NAME", "Turn a schedule on.",
 	  "Schedule", schedule_api_enable,

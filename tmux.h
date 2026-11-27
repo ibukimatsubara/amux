@@ -2406,6 +2406,7 @@ struct client {
 	int			 todo_sel_set;
 	int			 todo_sel_kind;
 	int64_t			 todo_sel_id;
+	int64_t			 todo_sel_project;
 	int			 todo_touched;
 	u_int			 todo_window;
 	enum todo_mode		 todo_mode;
@@ -4491,10 +4492,15 @@ struct github_card {
 void		 github_start(void);
 void		 github_stop(void);
 void		 github_projects_changed(void);
-void		 github_ai_state_changed(struct session *, const char *);
+void		 github_ai_state_changed(struct session *, struct window *,
+		     const char *);
 void		 github_action(int64_t, int64_t, const char *);
 const char	*github_banner(struct session *);
+void		 github_refresh(struct session *);
+int		 github_refreshing(struct session *);
 u_int		 github_card_count(struct session *, u_int);
+u_int		 github_cards_column(struct session *, u_int,
+		     struct github_card **);
 int		 github_card_at(struct session *, u_int, u_int,
 		     struct github_card *);
 int		 github_card_exists(struct session *, int, int64_t);
@@ -4563,15 +4569,18 @@ int		 todo_write_file(const char *, const char *);
 void		 todo_add_project(const char *);
 void		 todo_add(int64_t, const char *);
 void		 todo_cards_changed(int64_t, int);
-void		 todo_ai_state_changed(struct session *);
+void		 todo_ai_state_changed(struct session *, struct window *,
+		     const char *);
 struct session	*todo_project_session(int64_t);
+struct session	*todo_home_session(void);
+int		 todo_is_home(struct session *);
 int		 todo_project_id_by_name(const char *, int64_t *);
 int		 todo_project_is_named(int64_t, const char *);
 int64_t		 todo_todo_last_id(int64_t);
 int64_t		 todo_todo_find(int64_t, const char *, int64_t);
 const char	*todo_todo_title(int64_t, int64_t);
 int		 todo_schedule_run(int64_t, int, int64_t, const char *, int,
-		     u_int *);
+		     const char *, int, u_int *);
 int		 todo_github_order(struct session *, const struct github_card *,
 		     int64_t *);
 int		 todo_typing(struct client *);
@@ -4583,6 +4592,7 @@ int		 todo_project_id(struct session *, int64_t *);
 char		*todo_project_path(struct client *, const char *);
 char		*todo_project_tabs(struct client *, struct session *);
 u_int		 todo_width(struct client *);
+int		 todo_board_rule(struct client *);
 char		*todo_get(struct client *, struct session *);
 char		*todo_header(void);
 char		*todo_agent_header(struct client *, struct window_pane *,
@@ -4595,6 +4605,7 @@ void		 todo_api_project_list(struct cmdq_item *, struct api_call *);
 void		 todo_api_project_add(struct cmdq_item *, struct api_call *);
 void		 todo_api_todo_list(struct cmdq_item *, struct api_call *);
 void		 todo_api_todo_show(struct cmdq_item *, struct api_call *);
+void		 todo_api_todo_add(struct cmdq_item *, struct api_call *);
 void		 todo_api_issue_list(struct cmdq_item *, struct api_call *);
 void		 todo_api_issue_show(struct cmdq_item *, struct api_call *);
 void		 todo_api_pr_list(struct cmdq_item *, struct api_call *);

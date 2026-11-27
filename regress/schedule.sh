@@ -310,6 +310,15 @@ cards "$(gh 10 pr "Old pr" review review_waiting me true ""),$(gh 40 pr "Quiet p
 wait_for '[ "$(card_windows pr 40)" -eq 1 ]' "the review of PR 40 did not start"
 W4=$($INNER list-windows -t proj -F '#{window_id} #{@card_kind} #{@card_id}' | awk '$2 == "pr" && $3 == 40 { print $1; exit }')
 $INNER set -w -t "$W4" @ai_state replied || exit 1
+# Showing the window in another session and taking it away again, as the home
+# does (#86), does not end the run: the window is still open.
+$INNER new-session -d -s peek "exec sleep 1000" || exit 1
+$INNER link-window -d -s "$W4" -t peek:9 || exit 1
+$INNER unlink-window -t peek:9 || exit 1
+sleep 0.5
+below "#40" 2 | grep -q "!レビュー失敗" &&
+	fail "taking the window away from another session ended the run"
+$INNER kill-session -t peek || exit 1
 $INNER kill-window -t "$W4" || exit 1
 wait_for 'below "#40" 2 | grep -q "!レビュー失敗"' "a review without a verdict is not a failure"
 
