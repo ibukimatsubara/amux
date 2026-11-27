@@ -2044,7 +2044,7 @@ window_ai_state_changed(struct options *oo, struct session *s,
 		    ++window_ai_state_counter);
 		schedule_ai_state_changed(s, w, state);
 	}
-	github_ai_state_changed(s, state);
+	github_ai_state_changed(s, w, state);
 }
 
 /* Clear program status. */
