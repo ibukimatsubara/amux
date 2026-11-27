@@ -1262,7 +1262,7 @@ todo_ai_working(struct session *s, struct window *w)
 	struct todo_card	 card;
 	int64_t			 project_id;
 
-	if (s == NULL || w == NULL || !todo_project_id(s, &project_id))
+	if (s == NULL || w == NULL || !todo_board_project(s, &project_id))
 		return;
 	if (!todo_window_card(w, &card) || card.kind != TODO_CARD_TODO)
 		return;
