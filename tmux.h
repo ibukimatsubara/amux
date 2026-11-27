@@ -4585,6 +4585,7 @@ int		 todo_project_id(struct session *, int64_t *);
 char		*todo_project_path(struct client *, const char *);
 char		*todo_project_tabs(struct client *, struct session *);
 u_int		 todo_width(struct client *);
+int		 todo_board_rule(struct client *);
 char		*todo_get(struct client *, struct session *);
 char		*todo_header(void);
 char		*todo_agent_header(struct client *, struct window_pane *,
