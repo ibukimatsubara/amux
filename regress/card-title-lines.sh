@@ -3,8 +3,9 @@
 # The settings screen sets how many lines a card's title takes on the board
 # (#103): 表示's カードのタイトルの行数 goes 1行, 2行, 3行 and back on Enter and
 # is saved to settings.json as card_title_lines. A TODO, Issue or PR title
-# wraps onto that many lines and is cut on the last one; the card's other lines
-# move down. The default is 1行, and the value is kept across a restart.
+# wraps onto that many lines by cell width, full-width text too, and is cut on
+# the last one; the card's other lines move down. The default is 1行, and the
+# value is kept across a restart.
 
 PATH=/bin:/usr/bin
 TERM=screen
@@ -116,7 +117,7 @@ start()
 }
 
 cat >"$DIR/event.json" <<'EOF'
-{"event":"cards","project":"1","banner":null,"cards":[{"number":3,"kind":"issue","title":"AAAAAAAAAA BBBBBBBBBB CCCCCCCCCC DDDDDDDDDD EEEEEEEEEE FFFFFFFFFF GGGGGGGGGG","column":"implementation","issues":[],"pending":null,"failed":null,"labels":[],"assignees":["alice"],"reviewers":[],"ci":null,"conflict":null,"state":"todo"}]}
+{"event":"cards","project":"1","banner":null,"cards":[{"number":3,"kind":"issue","title":"AAAAAAAAAA BBBBBBBBBB CCCCCCCCCC DDDDDDDDDD EEEEEEEEEE FFFFFFFFFF GGGGGGGGGG","column":"implementation","issues":[],"pending":null,"failed":null,"labels":[],"assignees":["alice"],"reviewers":[],"ci":null,"conflict":null,"state":"todo"},{"number":4,"kind":"pr","title":"あいうえおかきくけこさしすせそたちつて終なにぬねのはひふへほまみむめもやゆよらりるれろ","column":"approved","issues":[],"pending":null,"failed":null,"labels":[],"assignees":[],"reviewers":[],"ci":null,"conflict":null,"state":"merge_waiting"}]}
 EOF
 
 cat >"$DIR/fake-github.py" <<'EOF'
@@ -152,6 +153,9 @@ start
 cards | grep -q "dddddddddd" && fail "the TODO title wraps by default"
 cards | grep -q "DDDDDDDDDD" && fail "the Issue title wraps by default"
 below "#3" 2 | grep -q "未着手" || fail "the Issue's state is not under a 1-line title"
+# 終 is the 20th of the PR's full-width title: past its first line, on its
+# second, as each takes two cells.
+cards | grep -q "終" && fail "the full-width PR title wraps by default"
 
 keys ,
 wait_for 'screen | grep -q "カードのタイトルの行数"' "表示 has no card title lines row"
@@ -171,6 +175,7 @@ cards | grep -q "DDDDDDDDDD" || fail "the Issue title is not on two lines"
 cards | grep -q "ffffffffff" && fail "the TODO title takes more than two lines"
 cards | grep -q "FFFFFFFFFF" && fail "the Issue title takes more than two lines"
 below "#3" 3 | grep -q "未着手" || fail "the Issue's state is not under a 2-line title"
+cards | grep -q "終" || fail "the full-width PR title is not on two lines"
 
 # 3行: three lines, cut on the last one.
 keys , l j j j j j Enter
