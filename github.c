@@ -227,6 +227,31 @@ github_card_at(struct session *s, u_int column, u_int row,
 	return (0);
 }
 
+/* The cards of a column, in the order the board shows them. */
+u_int
+github_cards_column(struct session *s, u_int column,
+    struct github_card **listp)
+{
+	struct github_project	*p = github_session_project(s);
+	struct github_card_item	*c;
+	struct github_card	*list;
+	u_int			 n, i = 0;
+
+	*listp = NULL;
+	if (p == NULL || column == 0 || column >= 4)
+		return (0);
+	n = github_card_count(s, column);
+	if (n == 0)
+		return (0);
+	list = xcalloc(n, sizeof *list);
+	TAILQ_FOREACH(c, &p->cards, entry) {
+		if (c->column == (int)column)
+			github_card_fill(&list[i++], c);
+	}
+	*listp = list;
+	return (n);
+}
+
 int
 github_card_find(int64_t project_id, int is_pr, int64_t number,
     struct github_card *out)

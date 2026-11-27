@@ -68,6 +68,12 @@ static const struct api_command api_commands[] = {
 	  "Show a TODO card with its conversations.", "Todo",
 	  todo_api_todo_show,
 	  { { "ID", API_STRING, 1, "The TODO id." } } },
+	{ "todo add", "todo add TITLE [--project P]",
+	  "Add a TODO card; without --project it belongs to no project and "
+	  "shows on the home. \"todo add\" with no title opens the title "
+	  "prompt on the board.", "Todo", todo_api_todo_add,
+	  { { "TITLE", API_STRING, 1, "The title." },
+	    { "--project", API_STRING, 0, "The project (name or id)." } } },
 	{ "issue list", "issue list [--project P]", "List the Issue cards.",
 	  "IssueList", todo_api_issue_list, { API_PROJECT_FILTER } },
 	{ "issue show", "issue show NUMBER --project P",

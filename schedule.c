@@ -1075,9 +1075,14 @@ schedule_window_unlinked(__unused const char *name,
 	struct schedule_card	*sc;
 	struct github_card	 card;
 	struct window		*w;
+	struct winlink		*wl;
 	int			 failed;
 
 	if ((w = event_payload_get_window(ep, "window")) == NULL)
+		return;
+	/* Still linked elsewhere, as when the home stops showing it. */
+	wl = TAILQ_FIRST(&w->winlinks);
+	if (wl != NULL && TAILQ_NEXT(wl, wentry) != NULL)
 		return;
 	TAILQ_FOREACH_SAFE(run, &schedule_runs, entry, run1) {
 		if (run->window_id != w->id)

@@ -1203,6 +1203,95 @@ fn serve_ends_when_the_last_subscriber_leaves_and_keeps_its_writes() {
     assert_eq!(titles(&l["todos"]), vec!["from the cli", "last words"]);
 }
 
+// Issue #86: a TODO of no project has project_id 0. It is added, listed and
+// named like any other, and set_project later moves it into a project.
+#[test]
+fn todo_of_no_project_is_kept_and_moved_into_a_project() {
+    let env = Env::new("noproject");
+    {
+        let mut server = env.start();
+        let mut c = server.connect();
+        let a = c.call(json!({"op": "add", "project_id": 0, "title": "loose"}));
+        assert_eq!(a["ok"], true, "project_id 0 is a TODO of no project: {a}");
+        assert_eq!(a["todo"]["project_id"], 0, "{a}");
+        let id = a["todo"]["id"].clone();
+        let l = c.call(json!({"op": "list", "project_id": 0}));
+        assert_eq!(l["ok"], true, "{l}");
+        assert_eq!(titles(&l["todos"]), vec!["loose"]);
+
+        let m = c.call(json!({"op": "set_project", "id": id, "project_id": 2}));
+        assert_eq!(m["ok"], true, "{m}");
+        assert_eq!(m["todo"]["project_id"], 2, "{m}");
+        assert_eq!(m["todo"]["title"], "loose", "{m}");
+        let l0 = c.call(json!({"op": "list", "project_id": 0}));
+        assert!(titles(&l0["todos"]).is_empty(), "moved out of no project: {l0}");
+        let l2 = c.call(json!({"op": "list", "project_id": 2}));
+        assert_eq!(titles(&l2["todos"]), vec!["loose"]);
+
+        let missing = c.call(json!({"op": "set_project", "id": 999999, "project_id": 2}));
+        assert_eq!(missing["ok"], false, "{missing}");
+        let negative = c.call(json!({"op": "set_project", "id": id, "project_id": -1}));
+        assert_eq!(negative["ok"], false, "{negative}");
+        let negative = c.call(json!({"op": "add", "project_id": -1, "title": "bad"}));
+        assert_eq!(negative["ok"], false, "{negative}");
+        thread::sleep(Duration::from_millis(500));
+        server.kill();
+    }
+    let server = env.start();
+    let l2 = server.connect().call(json!({"op": "list", "project_id": 2}));
+    assert_eq!(titles(&l2["todos"]), vec!["loose"], "the move was saved: {l2}");
+}
+
+// The board of the project a TODO left must lose it, and the board it went to
+// must get it.
+#[test]
+fn subscriber_gets_both_lists_when_a_todo_moves() {
+    let env = Env::new("move-sub");
+    let server = env.start();
+    let mut c = server.connect();
+    let a = c.call(json!({"op": "add", "project_id": 0, "title": "loose"}));
+    let mut sub = server.connect();
+    sub.send(&json!({"op": "subscribe"}));
+    let first = sub.recv_todos();
+    assert_eq!(first["project_id"], 0, "{first}");
+    assert_eq!(titles(&first["todos"]), vec!["loose"]);
+
+    c.call(json!({"op": "set_project", "id": a["todo"]["id"], "project_id": 1}));
+    let mut lists = std::collections::BTreeMap::new();
+    for _ in 0..2 {
+        let ev = sub.recv_todos();
+        assert_eq!(ev["event"], "todos", "{ev}");
+        lists.insert(ev["project_id"].as_i64().unwrap(), titles(&ev["todos"]));
+    }
+    assert_eq!(lists.get(&1), Some(&vec!["loose".to_string()]), "{lists:?}");
+    assert_eq!(lists.get(&0), Some(&Vec::<String>::new()), "{lists:?}");
+}
+
+// Muse and the hooks of a no-project TODO's conversation use the CLI with 0.
+#[test]
+fn cli_takes_project_id_0_for_no_project() {
+    let env = Env::new("cli-noproject");
+    let server = env.start();
+    let out = env.run(&["add", "0", "from muse"]);
+    assert!(out.status.success(), "{out:?}");
+    let a: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(a["todo"]["project_id"], 0, "{a}");
+    let id = a["todo"]["id"].to_string();
+    let out = env.run(&["list", "0"]);
+    assert!(out.status.success(), "{out:?}");
+    let l: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(titles(&l["todos"]), vec!["from muse"]);
+
+    prompt_hook(&env, &["0", "todo", &id], S1, "牛乳を買う");
+    let l = server
+        .connect()
+        .call(json!({"op": "list_conversations", "project_id": 0}));
+    assert_eq!(l["ok"], true, "{l}");
+    let list = l["conversations"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{l}");
+    assert_eq!(list[0]["title"], "牛乳を買う", "{l}");
+}
+
 // The first prompt of the conversation that A opened, as the agent's hook
 // hands it to amux-todo.
 fn name_todo_hook(env: &Env, path: &str, id: u64, agent: &str, prompt: &str) {

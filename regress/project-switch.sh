@@ -1,8 +1,9 @@
 #!/bin/sh
 
 # amux has no prefix key (#43): C-b is not a prefix. On the TODO side, ] moves
-# the client to the next project of the project row and [ to the previous one,
-# wrapping at either end, and a session with no project (main) is skipped.
+# the client to the next project of the project row and [ to the previous one.
+# The home comes before the first project and after the last (#86), and a
+# session with no project (main) is skipped.
 # q detaches the client and leaves every session running.
 
 PATH=/bin:/usr/bin
@@ -103,7 +104,11 @@ at beta
 keys "]"
 at gamma
 keys "]"
+at home
+keys "]"
 at alpha
+keys "["
+at home
 keys "["
 at gamma
 keys "["
@@ -111,7 +116,7 @@ at beta
 
 keys q
 wait_for '[ -z "$(client_session)" ]' "q did not detach the client"
-[ "$($INNER list-sessions -F x | wc -l)" -eq 4 ] ||
+[ "$($INNER list-sessions -F x | wc -l)" -eq 5 ] ||
 	fail "q did not keep the sessions"
 
 exit 0
