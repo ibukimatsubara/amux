@@ -115,6 +115,7 @@ static u_int			 todo_home_first[TODO_COLUMNS + 1];
 
 struct todo_settings	 todo_settings = {
 	.width_percent = TODO_WIDTH_DEFAULT,
+	.title_lines = 1,
 	.agent = TODO_AGENT_CLAUDE
 };
 
@@ -636,7 +637,7 @@ todo_clamp_offset(struct client *c, struct session *s, u_int count,
 	while (c->todo_offset < c->todo_row) {
 		used = 0;
 		for (i = c->todo_offset; i <= c->todo_row; i++) {
-			used += todo_card_block_height(s, i);
+			used += todo_card_block_height(c, s, i);
 			if (i + 1 == count && used != 0)
 				used--;
 			if (used > visible)
@@ -652,7 +653,7 @@ todo_clamp_offset(struct client *c, struct session *s, u_int count,
 		return;
 	used = 0;
 	for (i = c->todo_offset; i < count; i++) {
-		used += todo_card_block_height(s, i);
+		used += todo_card_block_height(c, s, i);
 		if (i + 1 == count && used != 0)
 			used--;
 		/* Too tall to move back; skip the rest of the tail. */
@@ -660,7 +661,7 @@ todo_clamp_offset(struct client *c, struct session *s, u_int count,
 			return;
 	}
 	while (c->todo_offset > 0) {
-		height = todo_card_block_height(s, c->todo_offset - 1);
+		height = todo_card_block_height(c, s, c->todo_offset - 1);
 		if (used + height > visible)
 			break;
 		used += height;
