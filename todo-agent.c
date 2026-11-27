@@ -42,6 +42,8 @@ static void
 todo_codex_hook_add(struct json_node *event, const char *command);
 static void	todo_codex_hooks(struct client *);
 static char	*todo_pi_extension(void);
+static char	*todo_dsh_tui_patch(void);
+static int	todo_write_if_changed(const char *, const char *);
 static char *
 todo_toml_escape(const char *s);
 static char *
@@ -749,12 +751,30 @@ out:
 	free(dir);
 }
 
-/* The Pi extension that reports the agent's state as OSC 7501. */
+static int
+todo_write_if_changed(const char *path, const char *data)
+{
+	char	*old;
+	int	 error = 0;
+
+	old = todo_read_file(path);
+	if (old == NULL || strcmp(old, data) != 0) {
+		if (todo_write_file(path, data) != 0) {
+			log_debug("could not write %s", path);
+			error = -1;
+		}
+	}
+	free(old);
+	return (error);
+}
+
+/* The Pi extension that reports the agent's state as OSC 7501 and asks Pi's
+ * own model to name a TODO made with A. */
 static char *
 todo_pi_extension(void)
 {
 	const char *home = find_home();
-	char	*dir, *path, *old, *bin, *escaped, *extension;
+	char	*dir, *path, *bin, *escaped, *extension;
 
 	if (home == NULL)
 		return (NULL);
@@ -768,26 +788,47 @@ todo_pi_extension(void)
 	free(bin);
 	xasprintf(&extension,
 	    "import { spawn } from \"node:child_process\";\n"
-	    "import type { ExtensionAPI } from "
-	    "\"@earendil-works/pi-coding-agent\";\n"
 	    "\n"
-	    "function report(state: string): void {\n"
+	    "function report(state) {\n"
 	    "\tprocess.stdout.write(`\\x1b]7501;state=${state}:app=pi"
 	    "\\x1b\\\\`);\n"
 	    "}\n"
 	    "\n"
-	    "export default function (pi: ExtensionAPI) {\n"
-	    "\tlet running = false;\n"
-	    "\tlet named = false;\n"
-	    "\tpi.on(\"input\", async (event: any) => {\n"
-	    "\t\tconst id = process.env.AMUX_TODO_ID;\n"
-	    "\t\tif (named || !id) return;\n"
-	    "\t\tnamed = true;\n"
+	    "async function nameTodo(id, text, ctx) {\n"
+	    "\ttry {\n"
+	    "\t\tconst result = await ctx.modelRegistry.streamSimple(ctx.model, {\n"
+	    "\t\t\tsystemPrompt: \"Write one short title, at most 30 "
+	    "characters, that names the task a user asked a coding agent to "
+	    "do. Write it in the language of the request. Reply with the "
+	    "title only.\",\n"
+	    "\t\t\tmessages: [{ role: \"user\", content: [{ type: "
+	    "\"text\", text: typeof text === \"string\" ? text : "
+	    "\"\" }], timestamp: Date.now() }],\n"
+	    "\t\t}, { sessionId: ctx.sessionManager?.getSessionId(), "
+	    "signal: AbortSignal.timeout(60000) }).result();\n"
+	    "\t\tif (result?.stopReason !== \"stop\") return;\n"
+	    "\t\tconst title = (result?.content ?? [])\n"
+	    "\t\t\t.filter((part) => part?.type === \"text\")\n"
+	    "\t\t\t.map((part) => part.text).join(\"\");\n"
+	    "\t\tif (!title) return;\n"
 	    "\t\tconst command = spawn(\"%s\", [\"name-todo\", id, "
 	    "\"pi\"]);\n"
 	    "\t\tcommand.on(\"error\", () => {});\n"
-	    "\t\tcommand.stdin.end(JSON.stringify({ prompt: "
-	    "typeof event.text === \"string\" ? event.text : \"\" }));\n"
+	    "\t\tcommand.stdin.end(JSON.stringify({ title }));\n"
+	    "\t} catch {\n"
+	    "\t\t// Keep the placeholder name when the model cannot answer.\n"
+	    "\t}\n"
+	    "}\n"
+	    "\n"
+	    "export default function (pi) {\n"
+	    "\tlet running = false;\n"
+	    "\tlet named = false;\n"
+	    "\tpi.on(\"before_agent_start\", (event, ctx) => {\n"
+	    "\t\tconst id = process.env.AMUX_NAME_TODO;\n"
+	    "\t\tif (named || event?.messageType !== \"user\" || !id || "
+	    "!ctx?.model) return;\n"
+	    "\t\tnamed = true;\n"
+	    "\t\tvoid nameTodo(id, event.prompt, ctx);\n"
 	    "\t});\n"
 	    "\tpi.on(\"agent_start\", async () => {\n"
 	    "\t\trunning = true;\n"
@@ -805,14 +846,85 @@ todo_pi_extension(void)
 	    "\t});\n"
 	    "}\n", escaped);
 	free(escaped);
-	old = todo_read_file(path);
-	if (old == NULL || strcmp(old, extension) != 0) {
-		if (todo_write_file(path, extension) != 0)
-			log_debug("could not write %s", path);
-	}
-	free(old);
+	(void)todo_write_if_changed(path, extension);
 	free(extension);
 	return (path);
+}
+
+/* The dsh-tui plugin, given as a --patch overlay, that hands amux-todo the
+ * title dsh-tui's own model made for the first message. */
+static char *
+todo_dsh_tui_patch(void)
+{
+	const char *home = find_home();
+	char	*dir, *plugin, *patch, *bin, *escaped, *contents;
+
+	if (home == NULL)
+		return (NULL);
+	xasprintf(&dir, "%s/.local/state/amux", home);
+	todo_make_dir(dir);
+	xasprintf(&plugin, "%s/dsh-plugin.mjs", dir);
+	xasprintf(&patch, "%s/dsh-patch.yml", dir);
+	free(dir);
+	if ((bin = todo_helper_path("amux-todo")) == NULL)
+		bin = xstrdup("amux-todo");
+	escaped = todo_json_escape(bin);
+	free(bin);
+	xasprintf(&contents,
+	    "import { spawn } from \"node:child_process\";\n"
+	    "\n"
+	    "export const name = \"amux-name-todo\";\n"
+	    "\n"
+	    "export function apply(ctx) {\n"
+	    "\tlet first;\n"
+	    "\tlet seen = false;\n"
+	    "\tlet named = false;\n"
+	    "\tconst same = (a, b) =>\n"
+	    "\t\t(a?.id == null || b?.id == null) ? a === b : a.id === b.id;\n"
+	    "\tctx.on(\"session/event\", (session, event) => {\n"
+	    "\t\tif (named) return;\n"
+	    "\t\tif (event?.type === \"user/message\") {\n"
+	    "\t\t\tif (!seen && event.data?.source?.kind === \"user\") {\n"
+	    "\t\t\t\tseen = true;\n"
+	    "\t\t\t\tfirst = session;\n"
+	    "\t\t\t}\n"
+	    "\t\t\treturn;\n"
+	    "\t\t}\n"
+	    "\t\tif (event?.type !== \"session/title\" || !seen) return;\n"
+	    "\t\tif (!same(session, first)) return;\n"
+	    "\t\tif (event.data?.source?.kind !== \"provider\") return;\n"
+	    "\t\tconst id = process.env.AMUX_NAME_TODO;\n"
+	    "\t\tif (!id) return;\n"
+	    "\t\tnamed = true;\n"
+	    "\t\tconst command = spawn(\"%s\", [\"name-todo\", id, "
+	    "\"dsh-tui\"]);\n"
+	    "\t\tcommand.on(\"error\", () => {});\n"
+	    "\t\tcommand.stdin.end(JSON.stringify({ title: "
+	    "event.data.title }));\n"
+	    "\t});\n"
+	    "}\n", escaped);
+	free(escaped);
+	if (todo_write_if_changed(plugin, contents) != 0) {
+		free(contents);
+		free(plugin);
+		free(patch);
+		return (NULL);
+	}
+	free(contents);
+	escaped = todo_json_escape(plugin);
+	free(plugin);
+	xasprintf(&contents,
+	    "- insert:\n"
+	    "    - id: amux-name-todo\n"
+	    "      name: \"%s\"\n", escaped);
+	free(escaped);
+	if (todo_write_if_changed(patch, contents) != 0) {
+		free(contents);
+		free(patch);
+		return (NULL);
+	}
+	free(contents);
+	return (patch);
 }
 
 /* Give the client's keys to a card's window, and show it. */
@@ -1084,20 +1196,28 @@ todo_spawn_card_common(struct session *s, struct client *c,
 	struct environ			*env;
 	struct winlink			*wl;
 	int64_t				 project_id = 0;
+	int				 name_todo = 0;
 	char				*amux, *settings, *extension;
 	char				*cause = NULL, **argv = NULL;
 	char				*context = NULL, *escaped, *option;
 	char				*conversation = NULL;
-	const char			*login_shell;
+	const char			*login_shell, *title;
 	u_int				 argc = 0;
 
 	todo_project_id(s, &project_id);
 	env = environ_create();
 	amux = todo_amux_path();
 	environ_set(env, "AMUX_BIN", 0, "%s", amux);
-	if (!shell && card->kind == TODO_CARD_TODO)
+	if (!shell && card->kind == TODO_CARD_TODO) {
 		environ_set(env, "AMUX_TODO_ID", 0, "%lld",
 		    (long long)card->id);
+		title = todo_todo_title(project_id, card->id);
+		if (title != NULL && strcmp(title, TODO_WAITING_TITLE) == 0) {
+			name_todo = 1;
+			environ_set(env, "AMUX_NAME_TODO", 0, "%lld",
+			    (long long)card->id);
+		}
+	}
 	if (!shell) {
 		context = todo_card_context(s, card);
 		switch (agent) {
@@ -1161,6 +1281,12 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			argv = xcalloc(4, sizeof *argv);
 			argv[0] = xstrdup("dsh-tui");
 			argc = 1;
+			if (name_todo &&
+			    (extension = todo_dsh_tui_patch()) != NULL) {
+				argv[1] = xstrdup("--patch");
+				argv[2] = extension;
+				argc = 3;
+			}
 			if (context != NULL) {
 				environ_set(env, "DSH_TUI_PERSONA", 0,
 				    "You are a coding agent.\n\n%s", context);

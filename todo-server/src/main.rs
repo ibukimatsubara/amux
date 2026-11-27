@@ -197,7 +197,13 @@ enum Request {
     List { project_id: i64 },
     SetStatus { id: i64, status: Status },
     SetProject { id: i64, project_id: i64 },
-    NameWaiting { id: i64, agent: String, prompt: String },
+    NameWaiting {
+        id: i64,
+        agent: String,
+        prompt: String,
+        #[serde(default)]
+        title: String,
+    },
     DiscardWaiting { id: i64 },
     AddProject { dir: String },
     ListProjects,
@@ -381,6 +387,8 @@ struct PromptHook {
 struct NameTodoHook {
     #[serde(default)]
     prompt: String,
+    #[serde(default)]
+    title: String,
 }
 
 const WAITING_TITLE: &str = "指示待ち";
@@ -518,7 +526,7 @@ fn name_todo(id: i64, agent: &str) -> i32 {
     };
     run_client(
         json!({"op": "name_waiting", "id": id, "agent": agent,
-            "prompt": hook.prompt}),
+            "prompt": hook.prompt, "title": hook.title}),
         false,
     )
 }
@@ -1107,12 +1115,19 @@ fn handle_connection(
                     )?,
                 }
             }
-            Request::NameWaiting { id, agent, prompt } => {
+            Request::NameWaiting {
+                id,
+                agent,
+                prompt,
+                title,
+            } => {
                 let spawn = {
                     let mut guard = state.lock().unwrap();
                     match guard.todos.get(&id) {
+                        // A finished title from Pi or dsh-tui still names it
+                        // after an earlier naming call failed.
                         Some(todo) if todo.title == WAITING_TITLE => {
-                            guard.received_prompt.insert(id)
+                            guard.received_prompt.insert(id) || !title.is_empty()
                         }
                         _ => false,
                     }
@@ -1122,7 +1137,7 @@ fn handle_connection(
                     let state = Arc::clone(&state);
                     let save_tx = save_tx.clone();
                     thread::spawn(move || {
-                        name_waiting(state, save_tx, id, agent, prompt)
+                        name_waiting(state, save_tx, id, agent, prompt, title)
                     });
                 }
             }
@@ -1891,12 +1906,16 @@ fn name_waiting(
     id: i64,
     agent: String,
     prompt: String,
+    title: String,
 ) {
-    let fallback = first_title_line(&prompt);
-    let title = agent_title(&agent, &prompt).unwrap_or(fallback);
-    if title.is_empty() {
+    let title = if title.is_empty() {
+        agent_title(&agent, &prompt)
+    } else {
+        Some(first_title_line(&title))
+    };
+    let Some(title) = title.filter(|title| !title.is_empty()) else {
         return;
-    }
+    };
     let mut guard = state.lock().unwrap();
     let updated = match guard.todos.get_mut(&id) {
         Some(todo) if todo.title == WAITING_TITLE => {

@@ -21,9 +21,6 @@
 #include "tmux.h"
 #include "todo.h"
 
-/* The name A gives the TODO it adds, until the first prompt names it. */
-#define TODO_QUICK_TITLE "指示待ち"
-
 static const char *todo_status_names[] = {
 	"todo",
 	"doing",
@@ -2328,7 +2325,7 @@ todo_quick(struct client *c)
 	c->todo_quick_set = 1;
 	c->todo_quick_project = project_id;
 	c->todo_quick_after = todo_todo_last_id(project_id);
-	todo_send_add(project_id, TODO_QUICK_TITLE, 1);
+	todo_send_add(project_id, TODO_WAITING_TITLE, 1);
 }
 
 /* Open the TODO the add made for a waiting client. */
@@ -2344,7 +2341,7 @@ todo_quick_open(int64_t project_id)
 		if (!c->todo_quick_set || c->todo_quick_project != project_id ||
 		    (c->flags & CLIENT_DEAD) || c->session == NULL)
 			continue;
-		id = todo_todo_find(project_id, TODO_QUICK_TITLE,
+		id = todo_todo_find(project_id, TODO_WAITING_TITLE,
 		    c->todo_quick_after + 1);
 		if (id == 0)
 			continue;

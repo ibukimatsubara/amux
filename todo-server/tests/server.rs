@@ -1439,7 +1439,7 @@ fn the_naming_call_passes_flags_for_a_light_model_without_tools_settings_or_sess
 }
 
 #[test]
-fn a_waiting_todo_is_named_by_the_first_line_when_the_agent_cannot() {
+fn a_waiting_todo_keeps_its_name_when_the_agent_cannot_name_it() {
     let env = Env::new("quickline");
     let path = fake_agent(&env, "claude", "");
     let server = start_with_path(&env, &path);
@@ -1447,12 +1447,69 @@ fn a_waiting_todo_is_named_by_the_first_line_when_the_agent_cannot() {
 
     let failed = add_quick(&mut c, 1);
     name_todo_hook(&env, &path, failed, "claude", "\n  ログの出力先を変える  \n二行目");
-    wait_title(&mut c, 1, failed, "ログの出力先を変える");
+    let pi = add_quick(&mut c, 1);
+    name_todo_hook(&env, &path, pi, "pi", "ログの出力先を変える");
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(todo_title(&mut c, 1, failed).as_deref(), Some("指示待ち"));
+    assert_eq!(todo_title(&mut c, 1, pi).as_deref(), Some("指示待ち"));
+}
+
+// Pi's extension and dsh-tui's plugin make the name inside the agent and hand
+// amux-todo the finished title.
+fn name_todo_title(env: &Env, path: &str, id: u64, agent: &str, title: &str) {
+    let mut child = env
+        .command()
+        .env("PATH", path)
+        .args(["name-todo", &id.to_string(), agent])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = json!({"title": title});
+    child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "name-todo failed");
+}
+
+#[test]
+fn a_title_made_by_the_agent_names_a_waiting_todo_as_given() {
+    let env = Env::new("quicktitle");
+    let (path, claude_args) = recording_agent(&env, "claude");
+    let server = start_with_path(&env, &path);
+    let mut c = server.connect();
 
     let pi = add_quick(&mut c, 1);
-    let long = "あ".repeat(40);
-    name_todo_hook(&env, &path, pi, "pi", &long);
-    wait_title(&mut c, 1, pi, &"あ".repeat(30));
+    name_todo_title(&env, &path, pi, "pi", "  列幅を直す  \n");
+    wait_title(&mut c, 1, pi, "列幅を直す");
+
+    let dsh = add_quick(&mut c, 1);
+    name_todo_title(&env, &path, dsh, "dsh-tui", "テストを足す");
+    wait_title(&mut c, 1, dsh, "テストを足す");
+
+    let mine = c.call(json!({"op": "add", "project_id": 1, "title": "自分で付けた名前"}));
+    let mine = mine["todo"]["id"].as_u64().unwrap();
+    name_todo_title(&env, &path, mine, "pi", "別の名前");
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(todo_title(&mut c, 1, mine).as_deref(), Some("自分で付けた名前"));
+    assert!(!claude_args.exists(), "a finished title still ran a naming call");
+}
+
+// The first agent could not name it; the TODO is opened again in Pi or
+// dsh-tui, which hand over a finished title.
+#[test]
+fn a_title_made_by_the_agent_names_a_todo_after_an_earlier_naming_failed() {
+    let env = Env::new("quickretry");
+    let path = fake_agent(&env, "claude", "");
+    let server = start_with_path(&env, &path);
+    let mut c = server.connect();
+    let id = add_quick(&mut c, 1);
+
+    name_todo_hook(&env, &path, id, "claude", "ログの出力先を変える");
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(todo_title(&mut c, 1, id).as_deref(), Some("指示待ち"));
+
+    name_todo_title(&env, &path, id, "pi", "ログの出力先を変える");
+    wait_title(&mut c, 1, id, "ログの出力先を変える");
 }
 
 #[test]
@@ -1512,27 +1569,3 @@ fn a_removed_waiting_todo_takes_its_conversations() {
     assert_eq!(l["conversations"], json!([]), "{l}");
 }
 
-#[test]
-fn a_naming_call_that_does_not_end_falls_back_to_the_first_line() {
-    let env = Env::new("quickhang");
-    let bin = env.home.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    std::fs::write(bin.join("claude"), "#!/bin/sh
-exec sleep 1000
-").unwrap();
-    Command::new("chmod").arg("+x").arg(bin.join("claude")).status().unwrap();
-    let path = format!("{}:/bin:/usr/bin", bin.display());
-    let server = start_with_path(&env, &path);
-    let mut c = server.connect();
-    let id = add_quick(&mut c, 1);
-
-    name_todo_hook(&env, &path, id, "claude", "止まらない呼び出し");
-    let deadline = Instant::now() + Duration::from_secs(90);
-    loop {
-        if todo_title(&mut c, 1, id).as_deref() == Some("止まらない呼び出し") {
-            break;
-        }
-        assert!(Instant::now() < deadline, "no fallback title after the naming call hung");
-        thread::sleep(Duration::from_millis(200));
-    }
-}
