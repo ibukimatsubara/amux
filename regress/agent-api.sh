@@ -308,6 +308,37 @@ $AMUX schedule show nightly --json | check "d['name'] == 'nightly'" ||
 $AMUX schedule show nope --json >"$DIR/err.json"
 [ $? -eq 3 ] || fail "a missing schedule does not exit 3"
 
+# A schedule names its agent and model (#104); none means Claude Code with
+# its own default model. Changing the agent drops the old agent's model, and
+# an empty --model goes back to the default.
+printf 'review\n' | $AMUX schedule create --name pick --daily 09:00 \
+    --agent codex --model gpt-test --prompt-stdin --json |
+    check "d['agent'] == 'codex' and d['model'] == 'gpt-test'" ||
+	fail "schedule create does not take --agent and --model"
+$AMUX schedule show pick --json | check "d['agent'] == 'codex' and
+    d['model'] == 'gpt-test'" || fail "schedule show does not show the agent and model"
+$AMUX schedule edit pick --model gpt-other --json |
+    check "d['agent'] == 'codex' and d['model'] == 'gpt-other'" ||
+	fail "schedule edit --model failed"
+$AMUX schedule edit pick --agent codex --model gpt-keep >/dev/null || fail "setting a codex model failed"
+$AMUX schedule edit pick --agent codex --json | check "d['model'] == 'gpt-keep'" ||
+	fail "naming the same agent again dropped the model"
+$AMUX schedule edit pick --agent pi --json |
+    check "d['agent'] == 'pi' and 'model' not in d" ||
+	fail "schedule edit --agent kept the old agent's model"
+$AMUX schedule edit pick --model prov/m --json | check "d['model'] == 'prov/m'" ||
+	fail "schedule edit --model for pi failed"
+$AMUX schedule edit pick --model '' --json | check "'model' not in d" ||
+	fail "an empty --model does not go back to the default"
+$AMUX schedule edit pick --agent dsh-tui --json >"$DIR/err.json"
+[ $? -eq 2 ] || fail "an agent a schedule can not use does not exit 2"
+check "d['error'] == 'invalid_argument'" <"$DIR/err.json" ||
+	fail "an agent a schedule can not use is not invalid_argument"
+$AMUX schedule show pick --json | check "d['agent'] == 'pi'" ||
+	fail "a bad --agent changed the schedule"
+$AMUX schedule show nightly --json | check "'agent' not in d and 'model' not in d" ||
+	fail "a schedule without --agent got an agent"
+
 # --- MCP ---
 
 PATH=$(dirname "$TEST_TMUX"):$PATH
