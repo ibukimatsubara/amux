@@ -759,11 +759,12 @@ github_projects_changed(void)
 }
 
 void
-github_ai_state_changed(struct session *s, const char *state)
+github_ai_state_changed(struct session *s, struct window *w,
+    const char *state)
 {
 	int64_t	project_id;
 
-	todo_ai_state_changed(s);
+	todo_ai_state_changed(s, w, state);
 	if (state == NULL || strcmp(state, "replied") != 0)
 		return;
 	if (!todo_project_id(s, &project_id))

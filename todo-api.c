@@ -852,7 +852,7 @@ todo_api_session_start(struct cmdq_item *item, struct api_call *call)
 		return;
 	}
 	wl = todo_spawn_card_common(s, NULL, NULL, &card, 0, TODO_AGENT_CLAUDE,
-	    call->input, NULL, 1);
+	    call->input, NULL, NULL, 1);
 	if (wl == NULL) {
 		api_error(item, call, "unexpected", "could not start %s", about);
 		return;

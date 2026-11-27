@@ -95,23 +95,30 @@ static const struct api_command api_commands[] = {
 	  "Schedule", schedule_api_show,
 	  { { "NAME", API_STRING, 1, "The schedule name." } } },
 	{ "schedule create",
-	  "schedule create --name N --prompt-stdin TRIGGER [--project P]",
+	  "schedule create --name N --prompt-stdin TRIGGER [--project P] "
+	  "[--agent A] [--model M]",
 	  "Create a schedule, turned on; TRIGGER is one of --every, --daily, "
 	  "--weekly, --monthly, --github or --hook, and the prompt is read "
 	  "from stdin.", "Schedule", schedule_api_create,
 	  { { "--name", API_STRING, 1, "The schedule name." },
 	    { "--prompt-stdin", API_FLAG, 1, "The prompt to run." },
 	    { "--project", API_STRING, 0, "The project to run in." },
+	    { "--agent", API_STRING, 0, "The agent: claude, codex or pi." },
+	    { "--model", API_STRING, 0, "The agent's model; empty is the "
+	        "default." },
 	    API_TRIGGERS } },
 	{ "schedule edit",
 	  "schedule edit NAME [--rename N] [TRIGGER] [--project P] "
-	  "[--prompt-stdin]",
+	  "[--prompt-stdin] [--agent A] [--model M]",
 	  "Change a schedule; what is not given stays.", "Schedule",
 	  schedule_api_edit,
 	  { { "NAME", API_STRING, 1, "The schedule name." },
 	    { "--rename", API_STRING, 0, "A new name." },
 	    { "--prompt-stdin", API_FLAG, 0, "A new prompt." },
 	    { "--project", API_STRING, 0, "The project to run in." },
+	    { "--agent", API_STRING, 0, "The agent: claude, codex or pi." },
+	    { "--model", API_STRING, 0, "The agent's model; empty is the "
+	        "default." },
 	    API_TRIGGERS } },
 	{ "schedule enable", "schedule enable NAME", "Turn a schedule on.",
 	  "Schedule", schedule_api_enable,

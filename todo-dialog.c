@@ -395,7 +395,7 @@ todo_dialog_conversation(struct client *c, struct cmdq_item *item,
 		}
 	}
 	wl = todo_spawn_card_common(sp, c, item, card, 0, TODO_AGENT_CLAUDE,
-	    NULL, row->session_id, sp != c->session);
+	    NULL, NULL, row->session_id, sp != c->session);
 	if (wl != NULL)
 		todo_enter_card(c, sp, wl);
 }
