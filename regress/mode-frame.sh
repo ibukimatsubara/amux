@@ -290,6 +290,23 @@ BARS=$(marks "$HEAD" '│' | sed 's/ │$//')
 	fail "the line under the board does not join the column lines: $(marks '^[─┴]' '┴┘┼') (bars at $BARS)"
 screen | grep -q '[┌└]' && fail "the board is boxed on the left"
 
+# Under a GitHub banner the column lines start below the banner row, so the
+# line over the board only joins the line to the agent pane.
+printf '{"event":"cards","project":"1","banner":"GitHub に届きません","cards":[]}\n' \
+    >"$DIR/event.json.new"
+mv "$DIR/event.json.new" "$DIR/event.json"
+wait_for 'screen | grep -q "GitHub に届きません"' "the banner is not shown"
+[ "$(marks '^[─┬]' '┬┐┼')" = "${BARS##* } ┐" ] ||
+	fail "the line over the banner has junctions that join nothing: $(marks '^[─┬]' '┬┐┼')"
+cards ""
+wait_for '! screen | grep -q "GitHub に届きません"' "the banner does not go away"
+
+# The outline of the selected column is closed by the line under the board.
+[ "$(char_fg '^┴' 1)" = "$ACCENT" ] ||
+	fail "the line under the selected column is not accented"
+[ "$(char_fg '^┴' 100)" = "$ACCENT" ] &&
+	fail "the line under the other columns is accented"
+
 [ "$(bar_fg "$HEAD" 1)" = "$ACCENT" ] ||
 	fail "the left line of the selected column is not accented"
 [ "$(fg_of "$HEAD" TODO)" = "$ACCENT" ] ||
