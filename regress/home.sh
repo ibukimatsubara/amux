@@ -467,6 +467,25 @@ printf '{}\n' >"$HOME/.config/amux/settings.json"
 $INNER reload-settings || fail "reload-settings failed"
 keys h
 
+# A gathered card's title wraps onto as many lines as card_title_lines says.
+amux-todo add 1 "a long title that goes on past the column WRAPPED" \
+	>/dev/null || fail "add the long title failed"
+LONG=$(amux-todo list 1 | python3 -c '
+import json, sys
+print([t["id"] for t in json.load(sys.stdin)["todos"]
+       if t["title"].startswith("a long title")][0])')
+echo hi | $INNER session start --project alpha --about todo:$LONG \
+	--message-stdin >/dev/null || fail "session start todo:$LONG failed"
+wait_for '[ -n "$(card_window alpha todo $LONG)" ]' "no conversation for the long title"
+ai "$(card_window alpha todo $LONG)" waiting
+in_column "a long title" 1
+[ "$(column_of WRAPPED)" = none ] || fail "one title line showed WRAPPED"
+printf '{"card_title_lines": 2}\n' >"$HOME/.config/amux/settings.json"
+$INNER reload-settings || fail "reload-settings failed"
+in_column WRAPPED 1
+printf '{}\n' >"$HOME/.config/amux/settings.json"
+$INNER reload-settings || fail "reload-settings failed"
+
 # Starting again opens the home again.
 keys q
 wait_for '[ -z "$(client_session)" ]' "q did not detach"
