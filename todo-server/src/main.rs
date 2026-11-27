@@ -14,11 +14,11 @@ use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process;
+use std::process::{self, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -188,9 +188,16 @@ struct Conversation {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request {
-    Add { project_id: i64, title: String },
+    Add {
+        project_id: i64,
+        title: String,
+        #[serde(default)]
+        waiting: bool,
+    },
     List { project_id: i64 },
     SetStatus { id: i64, status: Status },
+    NameWaiting { id: i64, agent: String, prompt: String },
+    DiscardWaiting { id: i64 },
     AddProject { dir: String },
     ListProjects,
     SetProjectOrder { project_ids: Vec<i64> },
@@ -216,6 +223,10 @@ enum Request {
 #[derive(Clone)]
 enum Change {
     Todo(Todo),
+    TodoRemoved {
+        project_id: i64,
+        id: i64,
+    },
     Project(Project),
     Candidates(Arc<Vec<Candidate>>),
     Usage(Arc<Vec<Service>>),
@@ -228,6 +239,10 @@ enum Change {
     // Published with the whole record; saved as an insert that keeps an
     // existing row and only fills a title the first prompt has not set.
     Conversation(Conversation),
+    ConversationRemoved {
+        project_id: i64,
+        session_id: String,
+    },
 }
 
 #[derive(Serialize)]
@@ -362,6 +377,16 @@ struct PromptHook {
 }
 
 #[derive(Deserialize)]
+struct NameTodoHook {
+    #[serde(default)]
+    prompt: String,
+}
+
+const WAITING_TITLE: &str = "指示待ち";
+
+const TITLE_PROMPT: &str = "Write one short title, at most 30 characters, that names the task a user asked a coding agent to do. Write it in the language of the request. Reply with the title only.";
+
+#[derive(Deserialize)]
 struct SessionStartHook {
     session_id: String,
     #[serde(default)]
@@ -387,6 +412,8 @@ struct State {
     next_project_id: i64,
     card_states: BTreeMap<(i64, CardKind, i64), CardState>,
     conversations: BTreeMap<String, Conversation>,
+    received_prompt: BTreeSet<i64>,
+    waiting: BTreeSet<i64>,
     subscribers: Vec<Sender<Change>>,
     subscribed: usize,
     candidates: Option<Arc<Vec<Candidate>>>,
@@ -421,6 +448,12 @@ fn main() {
                 usage();
             }
             run_client(json!({"op": "list", "project_id": project_id}), true)
+        }
+        "name-todo" => {
+            let id = args.next().unwrap_or_else(|| usage());
+            let id: i64 = id.parse().unwrap_or_else(|_| usage());
+            let agent = args.next().unwrap_or_else(|| usage());
+            name_todo(id, &agent)
         }
         "set" => {
             let id = args.next().unwrap_or_else(|| usage());
@@ -464,9 +497,28 @@ fn usage() -> ! {
     eprintln!("       amux-todo add <project_id> <title>");
     eprintln!("       amux-todo list <project_id>");
     eprintln!("       amux-todo set <id> <status>");
+    eprintln!("       amux-todo name-todo <id> <agent> < hook-input.json");
     eprintln!("       amux-todo conversation-title <project_id> <kind> <number> < hook-input.json");
     eprintln!("       amux-todo conversation-session <project_id> <kind> <number> < hook-input.json");
     process::exit(2);
+}
+
+// The UserPromptSubmit hook of a card's conversation: the first prompt of a
+// TODO asks the server to name it. Nothing is printed because the agent adds a
+// hook's output to the prompt.
+fn name_todo(id: i64, agent: &str) -> i32 {
+    let hook: NameTodoHook = match serde_json::from_reader(io::stdin().lock()) {
+        Ok(hook) => hook,
+        Err(err) => {
+            eprintln!("amux-todo: hook input: {err}");
+            return 1;
+        }
+    };
+    run_client(
+        json!({"op": "name_waiting", "id": id, "agent": agent,
+            "prompt": hook.prompt}),
+        false,
+    )
 }
 
 // The UserPromptSubmit hook of Claude Code: the first line of the prompt names
@@ -678,6 +730,8 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
         next_project_id,
         card_states,
         conversations,
+        received_prompt: BTreeSet::new(),
+        waiting: BTreeSet::new(),
         subscribers: Vec::new(),
         subscribed: 0,
         candidates: None,
@@ -903,6 +957,9 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
                     ],
                 )?;
             }
+            Change::TodoRemoved { id, .. } => {
+                tx.execute("DELETE FROM todos WHERE id = ?1", params![id])?;
+            }
             Change::Candidates(_) => {}
             Change::Usage(_) => {}
             Change::CardState {
@@ -943,6 +1000,12 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
                         &conversation.title,
                         conversation.created_at
                     ],
+                )?;
+            }
+            Change::ConversationRemoved { session_id, .. } => {
+                tx.execute(
+                    "DELETE FROM conversations WHERE session_id = ?1",
+                    params![session_id],
                 )?;
             }
             Change::Project(project) => {
@@ -997,7 +1060,11 @@ fn handle_connection(
         };
 
         match request {
-            Request::Add { project_id, title } => {
+            Request::Add {
+                project_id,
+                title,
+                waiting,
+            } => {
                 let result = {
                     let mut guard = state.lock().unwrap();
                     if project_id < 1 {
@@ -1016,6 +1083,9 @@ fn handle_connection(
                         };
                         guard.next_todo_id += 1;
                         guard.todos.insert(todo.id, todo.clone());
+                        if waiting {
+                            guard.waiting.insert(todo.id);
+                        }
                         publish(&mut guard, &Change::Todo(todo.clone()));
                         let _ = save_tx.send(Some(Change::Todo(todo.clone())));
                         Ok(todo)
@@ -1034,6 +1104,80 @@ fn handle_connection(
                         },
                     )?,
                 }
+            }
+            Request::NameWaiting { id, agent, prompt } => {
+                let spawn = {
+                    let mut guard = state.lock().unwrap();
+                    match guard.todos.get(&id) {
+                        Some(todo) if todo.title == WAITING_TITLE => {
+                            guard.received_prompt.insert(id)
+                        }
+                        _ => false,
+                    }
+                };
+                reply(&mut writer, &json!({"ok": true}))?;
+                if spawn {
+                    let state = Arc::clone(&state);
+                    let save_tx = save_tx.clone();
+                    thread::spawn(move || {
+                        name_waiting(state, save_tx, id, agent, prompt)
+                    });
+                }
+            }
+            Request::DiscardWaiting { id } => {
+                let changes = {
+                    let mut guard = state.lock().unwrap();
+                    if !guard.waiting.contains(&id) ||
+                        guard.received_prompt.contains(&id)
+                    {
+                        Vec::new()
+                    } else {
+                        guard.waiting.remove(&id);
+                        guard.received_prompt.remove(&id);
+                        match guard.todos.get(&id) {
+                            Some(todo) if todo.title == WAITING_TITLE => {
+                                let project_id = todo.project_id;
+                                guard.todos.remove(&id);
+                                let removed = Change::TodoRemoved { project_id, id };
+                                publish(&mut guard, &removed);
+                                let mut changes = vec![removed];
+                                let session_ids: Vec<String> = guard
+                                    .conversations
+                                    .values()
+                                    .filter(|conversation| {
+                                        matches!(
+                                            conversation.kind,
+                                            ConversationKind::Todo
+                                        ) && conversation.number == id
+                                    })
+                                    .map(|conversation| {
+                                        conversation.session_id.clone()
+                                    })
+                                    .collect();
+                                for session_id in session_ids {
+                                    let Some(conversation) = guard
+                                        .conversations
+                                        .remove(&session_id)
+                                    else {
+                                        continue;
+                                    };
+                                    let removed = Change::ConversationRemoved {
+                                        project_id: conversation.project_id,
+                                        session_id,
+                                    };
+                                    publish(&mut guard, &removed);
+                                    changes.push(removed);
+                                }
+                                changes
+                            }
+                            _ => Vec::new(),
+                        }
+                    }
+                };
+                for change in changes {
+                    let _ = save_tx.send(Some(change));
+                }
+                reply(&mut writer, &json!({"ok": true}))?;
             }
             Request::List { project_id } => {
                 if project_id < 1 {
@@ -1468,6 +1612,12 @@ fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) {
                         break;
                     }
                 }
+                Change::TodoRemoved { project_id, id } => {
+                    local.remove(&id);
+                    if send_todos(&mut stream, &local, project_id).is_err() {
+                        break;
+                    }
+                }
                 Change::Project(project) => {
                     local_projects.insert(project.id, project);
                     if send_projects(&mut stream, &local_projects).is_err() {
@@ -1514,6 +1664,15 @@ fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) {
                 Change::Conversation(conversation) => {
                     let project_id = conversation.project_id;
                     local_conversations.insert(conversation.session_id.clone(), conversation);
+                    if send_conversations(&mut stream, &local_conversations, project_id).is_err() {
+                        break;
+                    }
+                }
+                Change::ConversationRemoved {
+                    project_id,
+                    session_id,
+                } => {
+                    local_conversations.remove(&session_id);
                     if send_conversations(&mut stream, &local_conversations, project_id).is_err() {
                         break;
                     }
@@ -1592,6 +1751,123 @@ fn send_conversations(
 fn changed(state: &mut State, save_tx: &Sender<Option<Change>>, project: &Project) {
     publish(state, &Change::Project(project.clone()));
     let _ = save_tx.send(Some(Change::Project(project.clone())));
+}
+
+fn first_title_line(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("")
+        .chars()
+        .take(30)
+        .collect()
+}
+
+fn agent_title(agent: &str, prompt: &str) -> Option<String> {
+    let mut command = match agent {
+        "claude" => {
+            let mut command = Command::new("claude");
+            command.args([
+                "-p",
+                "--model",
+                "haiku",
+                "--tools",
+                "",
+                "--strict-mcp-config",
+                "--setting-sources",
+                "",
+                "--disable-slash-commands",
+                "--no-session-persistence",
+            ]);
+            command
+        }
+        "codex" => {
+            let mut command = Command::new("codex");
+            command.args([
+                "exec",
+                "--skip-git-repo-check",
+                "--sandbox",
+                "read-only",
+                "--ephemeral",
+                "-",
+            ]);
+            command
+        }
+        _ => return None,
+    };
+    let mut child = command
+        .env_remove("AMUX_PANE")
+        .env_remove("AMUX_BIN")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let input = format!("{TITLE_PROMPT}\n\n{prompt}");
+    if child.stdin.take()?.write_all(input.as_bytes()).is_err() {
+        let _ = child.wait();
+        return None;
+    }
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(100));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let output = child.wait_with_output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let title = first_title_line(&stdout);
+    if title.is_empty() || title == WAITING_TITLE {
+        None
+    } else {
+        Some(title)
+    }
+}
+
+fn name_waiting(
+    state: Arc<Mutex<State>>,
+    save_tx: Sender<Option<Change>>,
+    id: i64,
+    agent: String,
+    prompt: String,
+) {
+    let fallback = first_title_line(&prompt);
+    let title = agent_title(&agent, &prompt).unwrap_or(fallback);
+    if title.is_empty() {
+        return;
+    }
+    let mut guard = state.lock().unwrap();
+    let updated = match guard.todos.get_mut(&id) {
+        Some(todo) if todo.title == WAITING_TITLE => {
+            todo.title = title;
+            todo.updated_at = now();
+            Some(todo.clone())
+        }
+        _ => None,
+    };
+    if let Some(todo) = updated {
+        if todo.title != WAITING_TITLE {
+            guard.waiting.remove(&id);
+        }
+        publish(&mut guard, &Change::Todo(todo.clone()));
+        let _ = save_tx.send(Some(Change::Todo(todo)));
+    }
 }
 
 fn publish(state: &mut State, change: &Change) {
