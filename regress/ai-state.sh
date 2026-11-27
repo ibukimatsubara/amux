@@ -129,6 +129,8 @@ $TEST_AMUX_TODO serve &
 TODO_PID=$!
 wait_for '[ -S "$SOCKET" ]' "amux-todo did not start"
 $TEST_AMUX_TODO add 1 "fix the bug" >/dev/null || fail "add failed"
+DONE=$($TEST_AMUX_TODO add 1 "already done" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+$TEST_AMUX_TODO set "$DONE" done >/dev/null || fail "set failed"
 
 $INNER new-session -d -s proj -c "$HOME/proj" -x 120 -y 12 "exec sleep 100" ||
 	exit 1
@@ -152,7 +154,20 @@ for step in "prompt 作業中 working" "stopbg 作業中 working" \
 	wait_for "card | grep -q $2" "$1 does not show $2"
 	[ "$($INNER display -p -t proj '#{@ai_state}')" = "$3" ] ||
 		fail "@ai_state is not $3 after $1"
+	# The AI starting work makes a 未着手 TODO 作業中.
+	[ "$1" = prompt ] && wait_for '$TEST_AMUX_TODO list 1 |
+	    grep -q "\"title\":\"fix the bug\",\"status\":\"doing\""' \
+	    "the AI working did not make the TODO 作業中"
 done
+# A 完了 TODO stays 完了 when its AI works.
+W=$($INNER new-window -d -P -F '#{window_id}' -t proj "exec sleep 100")
+$INNER set -w -t "$W" @card_kind todo || exit 1
+$INNER set -w -t "$W" @card_id "$DONE" || exit 1
+$INNER set -w -t "$W" @ai_state working || exit 1
+sleep 0.5
+$TEST_AMUX_TODO list 1 | grep -q '"title":"already done","status":"done"' ||
+	fail "the AI working changed a 完了 TODO"
+$INNER kill-window -t "$W" || exit 1
 [ "$(claude_windows)" -eq 1 ] ||
 	fail "the window closed after a reply"
 

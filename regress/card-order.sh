@@ -262,19 +262,20 @@ pr()
 	    "$1" "$2" "$3" "$4"
 }
 
-# A closed Claude Code takes its AI state with it: beta goes back to 未着手.
+# A closed Claude Code takes its AI state with it; beta stays 作業中, which its
+# AI made it when it began working.
 $INNER kill-window -t "$WB" || exit 1
 wait_for '[ "$(order)" = "alpha beta delta gamma" ]' \
 	"closing beta's Claude Code did not move it out of the top: $(order)"
 
-# A TODO added from elsewhere comes on top of 未着手; the cursor stays on its
-# card.
+# A TODO added from elsewhere comes on top of 未着手, under 作業中; the cursor
+# stays on its card.
 keys k k k k
 keys j
 wait_for 'right | grep -q beta' "j did not select beta"
 E=$(add epsilon)
-wait_for '[ "$(order)" = "alpha epsilon beta delta gamma" ]' \
-	"a new 未着手 is not above the other: $(order)"
+wait_for '[ "$(order)" = "alpha beta epsilon delta gamma" ]' \
+	"a new 未着手 is not under 作業中: $(order)"
 sleep 0.2
 right | grep -q beta || fail "adding a TODO moved the cursor off beta"
 
@@ -282,33 +283,35 @@ right | grep -q beta || fail "adding a TODO moved the cursor off beta"
 # 作業中 to 完了 and 完了 to 未着手 leave the cursor in place.
 keys k k k k k
 keys j j
-wait_for 'right | grep -q beta' "j j did not select beta"
+wait_for 'right | grep -q epsilon' "j j did not select epsilon"
+keys Space
+wait_for '[ "$(order)" = "alpha epsilon beta delta gamma" ]' \
+	"作業中 by hand did not move epsilon up: $(order)"
+wait_for 'right | grep -q epsilon' "the cursor did not stay on epsilon when it began"
 keys Space
 wait_for '[ "$(order)" = "alpha beta epsilon delta gamma" ]' \
-	"作業中 by hand did not move beta up: $(order)"
-wait_for 'right | grep -q beta' "the cursor did not stay on beta when it began"
-keys Space
-wait_for '[ "$(order)" = "alpha epsilon delta gamma beta" ]' \
-	"完了 by hand did not move beta down: $(order)"
-wait_for 'right | grep -q epsilon' "the cursor did not stay in place when beta was done"
+	"完了 by hand did not move epsilon down: $(order)"
+wait_for 'right | grep -q beta' "the cursor did not stay in place when epsilon was done"
 add zeta >/dev/null
 wait_for 'board | grep -q zeta' "zeta is not shown"
 sleep 0.2
-right | grep -q epsilon ||
-	fail "adding a TODO after a change by hand moved the cursor off epsilon"
-$TEST_AMUX_TODO set "$E" doing >/dev/null || fail "set failed"
-wait_for 'right | grep -q zeta' "the cursor did not stay in place when epsilon began elsewhere"
+right | grep -q beta ||
+	fail "adding a TODO after a change by hand moved the cursor off beta"
+$TEST_AMUX_TODO set "$B" done >/dev/null || fail "set failed"
+wait_for '[ "$(order)" = "alpha epsilon delta gamma beta" ]' \
+	"完了 from elsewhere did not move beta down: $(order)"
+wait_for 'right | grep -q zeta' "the cursor did not stay in place when beta was done elsewhere"
 O=$(add omega)
 wait_for 'board | grep -q omega' "omega is not shown"
 sleep 0.2
 right | grep -q zeta ||
 	fail "adding a TODO after a change from elsewhere moved the cursor off zeta"
-keys j j j
-wait_for 'right | grep -q beta' "j j j did not select beta"
+keys j j
+wait_for 'right | grep -q delta' "j j did not select delta"
 keys Space
-wait_for '[ "$(order)" = "alpha epsilon beta delta gamma" ]' \
-	"未着手 by hand did not move beta up: $(order)"
-wait_for '[ "$(shown)" = "todo $C" ]' "the cursor did not stay in place when beta was reopened"
+wait_for '[ "$(order)" = "alpha delta epsilon gamma beta" ]' \
+	"未着手 by hand did not move delta up: $(order)"
+wait_for 'right | grep -q epsilon' "the cursor did not stay in place when delta was reopened"
 
 # GitHub cards: a state set by hand (作業中) comes above 未着手, which has the
 # larger number first.
@@ -333,8 +336,8 @@ wait_for 'right | grep -q "second pr"' "the cursor did not stay in place after a
 # TODO added elsewhere while the dialog is open does not take the card away.
 $INNER kill-window -t "$WA" || exit 1
 $TEST_AMUX_TODO set "$E" done >/dev/null || fail "set failed"
-wait_for '[ "$(order)" = "beta alpha epsilon delta gamma" ]' \
-	"alpha and epsilon did not leave the top: $(order)"
+wait_for '[ "$(order)" = "delta alpha epsilon gamma beta" ]' \
+	"alpha did not leave the top: $(order)"
 $OUTER kill-server
 $OUTER new-session -d -s outer -x 160 -y 30 "$INNER attach -t proj" || exit 1
 $OUTER set -g status off || exit 1
