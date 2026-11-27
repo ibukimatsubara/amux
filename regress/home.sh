@@ -396,6 +396,11 @@ import json, sys
 items = [i for i in json.load(sys.stdin)["items"] if i["id"] == sys.argv[1]]
 sys.exit(0 if len(items) == 1 and items[0]["project"] is None else 1)' \
 	"$MILKW" || fail "session list does not show buy milk's conversation"
+# Its AI starting work makes it 作業中, as on a project's board.
+ai "$MILKW" working
+wait_for 'amux-todo list 0 |
+    grep -q "\"title\":\"buy milk\",\"status\":\"doing\""' \
+	"the AI working did not make buy milk 作業中"
 keys C-]
 keys m
 wait_for 'screen | grep -q "プロジェクトへ移す"' \
