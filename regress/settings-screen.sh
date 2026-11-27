@@ -191,7 +191,7 @@ WIDTH=$($INNER display -p -t proj '#{pane_width}')
 keys ,
 wait_for 'screen | grep -q "ショートカットキー"' ", does not open the settings screen"
 board && fail "the board is still shown with the settings screen"
-for c in 表示 プロジェクト スケジュール; do
+for c in 表示 プロジェクト スケジュール スニペット; do
 	screen | grep -q "$c" || fail "the settings screen has no category $c"
 done
 screen | grep -q "テーマ" || fail "表示 does not show the theme row"
@@ -206,6 +206,8 @@ wait_for 'screen | grep -q "夜の点検"' "スケジュール does not list the
 screen | grep "夜の点検" | grep -q "OFF" || fail "the schedule does not show OFF"
 screen | grep -Eq "OFF +夜の点検" || fail "OFF is not at the start of the schedule row"
 screen | grep "夜の点検" | grep -q "08:00" || fail "the schedule does not show its trigger"
+keys j
+wait_for '! screen | grep -q "夜の点検"' "j on スケジュール does not move to スニペット"
 keys j
 wait_for 'screen | grep "設定を開く" | grep -q ","' "ショートカットキー does not list , for the settings screen"
 keys j

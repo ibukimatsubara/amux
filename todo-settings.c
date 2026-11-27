@@ -87,6 +87,7 @@ static const char *todo_settings_categories[TODO_SETTINGS_COUNT] = {
 	"表示",
 	"プロジェクト",
 	"スケジュール",
+	"スニペット",
 	"ショートカットキー"
 };
 
@@ -104,6 +105,7 @@ enum todo_settings_kind {
 	TODO_SETTINGS_SCHEDULE_PROJECT,
 	TODO_SETTINGS_SCHEDULE_AGENT,
 	TODO_SETTINGS_SCHEDULE_MODEL,
+	TODO_SETTINGS_SNIPPET,
 	TODO_SETTINGS_KEY
 };
 
@@ -170,6 +172,8 @@ static const struct todo_key_row {
 	{ "看板へ戻る", TODO_ACTION_COUNT, "Escape" },
 	{ "スケジュールを編集", TODO_ACTION_COUNT, "e" },
 	{ "スケジュールを追加", TODO_ACTION_COUNT, "a" },
+	{ "スニペットを追加", TODO_ACTION_COUNT, "a" },
+	{ "スニペットを消す", TODO_ACTION_COUNT, "d" },
 	{ "会話", TODO_ACTION_COUNT, NULL },
 	{ "看板へ戻る", TODO_ACTION_BACK, NULL }
 };
@@ -190,6 +194,14 @@ static const u_int todo_done_limit_presets[] = { 5, 10, 20, 50, 0 };
 #define TODO_SAVE_DONE_HOURS 0x8
 
 #define TODO_SAVE_DONE_LIMIT 0x10
+
+#define TODO_SAVE_SNIPPETS 0x20
+
+/* The snippet a prompt adds, or the place of the one it edits. */
+struct todo_snippet_edit {
+	u_int		 index;
+	int		 add;
+};
 
 static int			 todo_save_flags;
 
@@ -225,6 +237,7 @@ static const char todo_schedule_template[] =
 
 static void	todo_settings_defaults(void);
 static void	todo_settings_parse(struct json_node *);
+static void	todo_settings_add_snippet(char *);
 static char	*todo_settings_read(void);
 static int
 todo_theme_builtin(const char *name);
@@ -289,6 +302,10 @@ todo_settings_remove(struct client *c);
 static void
 todo_settings_change(struct client *c, struct todo_settings_row *row);
 static void
+todo_settings_snippet_prompt(struct client *c, u_int index, int add);
+static void
+todo_settings_remove_snippet(u_int index);
+static void
 todo_settings_open_agent(struct client *, u_int);
 static void
 todo_settings_open_model(struct client *, u_int);
@@ -326,15 +343,20 @@ todo_settings_defaults(void)
 	todo_settings.done_limit = 10;
 	free(todo_settings.theme);
 	todo_settings.theme = NULL;
+	for (i = 0; i < todo_settings.nsnippets; i++)
+		free(todo_settings.snippets[i]);
+	free(todo_settings.snippets);
+	todo_settings.snippets = NULL;
+	todo_settings.nsnippets = 0;
 }
 
 static void
 todo_settings_parse(struct json_node *root)
 {
-	struct json_node	*keys;
+	struct json_node	*keys, *snippets, *member;
 	const char		*value;
 	key_code		 key;
-	char			*copy, *cp;
+	char			*copy, *cp, *text;
 	int64_t			 width, number;
 	u_int			 i, j;
 
@@ -382,6 +404,28 @@ todo_settings_parse(struct json_node *root)
 			}
 		}
 	}
+	if (json_find_array(root, "snippets", &snippets, NULL) == 0) {
+		for (member = json_array_first(snippets); member != NULL;
+		    member = json_array_next(member)) {
+			if (json_get_string(member, &value) != 0)
+				continue;
+			text = json_decode_string(value);
+			if (*text == '\0') {
+				free(text);
+				continue;
+			}
+			todo_settings_add_snippet(text);
+		}
+	}
+}
+
+/* Add a snippet to the end of the list; takes text. */
+static void
+todo_settings_add_snippet(char *text)
+{
+	todo_settings.snippets = xreallocarray(todo_settings.snippets,
+	    todo_settings.nsnippets + 1, sizeof *todo_settings.snippets);
+	todo_settings.snippets[todo_settings.nsnippets++] = text;
 }
 
 static char *
@@ -668,7 +712,8 @@ todo_reload_settings(struct client *c)
 	todo_settings_defaults();
 	todo_theme_defaults();
 	if ((input = todo_settings_read()) != NULL) {
-		root = json_parse(input, NULL);
+		/* Extended, for the strings of the snippets array. */
+		root = json_parse_extended(input, NULL);
 		if (root != NULL) {
 			todo_settings_parse(root);
 			json_destroy_node(root);
@@ -815,6 +860,12 @@ todo_settings_rows(u_int category, struct client *c,
 				    schedule_model(i));
 			todo_settings_add(&rows, &n,
 			    TODO_SETTINGS_SCHEDULE_MODEL, label, NULL, i);
+		}
+		break;
+	case TODO_SETTINGS_SNIPPETS:
+		for (i = 0; i < todo_settings.nsnippets; i++) {
+			todo_settings_add(&rows, &n, TODO_SETTINGS_SNIPPET,
+			    xstrdup(todo_settings.snippets[i]), NULL, i);
 		}
 		break;
 	case TODO_SETTINGS_KEYS:
@@ -994,8 +1045,9 @@ todo_save_callback(__unused int fd, __unused short events,
     __unused void *data)
 {
 	const char		*home = find_home();
-	struct json_node	*root;
+	struct json_node	*root, *node;
 	char			*dir, *path, *input, *output, *cause = NULL, *message;
+	u_int			 i;
 
 	if (home == NULL)
 		return;
@@ -1039,6 +1091,13 @@ todo_save_callback(__unused int fd, __unused short events,
 	if (todo_save_flags & TODO_SAVE_DONE_LIMIT) {
 		json_set_number(root, "todo_done_limit",
 		    todo_settings.done_limit);
+	}
+	if (todo_save_flags & TODO_SAVE_SNIPPETS) {
+		if ((node = json_find(root, "snippets")) != NULL)
+			json_remove(node);
+		node = json_add_array(root, "snippets");
+		for (i = 0; i < todo_settings.nsnippets; i++)
+			json_add_string(node, NULL, todo_settings.snippets[i]);
 	}
 	output = json_to_string_pretty(root);
 	todo_make_dir(dir);
@@ -1497,6 +1556,62 @@ todo_settings_remove(struct client *c)
 	free(list);
 }
 
+static enum prompt_result
+todo_settings_snippet_callback(struct client *c, void *data, const char *s,
+    __unused enum prompt_key_result key)
+{
+	struct todo_snippet_edit	*ed = data;
+
+	if ((c->flags & CLIENT_DEAD) || s == NULL || *s == '\0')
+		return (PROMPT_CLOSE);
+	if (ed->add)
+		todo_settings_add_snippet(xstrdup(s));
+	else if (ed->index < todo_settings.nsnippets) {
+		free(todo_settings.snippets[ed->index]);
+		todo_settings.snippets[ed->index] = xstrdup(s);
+	} else
+		return (PROMPT_CLOSE);
+	todo_save_soon(TODO_SAVE_SNIPPETS);
+	todo_redraw_clients();
+	return (PROMPT_CLOSE);
+}
+
+/* Ask for a new snippet, or a new text for the one at index. */
+static void
+todo_settings_snippet_prompt(struct client *c, u_int index, int add)
+{
+	struct todo_snippet_edit	*ed;
+	const char			*input = NULL;
+
+	if (!add) {
+		if (index >= todo_settings.nsnippets)
+			return;
+		input = todo_settings.snippets[index];
+	}
+	ed = xmalloc(sizeof *ed);
+	ed->index = index;
+	ed->add = add;
+	/* The snippet is text, not a format to expand. */
+	status_prompt_set(c, NULL, "スニペット: ", input,
+	    todo_settings_snippet_callback, free, ed, PROMPT_NOFORMAT,
+	    PROMPT_TYPE_COMMAND);
+}
+
+static void
+todo_settings_remove_snippet(u_int index)
+{
+	if (index >= todo_settings.nsnippets)
+		return;
+	free(todo_settings.snippets[index]);
+	memmove(&todo_settings.snippets[index],
+	    &todo_settings.snippets[index + 1],
+	    (todo_settings.nsnippets - index - 1) *
+	    sizeof *todo_settings.snippets);
+	todo_settings.nsnippets--;
+	todo_save_soon(TODO_SAVE_SNIPPETS);
+	todo_redraw_clients();
+}
+
 static void
 todo_settings_models_add(char ***modelsp, u_int *n, const char *model)
 {
@@ -1722,6 +1837,9 @@ todo_settings_change(struct client *c, struct todo_settings_row *row)
 		if (p != NULL)
 			schedule_toggle_project(row->index, p->name);
 		break;
+	case TODO_SETTINGS_SNIPPET:
+		todo_settings_snippet_prompt(c, row->index, 0);
+		break;
 	case TODO_SETTINGS_SCHEDULE_AGENT:
 		todo_settings_open_agent(c, row->index);
 		break;
@@ -1756,6 +1874,9 @@ todo_settings_key(struct client *c, key_code key)
 	} else if (c->todo_settings_category == TODO_SETTINGS_SCHEDULES &&
 	    key == 'a')
 		todo_schedule_edit(c, 0, 1);
+	else if (c->todo_settings_category == TODO_SETTINGS_SNIPPETS &&
+	    key == 'a')
+		todo_settings_snippet_prompt(c, 0, 1);
 	else if (!c->todo_settings_right) {
 		if (todo_is_action_key(TODO_ACTION_DOWN, key)) {
 			c->todo_settings_category = (c->todo_settings_category +
@@ -1796,6 +1917,9 @@ todo_settings_key(struct client *c, key_code key)
 	else if (c->todo_settings_category == TODO_SETTINGS_PROJECTS &&
 	    key == 'd')
 		todo_settings_remove(c);
+	else if (c->todo_settings_category == TODO_SETTINGS_SNIPPETS &&
+	    key == 'd')
+		todo_settings_remove_snippet(rows[row].index);
 	else if (c->todo_settings_category == TODO_SETTINGS_SCHEDULES &&
 	    key == 'e')
 		todo_schedule_edit(c, rows[row].index, 0);

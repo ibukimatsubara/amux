@@ -187,6 +187,8 @@ struct todo_settings {
 	char		*theme;	/* NULL is the terminal theme */
 	u_int		done_hours;	/* 0: never hide by time */
 	u_int		done_limit;	/* 0: show every done TODO */
+	char		**snippets;	/* what Enter can send to a card */
+	u_int		nsnippets;
 };
 
 extern struct todo_projects	 todo_projects;
@@ -244,6 +246,7 @@ enum todo_settings_category {
 	TODO_SETTINGS_DISPLAY,
 	TODO_SETTINGS_PROJECTS,
 	TODO_SETTINGS_SCHEDULES,
+	TODO_SETTINGS_SNIPPETS,
 	TODO_SETTINGS_KEYS,
 	TODO_SETTINGS_COUNT
 };
@@ -408,6 +411,12 @@ struct winlink *todo_spawn_card_agent(struct client *,
 		    struct cmdq_item *, struct todo_card *, enum todo_agent);
 
 void	todo_new(struct client *, struct cmdq_item *, int);
+
+void	todo_snippet_dialog(struct client *);
+
+struct window_pane *todo_api_card_pane(struct window *);
+
+void	todo_pane_paste(struct window_pane *, const char *);
 
 int
 todo_is_action_key(enum todo_action action, key_code key);
