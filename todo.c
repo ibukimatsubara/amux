@@ -79,14 +79,16 @@ const char *todo_agent_names[TODO_AGENT_COUNT] = {
 	"claude",
 	"codex",
 	"pi",
-	"dsh-tui"
+	"dsh-tui",
+	"agy"
 };
 
 const char *todo_agent_display_names[TODO_AGENT_COUNT] = {
 	"Claude Code",
 	"Codex",
 	"Pi",
-	"dsh-tui"
+	"dsh-tui",
+	"Antigravity CLI"
 };
 
 struct todo_projects	 todo_projects = RB_INITIALIZER(&todo_projects);
