@@ -1405,6 +1405,24 @@ fn a_title_made_by_the_agent_names_a_waiting_todo_as_given() {
     assert!(!claude_args.exists(), "a finished title still ran a naming call");
 }
 
+// The first agent could not name it; the TODO is opened again in Pi or
+// dsh-tui, which hand over a finished title.
+#[test]
+fn a_title_made_by_the_agent_names_a_todo_after_an_earlier_naming_failed() {
+    let env = Env::new("quickretry");
+    let path = fake_agent(&env, "claude", "");
+    let server = start_with_path(&env, &path);
+    let mut c = server.connect();
+    let id = add_quick(&mut c, 1);
+
+    name_todo_hook(&env, &path, id, "claude", "ログの出力先を変える");
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(todo_title(&mut c, 1, id).as_deref(), Some("指示待ち"));
+
+    name_todo_title(&env, &path, id, "pi", "ログの出力先を変える");
+    wait_title(&mut c, 1, id, "ログの出力先を変える");
+}
+
 #[test]
 fn only_a_todo_still_waiting_is_renamed() {
     let env = Env::new("quickkeep");
