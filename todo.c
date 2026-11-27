@@ -1807,7 +1807,7 @@ todo_quick(struct client *c)
 	if (c == NULL || c->session == NULL ||
 	    c->todo_mode != TODO_MODE_BOARD || todo_typing(c))
 		return;
-	if (!todo_project_id(c->session, &project_id))
+	if (todo_event == NULL || !todo_project_id(c->session, &project_id))
 		return;
 	c->todo_quick_set = 1;
 	c->todo_quick_project = project_id;
