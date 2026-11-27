@@ -684,13 +684,14 @@ todo_get(struct client *c, struct session *s)
 
 		/* The line under the project row, and the board's text colour. */
 		todo_add_fg(buffer, TODO_ROLE_TEXT);
+		banner = github_banner(s);
 		if (rule) {
 			todo_add_rule(buffer, columns, width, from,
-			    frame ? from + columns[column] + 2 : from, "┬");
+			    frame ? from + columns[column] + 2 : from,
+			    banner != NULL ? "─" : "┬");
 			line++;
 		}
 
-		banner = github_banner(s);
 		if (banner != NULL) {
 			evbuffer_add(buffer, "#[nl]", strlen("#[nl]"));
 			todo_add_literal(buffer, banner, width);
@@ -784,7 +785,8 @@ todo_get(struct client *c, struct session *s)
 				line++;
 			}
 			evbuffer_add(buffer, "#[nl]", strlen("#[nl]"));
-			todo_add_rule(buffer, columns, width, 0, 0, "┴");
+			todo_add_rule(buffer, columns, width, from,
+			    frame ? from + columns[column] + 2 : from, "┴");
 			line++;
 		}
 	}
