@@ -474,6 +474,8 @@ void	todo_add_settings(struct evbuffer *, struct client *, u_int);
 
 void	todo_settings_open(struct client *);
 
+char	*todo_snippet_label(const char *);
+
 void	todo_save_callback(int, short, void *);
 
 void	todo_close_session_soon(int64_t);
