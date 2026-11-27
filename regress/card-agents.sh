@@ -1,8 +1,8 @@
 #!/bin/sh
 
-# Codex, Pi and dsh-tui open from a card like Claude Code: settings.json "agent"
-# picks the one Enter opens, the m dialog starts any of them, the header
-# names the agent, and each one's state shows on the card.
+# Codex, Pi, dsh-tui and agy open from a card like Claude Code: settings.json
+# "agent" picks the one Enter opens, the m dialog starts any of them, the
+# header names the agent, and each one's state shows on the card.
 
 NODE=$(command -v node)
 PATH=/bin:/usr/bin
@@ -350,5 +350,49 @@ hooks = json.load(open(sys.argv[1]))["hooks"]
 n = sum(1 for g in hooks["Stop"] for h in g["hooks"] if "AMUX_PANE" in h["command"])
 sys.exit(0 if n == 1 else "Stop has %d amux hooks" % n)
 ' "$HOME/.codex/hooks.json" || fail "the amux hooks were added twice"
+
+# Antigravity CLI (agy) reports its own state with OSC 7501 once amux answers
+# its check. It reads a first message only from --prompt-interactive and
+# fails on one after --.
+cat >"$DIR/bin/agy" <<EOF
+#!/bin/sh
+printf '<%s> ' "\$@" >>"$HOME/agy-args"
+echo >>"$HOME/agy-args"
+stty -echo
+while IFS= read -r line; do
+	printf '\033]7501;state=%s:app=antigravity\033\\\\' "\$line"
+done
+EOF
+chmod +x "$DIR/bin/agy"
+keys C-]
+agent agy
+keys m
+wait_for 'screen | grep -q "新しい会話を始める"' "m does not show the dialog for agy"
+keys Enter
+wait_for '[ -f "$HOME/agy-args" ]' "新しい会話を始める did not start agy"
+wait_for 'screen | grep -q -- "- agy  テストを足す"' "the header does not name agy"
+type_line working
+wait_for '[ "$(state "sh agy")" = working ]' "agy's working did not set working"
+type_line blocked
+wait_for '[ "$(state "sh agy")" = waiting ]' "agy's blocked did not set waiting"
+type_line done
+wait_for '[ "$(state "sh agy")" = replied ]' "agy's done did not set replied"
+keys C-]
+wait_for 'screen | grep -q "│TODO"' \
+	"C-] did not leave agy for the board"
+
+# A snippet starts agy with it as the first message.
+printf '{"agent": "agy", "snippets": ["- 実装して"]}\n' \
+	>"$HOME/.config/amux/settings.json"
+$INNER reload-settings || fail "reload-settings failed"
+$INNER list-windows -t proj -F '#{window_id} #{@card_kind}' |
+	while read -r id kind; do
+		[ -n "$kind" ] && $INNER kill-window -t "$id"
+	done
+keys Enter
+wait_for 'screen | grep -q "新規チャット"' "Enter does not offer a new chat for agy"
+keys Down Enter
+wait_for 'tail -1 "$HOME/agy-args" 2>/dev/null | grep -q "^<--prompt-interactive=- 実装して> \$"' \
+	"agy did not start with the snippet: $(tail -1 "$HOME/agy-args")"
 
 exit 0
