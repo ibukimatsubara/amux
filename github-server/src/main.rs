@@ -1169,6 +1169,17 @@ fn publish_project(state: &mut State, project: &str) {
         .retain(|subscriber| subscriber.send(Arc::clone(&line)).is_ok());
 }
 
+fn publish_checked(state: &mut State, project: &str) {
+    if state.subscribers.is_empty() {
+        return;
+    }
+    let project = serde_json::to_string(project).expect("string serializes");
+    let line = Arc::new(format!("{{\"event\":\"checked\",\"project\":{project}}}\n"));
+    state
+        .subscribers
+        .retain(|subscriber| subscriber.send(Arc::clone(&line)).is_ok());
+}
+
 fn publish_repo(state: &mut State, repo: &str) {
     if state.subscribers.is_empty() {
         return;
@@ -1317,6 +1328,8 @@ fn checker(
                 }
             }
             check_project(&state, &save_tx, &agent, &api, &mut tokens, &project);
+            let mut guard = state.lock().unwrap();
+            publish_checked(&mut guard, &project);
         }
     }
 }
