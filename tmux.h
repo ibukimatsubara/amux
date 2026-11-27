@@ -1176,6 +1176,7 @@ struct screen_write_ctx {
 #define SCREEN_WRITE_CHECKED_IF_OBSCURED 0x4
 #define SCREEN_WRITE_INPUT 0x8
 #define SCREEN_WRITE_PENDING 0x10
+#define SCREEN_WRITE_NO_CELLS 0x20
 
 	screen_write_init_ctx_cb	 init_ctx_cb;
 	void				*arg;
@@ -1991,6 +1992,7 @@ struct tty_ctx {
 #define TTY_CTX_INVISIBLE_PANES 0x2
 #define TTY_CTX_WINDOW_BIGGER 0x4
 #define TTY_CTX_SYNC 0x8
+#define TTY_CTX_NO_CELLS 0x10
 #define TTY_CTX_CELL_INVALIDATE 0x20
 #define TTY_CTX_PANE_OBSCURED 0x40
 
@@ -2404,6 +2406,7 @@ struct client {
 	int			 todo_sel_set;
 	int			 todo_sel_kind;
 	int64_t			 todo_sel_id;
+	int			 todo_touched;
 	u_int			 todo_window;
 	enum todo_mode		 todo_mode;
 	u_int			 todo_settings_category;
@@ -4185,6 +4188,10 @@ void	window_switch_set_input(struct window_mode_entry *, struct evbuffer *);
 extern const struct window_mode window_clock_mode;
 extern const char window_clock_table[14][5][5];
 
+/* todo-onboarding.c */
+extern const struct window_mode todo_onboarding_mode;
+int		 todo_onboarding(struct client *);
+
 /* window-panes.c */
 extern const struct window_mode window_panes_mode;
 
@@ -4364,6 +4371,7 @@ __dead void printflike(1, 2) fatalx(const char *, ...);
 #define MENU_STAYOPEN 0x4
 #define MENU_FILTER 0x8
 #define MENU_TODO_DIALOG 0x10
+#define MENU_CENTRE 0x20
 struct menu	*menu_create(const char *);
 void		 menu_add_items(struct menu *, const struct menu_item *,
 		    struct cmdq_item *, struct client *,
@@ -4389,7 +4397,11 @@ u_int		 menu_width(struct menu_data *);
 u_int		 menu_height(struct menu_data *);
 u_int		 menu_x(struct menu_data *);
 u_int		 menu_y(struct menu_data *);
-void		 menu_get_cursor(struct menu_data *, u_int *, u_int *);
+int		 menu_is_centre(struct menu_data *);
+int		 menu_client_position(struct menu_data *, struct client *,
+		     u_int *, u_int *);
+int		 menu_get_cursor(struct menu_data *, struct client *, u_int *,
+		     u_int *);
 void		 menu_resize(struct menu_data *, struct window *);
 int		 menu_key(struct client *, struct menu_data *, struct key_event *);
 
@@ -4539,6 +4551,7 @@ void		 amux_dialog_open(struct client *, const char *,
 void		 todo_start(void);
 char		*todo_self_path(void);
 char		*todo_sibling_path(const char *);
+char		*todo_path_search(const char *);
 pid_t		 todo_spawn_helper(const char *);
 void		 todo_stop(void);
 void		 todo_reload_settings(struct client *);
@@ -4610,6 +4623,8 @@ void		 schedule_api_edit(struct cmdq_item *, struct api_call *);
 void		 schedule_api_enable(struct cmdq_item *, struct api_call *);
 void		 schedule_api_disable(struct cmdq_item *, struct api_call *);
 int		 schedule_get(u_int, const char **, char **, int *);
+int		 schedule_lists_project(u_int, int64_t);
+void		 schedule_toggle_project(u_int, const char *);
 void		 schedule_toggle(u_int);
 char		*schedule_get_json(u_int);
 int		 schedule_set_json(u_int, const char *, char **);

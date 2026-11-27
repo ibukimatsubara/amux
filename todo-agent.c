@@ -47,6 +47,7 @@ todo_card_context(struct session *s, struct todo_card *card);
 static void
 todo_codex_option(char **option, const char *escaped);
 static char	*todo_helper_path(const char *);
+static void	todo_login_shell_argv(const char *, u_int *, char ***);
 
 int
 todo_window_card(struct window *w, struct todo_card *card)
@@ -374,7 +375,7 @@ todo_claude_settings(const char *amux, int64_t project_id,
     const struct todo_card *card)
 {
 	char	*command, *working, *title, *waiting, *stop, *settings;
-	char	*session_set, *session_record;
+	char	*session_set, *session_record, *statusline;
 	char	*path;
 
 	command = todo_hook_command(amux, "working");
@@ -404,8 +405,11 @@ todo_claude_settings(const char *amux, int64_t project_id,
 	    "case \"$src\" in startup|clear|resume) "
 	    "new=$(printf '%%s\\n' \"$input\" | sed -n "
 	    "'s/.*\"session_id\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p'); "
-	    "[ -z \"$new\" ] || \"$AMUX_BIN\" set -w -t \"$AMUX_PANE\" "
-	    "@conversation \"$new\" >/dev/null 2>&1;; esac; fi; :");
+	    "if [ -n \"$new\" ]; then case \"$src\" in startup) "
+	    "\"$AMUX_BIN\" set -w -t \"$AMUX_PANE\" @conversation \"$new\" "
+	    ">/dev/null 2>&1;; *) \"$AMUX_BIN\" set -w -t \"$AMUX_PANE\" "
+	    "@conversation \"$new\" \\; set -wu -t \"$AMUX_PANE\" @started_by "
+	    ">/dev/null 2>&1;; esac; fi;; esac; fi; :");
 	session_set = todo_json_escape(command);
 	free(command);
 	command = todo_hook_command(amux, "waiting");
@@ -416,9 +420,16 @@ todo_claude_settings(const char *amux, int64_t project_id,
 	    "'%s' set -w -t \"$AMUX_PANE\" @ai_state \"$s\"", amux);
 	stop = todo_json_escape(command);
 	free(command);
+	if ((path = todo_helper_path("amux-todo")) == NULL)
+		path = xstrdup("amux-todo");
+	xasprintf(&command, "'%s' statusline", path);
+	free(path);
+	statusline = todo_json_escape(command);
+	free(command);
 
 	xasprintf(&settings,
-	    "{\"hooks\":{"
+	    "{\"statusLine\":{\"type\":\"command\","
+	    "\"command\":\"%s\"},\"hooks\":{"
 	    "\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\","
 	    "\"command\":\"%s\"},{\"type\":\"command\","
 	    "\"command\":\"%s\",\"async\":true}]}],"
@@ -429,8 +440,9 @@ todo_claude_settings(const char *amux, int64_t project_id,
 	    "\"hooks\":[{\"type\":\"command\","
 	    "\"command\":\"%s\"}]}],"
 	    "\"Stop\":[{\"hooks\":[{\"type\":\"command\","
-	    "\"command\":\"%s\"}]}]}}", working, title, session_set,
-	    session_record, waiting, stop);
+	    "\"command\":\"%s\"}]}]}}", statusline, working, title,
+	    session_set, session_record, waiting, stop);
+	free(statusline);
 	free(working);
 	free(title);
 	free(session_set);
@@ -785,6 +797,68 @@ todo_codex_option(char **option, const char *escaped)
 	free(kept);
 }
 
+enum todo_shell_form {
+	TODO_SHELL_DIRECT,
+	TODO_SHELL_POSIX,
+	TODO_SHELL_FISH,
+};
+
+static const struct {
+	const char		*name;
+	enum todo_shell_form	 form;
+} todo_shell_forms[] = {
+	{ "ash", TODO_SHELL_POSIX },
+	{ "bash", TODO_SHELL_POSIX },
+	{ "dash", TODO_SHELL_POSIX },
+	{ "fish", TODO_SHELL_FISH },
+	{ "ksh", TODO_SHELL_POSIX },
+	{ "ksh93", TODO_SHELL_POSIX },
+	{ "mksh", TODO_SHELL_POSIX },
+	{ "sh", TODO_SHELL_POSIX },
+	{ "yash", TODO_SHELL_POSIX },
+	{ "zsh", TODO_SHELL_POSIX },
+};
+
+/*
+ * Start an agent under the login shell, so startup files edited after the
+ * server started are read. The arguments stay separate so that spaces,
+ * quotes and newlines in a prompt reach the agent unchanged.
+ */
+static void
+todo_login_shell_argv(const char *shell, u_int *argc, char ***argv)
+{
+	const char		*base;
+	enum todo_shell_form	 form = TODO_SHELL_DIRECT;
+	char			**wrapped;
+	u_int			 i, n = 0, prefix;
+
+	base = strrchr(shell, '/');
+	base = base != NULL ? base + 1 : shell;
+	for (i = 0; i < nitems(todo_shell_forms); i++) {
+		if (strcmp(base, todo_shell_forms[i].name) == 0) {
+			form = todo_shell_forms[i].form;
+			break;
+		}
+	}
+	if (form == TODO_SHELL_DIRECT)
+		return;
+	prefix = form == TODO_SHELL_FISH ? 3 : 4;
+	wrapped = xcalloc(prefix + *argc + 1, sizeof *wrapped);
+	wrapped[n++] = xstrdup(shell);
+	wrapped[n++] = xstrdup("-lic");
+	if (form == TODO_SHELL_FISH)
+		wrapped[n++] = xstrdup("exec $argv");
+	else {
+		wrapped[n++] = xstrdup("exec \"$@\"");
+		wrapped[n++] = xstrdup(base);
+	}
+	for (i = 0; i < *argc; i++)
+		wrapped[n++] = (*argv)[i];
+	free(*argv);
+	*argv = wrapped;
+	*argc = n;
+}
+
 /*
  * A new window for a card: an agent, or a shell when told to. Claude Code
  * starts a new conversation with a session id of its own, or resumes the one
@@ -805,6 +879,7 @@ todo_spawn_card_common(struct session *s, struct client *c,
 	char				*cause = NULL, **argv = NULL;
 	char				*context = NULL, *escaped, *option;
 	char				*conversation = NULL;
+	const char			*login_shell;
 	u_int				 argc = 0;
 
 	todo_project_id(s, &project_id);
@@ -877,6 +952,12 @@ todo_spawn_card_common(struct session *s, struct client *c,
 		case TODO_AGENT_COUNT:
 			break;
 		}
+	}
+	if (!shell && argc != 0) {
+		login_shell = options_get_string(s->options, "default-shell");
+		if (!checkshell(login_shell))
+			login_shell = _PATH_BSHELL;
+		todo_login_shell_argv(login_shell, &argc, &argv);
 	}
 	free(amux);
 	sc.item = item;
@@ -976,15 +1057,13 @@ todo_schedule_run(int64_t project_id, int kind, int64_t id,
 	return (1);
 }
 
-static char *
-todo_helper_path(const char *name)
+/* Find an executable in the server's PATH, or NULL. */
+char *
+todo_path_search(const char *name)
 {
 	const char	*path, *look;
 	char		*copy, *dir, *next;
 	char		*program;
-
-	if ((program = todo_sibling_path(name)) != NULL)
-		return (program);
 
 	path = getenv("PATH");
 	if (path == NULL)
@@ -1003,6 +1082,16 @@ todo_helper_path(const char *name)
 	}
 	free(copy);
 	return (NULL);
+}
+
+static char *
+todo_helper_path(const char *name)
+{
+	char	*program;
+
+	if ((program = todo_sibling_path(name)) != NULL)
+		return (program);
+	return (todo_path_search(name));
 }
 
 /*

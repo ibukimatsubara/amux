@@ -101,6 +101,12 @@ jq_()
 	python3 -c 'import json, sys; j = json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$1" "$2"
 }
 
+# The projects the first schedule runs in, joined with commas.
+schedule_projects()
+{
+	jq_ "$CONF/schedules.json" '",".join(j["schedules"][0]["projects"])'
+}
+
 # The projects amux-todo keeps, in order, as "id name" lines.
 projects()
 {
@@ -153,7 +159,7 @@ cat >"$CONF/schedules.json" <<'EOF'
     {
       "name": "夜の点検",
       "enabled": false,
-      "projects": [],
+      "projects": ["other"],
       "trigger": {"daily": "08:00"},
       "prompt": "一行目\n\"引用\" と \\ を含む"
     }
@@ -272,6 +278,25 @@ wait_for '[ "$(jq_ "$CONF/schedules.json" "j[\"schedules\"][0][\"enabled\"]")" =
 	"the schedule is not saved as enabled"
 [ "$(jq_ "$CONF/schedules.json" 'j["schedules"][0]["prompt"]')" = "$PROMPT" ] ||
 	fail "saving changed the schedule's prompt"
+
+# The row under the schedule is this session's project, proj: OFF while proj
+# is not in projects. Enter adds proj, Enter again takes it out; a project
+# name that is not registered stays, and so does the schedule's own ON.
+screen | grep -Eq "OFF +proj( |$)" ||
+	fail "the schedule has no OFF row for this session's project"
+keys j Enter
+wait_for 'screen | grep -Eq "ON +proj( |$)"' "Enter does not show the schedule ON for proj"
+wait_for '[ "$(schedule_projects)" = other,proj ]' \
+	"proj is not saved to the schedule's projects"
+screen | grep -Eq "ON +夜の点検" || fail "turning proj on turned the schedule off"
+[ "$(jq_ "$CONF/schedules.json" 'j["schedules"][0]["enabled"]')" = True ] ||
+	fail "turning proj on changed the schedule's enabled"
+[ "$(jq_ "$CONF/schedules.json" 'j["schedules"][0]["prompt"]')" = "$PROMPT" ] ||
+	fail "saving proj changed the schedule's prompt"
+keys Enter
+wait_for 'screen | grep -Eq "OFF +proj( |$)"' "Enter again does not show the schedule OFF for proj"
+wait_for '[ "$(schedule_projects)" = other ]' \
+	"proj is not taken out of the schedule's projects"
 
 # Escape goes back to the board.
 keys Escape

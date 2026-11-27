@@ -30,6 +30,7 @@
 #include <unistd.h>
 
 #include "tmux.h"
+#include "todo.h"
 
 /*
  * Handle keys input from the outside terminal. tty_default_*_keys[] are a base
@@ -1803,6 +1804,7 @@ tty_keys_extended_device_attributes(struct tty *tty, const char *buf,
 
 	free(c->term_type);
 	c->term_type = xstrdup(tmp);
+	todo_usage_terminal(c);
 
 	tty_update_features(tty);
 	tty->flags |= TTY_HAVEXDA;

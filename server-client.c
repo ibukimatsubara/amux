@@ -1766,7 +1766,7 @@ server_client_handle_menu_key(struct client *c, struct key_event *event)
 		return (0);
 
 	memcpy(&new_event, event, sizeof new_event);
-	if (KEYC_IS_MOUSE(event->key)) {
+	if (KEYC_IS_MOUSE(event->key) && !menu_is_centre(w->menu)) {
 		m = &new_event.m;
 		m->statusat = status_at_line(c);
 		m->statuslines = status_line_size(c);
@@ -2263,7 +2263,7 @@ server_client_reset_state(struct client *c)
 	struct window_pane	*wp = w->active, *loop;
 	struct screen		*s = NULL, prompt_screen;
 	struct options		*oo = c->session->options;
-	int			 mode = 0, cursor, flags, pending = 0;
+	int			 mode = 0, cursor, flags, pending = 0, centre = 0;
 	u_int			 cx = 0, cy = 0, ox, oy, sx, sy, prompt = 0;
 	u_int			 sb_w;
 	struct visible_ranges	*r;
@@ -2277,7 +2277,7 @@ server_client_reset_state(struct client *c)
 
 	/* Get mode from the menu if any, else from the screen. */
 	if (w->menu != NULL) {
-		menu_get_cursor(w->menu, &cx, &cy);
+		centre = menu_get_cursor(w->menu, c, &cx, &cy);
 		s = menu_screen(w->menu);
 	} else if (wp != NULL && c->prompt == NULL)
 		s = wp->screen;
@@ -2298,17 +2298,19 @@ server_client_reset_state(struct client *c)
 		status_prompt_cursor(c, &cx, &cy);
 	} else if (wp != NULL) {
 		if (w->menu != NULL) {
-			tty_window_offset(tty, &ox, &oy, &sx, &sy);
-			if (cx < ox || cx >= ox + sx ||
-			    cy < oy || cy >= oy + sy)
-				mode &= ~MODE_CURSOR;
-			else {
-				cx -= ox;
-				cy -= oy;
-				if (status_at_line(c) == 0)
-					cy += status_top_size(c);
-				if (status_side_at_column(c) == 0)
-					cx += status_side_size(c);
+			if (!centre) {
+				tty_window_offset(tty, &ox, &oy, &sx, &sy);
+				if (cx < ox || cx >= ox + sx ||
+				    cy < oy || cy >= oy + sy)
+					mode &= ~MODE_CURSOR;
+				else {
+					cx -= ox;
+					cy -= oy;
+					if (status_at_line(c) == 0)
+						cy += status_top_size(c);
+					if (status_side_at_column(c) == 0)
+						cx += status_side_size(c);
+				}
 			}
 			prompt = 1;
 		} else {
