@@ -4570,7 +4570,7 @@ int64_t		 todo_todo_last_id(int64_t);
 int64_t		 todo_todo_find(int64_t, const char *, int64_t);
 const char	*todo_todo_title(int64_t, int64_t);
 int		 todo_schedule_run(int64_t, int, int64_t, const char *, int,
-		     u_int *);
+		     const char *, int, u_int *);
 int		 todo_github_order(struct session *, const struct github_card *,
 		     int64_t *);
 int		 todo_typing(struct client *);
