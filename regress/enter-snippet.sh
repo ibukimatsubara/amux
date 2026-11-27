@@ -5,6 +5,7 @@
 # it, and the keys stay on the board; the chat row opens the conversation as
 # Enter always did. With no snippets Enter opens it at once. The settings
 # screen's スニペット, after スケジュール, adds (a), edits (Enter) and removes (d) snippets.
+# Codex, Pi and dsh-tui take the snippet after -- as Claude Code does (#117).
 
 PATH=/bin:/usr/bin
 TERM=screen
@@ -34,11 +35,13 @@ INNER="$TEST_TMUX -Lsnippet-inner -f/dev/null"
 OUTER="$TEST_TMUX -Lsnippet-outer -f/dev/null"
 TODO_PID=
 
-# Stand-ins for the agents: each records its arguments and what it is typed.
-for a in claude codex; do
+# Stand-ins for the agents: each records its arguments, one <> each, and
+# what it is typed.
+for a in claude codex pi dsh-tui; do
 	cat >"$DIR/bin/$a" <<EOF
 #!/bin/sh
-printf '%s\n' "\$*" >>"$HOME/$a-args"
+printf '<%s> ' "\$@" >>"$HOME/$a-args"
+echo >>"$HOME/$a-args"
 stty -echo
 exec cat >>"$HOME/$a-input"
 EOF
@@ -141,7 +144,7 @@ screen | grep -q "レビューして" || fail "the dialog lacks the second snipp
 keys Down Down Enter
 wait_for '[ "$(grep -c . "$HOME/claude-args")" -eq 2 ]' \
 	"the snippet did not start a conversation"
-tail -1 "$HOME/claude-args" | grep -q "レビューして" ||
+tail -1 "$HOME/claude-args" | grep -q "<--> <レビューして> $" ||
 	fail "the conversation did not start with the snippet: $(tail -1 "$HOME/claude-args")"
 on_board "the keys left the board after a snippet started a conversation"
 
@@ -219,5 +222,39 @@ keys Enter
 wait_for 'screen | grep -q "マージして"' "the dialog does not show the added snippet"
 screen | grep -q "レビューして" && fail "the dialog still shows the removed snippet"
 keys Escape
+
+# Codex, Pi and dsh-tui start with the snippet as their first message.
+close_cards()
+{
+	$INNER list-windows -t proj -F '#{window_id} #{@card_kind}' |
+		while read -r id kind; do
+			[ -n "$kind" ] && $INNER kill-window -t "$id"
+		done
+}
+snippet_starts()
+{
+	agent=$1
+	printf '{"agent": "%s", "snippets": ["実装して", "マージして"]}\n' "$1" \
+		>"$CONF/settings.json"
+	$INNER reload-settings || fail "reload-settings failed"
+	close_cards
+	keys Enter
+	wait_for 'screen | grep -q "新規チャット"' "Enter does not offer a new chat for $1"
+	keys Down Enter
+	wait_for 'tail -1 "$HOME/$agent-args" 2>/dev/null | grep -q "<--> <実装して> $"' \
+		"$1 did not start with the snippet: $(tail -1 "$HOME/$1-args" 2>/dev/null)"
+	on_board "the keys left the board after a snippet started $1"
+}
+snippet_starts codex
+snippet_starts pi
+snippet_starts dsh-tui
+
+# A TODO still named 指示待ち gives dsh-tui amux's patch before the snippet.
+$TEST_AMUX_TODO add 1 "指示待ち" >/dev/null || fail "add failed"
+wait_for 'screen | grep -q "指示待ち"' "the TODO 指示待ち is not shown"
+keys k k k
+snippet_starts dsh-tui
+tail -1 "$HOME/dsh-tui-args" | grep -q "^<--patch> <[^>]*> <--> <実装して> \$" ||
+	fail "dsh-tui lost its patch with the snippet: $(tail -1 "$HOME/dsh-tui-args")"
 
 exit 0
