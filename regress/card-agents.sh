@@ -370,6 +370,8 @@ keys m
 wait_for 'screen | grep -q "新しい会話を始める"' "m does not show the dialog for agy"
 keys Enter
 wait_for '[ -f "$HOME/agy-args" ]' "新しい会話を始める did not start agy"
+[ "$(head -1 "$HOME/agy-args")" = "<> " ] ||
+	fail "a new conversation gave agy arguments: $(head -1 "$HOME/agy-args")"
 wait_for 'screen | grep -q -- "- agy  テストを足す"' "the header does not name agy"
 type_line working
 wait_for '[ "$(state "sh agy")" = working ]' "agy's working did not set working"
@@ -378,8 +380,7 @@ wait_for '[ "$(state "sh agy")" = waiting ]' "agy's blocked did not set waiting"
 type_line done
 wait_for '[ "$(state "sh agy")" = replied ]' "agy's done did not set replied"
 keys C-]
-wait_for 'screen | grep -q "│TODO"' \
-	"C-] did not leave agy for the board"
+wait_for 'screen | grep -q "board  Enter"' "C-] did not leave agy for the board"
 
 # A snippet starts agy with it as the first message.
 printf '{"agent": "agy", "snippets": ["- 実装して"]}\n' \
