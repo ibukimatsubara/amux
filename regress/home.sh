@@ -177,7 +177,7 @@ cat >"$DIR/event.json" <<'EOF'
 EOF
 cat >"$DIR/fake-github.py" <<'EOF'
 import socket, sys, threading
-path, event = sys.argv[1:3]
+path, event, requests = sys.argv[1:4]
 srv = socket.socket(socket.AF_UNIX)
 srv.bind(path)
 srv.listen()
@@ -188,6 +188,8 @@ def serve(conn):
             if b'"subscribe"' in line:
                 f.write(open(event, "rb").read().replace(b"\n", b"") + b"\n")
             else:
+                with open(requests, "ab") as r:
+                    r.write(line)
                 f.write(b'{"ok":true}\n')
     except OSError:
         pass
@@ -195,7 +197,9 @@ while True:
     c, _ = srv.accept()
     threading.Thread(target=serve, args=(c,), daemon=True).start()
 EOF
-python3 "$DIR/fake-github.py" "$AMUX_GITHUB_SOCKET" "$DIR/event.json" &
+: >"$DIR/requests"
+python3 "$DIR/fake-github.py" "$AMUX_GITHUB_SOCKET" "$DIR/event.json" \
+	"$DIR/requests" &
 FAKE_PID=$!
 wait_for '[ -S "$AMUX_GITHUB_SOCKET" ]' "the fake amux-github did not start"
 
@@ -256,10 +260,29 @@ not_on_home "fix login"
 amux-todo set 1 todo >/dev/null || fail "set todo failed"
 in_column "fix login" 1
 
+# An action on a gathered PR goes to the PR's project, not to the home.
+keys l l l
+keys m
+wait_for 'screen | grep -q "Approve"' "m on alpha #10 does not offer approve"
+keys j j j Enter
+wait_for 'grep -q "\"approve\"" "$DIR/requests"' "Approve was not sent"
+grep '"approve"' "$DIR/requests" | grep -q '"project":"1","number":10,' ||
+	fail "Approve did not go to alpha #10: $(cat "$DIR/requests")"
+keys h h h
+
 # The right side shows the selected card's conversation; Enter goes into it.
 keys l
 wait_for 'screen | grep -q "claude in alpha"' \
 	"the right side does not show the TODO's conversation"
+
+# A conversation linked into the home still reports to its project: the
+# card leaves the home when it starts working and comes back when it waits.
+ai "home:$TODO1" working
+not_on_home "fix login"
+ai "$TODO1" waiting
+in_column "fix login" 1
+wait_for 'screen | grep -q "claude in alpha"' \
+	"the right side does not show the TODO's conversation again"
 keys Enter
 wait_for 'screen | grep -q " shell "' "Enter did not go into the conversation"
 [ "$($INNER display -p -t home '#{@card_kind} #{@card_id}')" = "todo 1" ] ||
