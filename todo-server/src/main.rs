@@ -1259,6 +1259,20 @@ fn handle_connection(
                                 let removed = Change::TodoRemoved { project_id, id };
                                 publish(&mut guard, &removed);
                                 let mut changes = vec![removed];
+                                // The id comes back on a later TODO after a restart.
+                                let card = DeferredCard {
+                                    kind: DeferredKind::Todo,
+                                    project_id: 0,
+                                    number: id,
+                                };
+                                if guard.deferred_cards.remove(&card) {
+                                    let change = Change::Deferred {
+                                        card,
+                                        deferred: false,
+                                    };
+                                    publish(&mut guard, &change);
+                                    changes.push(change);
+                                }
                                 let session_ids: Vec<String> = guard
                                     .conversations
                                     .values()

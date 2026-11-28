@@ -2553,26 +2553,25 @@ todo_set_card_state(struct client *c, const char *state)
 
 /* Put the selected card under あとで判断, or back among the other cards. */
 void
-todo_set_deferred(struct client *c)
+todo_set_deferred(struct client *c, int deferred)
 {
 	struct todo_card	 card;
 	struct todo		*t;
 	struct github_card	 gc = { 0 };
 	struct todo_deferred	*d;
 	struct session		*sp;
-	int			 deferred;
 	int64_t			 project_id;
 
 	if (!todo_selected_card(c, &card, &t, &gc, &sp, &project_id))
 		return;
-	deferred = !todo_card_deferred(&card, project_id);
-	if (deferred) {
+	d = todo_deferred_find(&card, project_id);
+	if (deferred && d == NULL) {
 		d = xcalloc(1, sizeof *d);
 		d->kind = card.kind;
 		d->project_id = (card.kind == TODO_CARD_TODO) ? 0 : project_id;
 		d->number = card.id;
 		TAILQ_INSERT_TAIL(&todo_deferreds, d, entry);
-	} else if ((d = todo_deferred_find(&card, project_id)) != NULL) {
+	} else if (!deferred && d != NULL) {
 		TAILQ_REMOVE(&todo_deferreds, d, entry);
 		free(d);
 	}

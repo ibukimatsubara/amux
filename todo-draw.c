@@ -57,7 +57,7 @@ static u_int	todo_card_line_count(struct client *, struct session *, u_int,
 		    u_int);
 static int	todo_card_at(struct session *, u_int, u_int,
 		    struct todo_card *, int64_t *);
-static int	todo_card_heading(struct session *, u_int, u_int);
+static int	todo_card_heading(struct client *, struct session *, u_int, u_int);
 static void	todo_add_deferred_heading(struct evbuffer *, u_int);
 static u_int	todo_title_line_count(const char *, u_int, u_int);
 static void	todo_add_title_line(struct evbuffer *, const char *, u_int,
@@ -448,11 +448,12 @@ todo_card_at(struct session *s, u_int column, u_int row,
 }
 
 /*
- * Whether the card at a row of a column is the first one put under あとで判断:
- * the line over it holds the heading.
+ * Whether the card at a row of a column has the heading over it: it is the
+ * first one put under あとで判断, or the row the scrolled list starts at.
  */
 static int
-todo_card_heading(struct session *s, u_int column, u_int row)
+todo_card_heading(struct client *c, struct session *s, u_int column,
+    u_int row)
 {
 	struct todo_card	 card, above;
 	int64_t			 project_id, above_project_id;
@@ -460,7 +461,7 @@ todo_card_heading(struct session *s, u_int column, u_int row)
 	if (!todo_card_at(s, column, row, &card, &project_id) ||
 	    !todo_card_deferred(&card, project_id))
 		return (0);
-	if (row == 0)
+	if (row == 0 || (c != NULL && row == c->todo_offset))
 		return (1);
 	if (!todo_card_at(s, column, row - 1, &above, &above_project_id))
 		return (0);
@@ -521,7 +522,7 @@ todo_card_line_count(struct client *c, struct session *s, u_int column,
 			lines = todo_title_line_count(todo_home_title(&item),
 			    width, todo_settings.title_lines);
 			return (lines + 1 +
-			    todo_card_heading(s, column, row));
+			    todo_card_heading(c, s, column, row));
 		}
 		project_id = 0;
 	} else {
@@ -531,7 +532,7 @@ todo_card_line_count(struct client *c, struct session *s, u_int column,
 			lines = todo_title_line_count(gc.title, width,
 			    todo_settings.title_lines);
 			return (lines + 3 +
-			    todo_card_heading(s, column, row));
+			    todo_card_heading(c, s, column, row));
 		}
 		if (!todo_project_id(s, &project_id))
 			return (0);
@@ -548,7 +549,7 @@ todo_card_line_count(struct client *c, struct session *s, u_int column,
 	else if (schedule_todo_state(project_id, t->id) != NULL ||
 	    todo_card_ai_state(s, &card, NULL) != NULL)
 		lines += 1;
-	return (lines + todo_card_heading(s, column, row));
+	return (lines + todo_card_heading(c, s, column, row));
 }
 
 u_int
@@ -855,7 +856,7 @@ todo_add_column_line(struct evbuffer *buffer, struct client *c,
 	line = evbuffer_new();
 	if (line == NULL)
 		fatalx("out of memory");
-	if (todo_card_heading(s, column, card)) {
+	if (todo_card_heading(c, s, column, card)) {
 		if (row == 0) {
 			todo_add_deferred_heading(line, width);
 			todo_add_formatted(buffer, line, width);
@@ -1034,7 +1035,7 @@ todo_get(struct client *c, struct session *s)
 					    k < todo_card_line_count(c, s, j,
 					    i) &&
 					    !(k == 0 &&
-					    todo_card_heading(s, j, i)));
+					    todo_card_heading(c, s, j, i)));
 					if (selected)
 						evbuffer_add_printf(buffer,
 						    "#[bg=%s]",

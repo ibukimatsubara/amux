@@ -487,7 +487,7 @@ void	todo_set_card_state(struct client *, const char *);
 
 int	todo_card_deferred(struct todo_card *, int64_t);
 
-void	todo_set_deferred(struct client *);
+void	todo_set_deferred(struct client *, int);
 
 void	todo_action(struct client *, const char *);
 

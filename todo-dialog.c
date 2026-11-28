@@ -49,6 +49,7 @@ struct todo_dialog_row {
 	u_int			 window;	/* or an open window without one */
 	const char		*name;		/* the action or state */
 	int64_t			 project_id;	/* or the project to move to */
+	int			 deferred;	/* or put it under あとで判断 */
 	char			*text;		/* the snippet */
 };
 
@@ -493,7 +494,7 @@ todo_dialog_run(struct cmdq_item *item, void *data)
 			todo_set_card_state(c, row->name);
 			break;
 		case TODO_DIALOG_DEFER:
-			todo_set_deferred(c);
+			todo_set_deferred(c, row->deferred);
 			break;
 		case TODO_DIALOG_MOVE:
 			todo_move_project(c, &card, row->project_id);
@@ -693,6 +694,7 @@ todo_dialog_open(struct client *c, int all)
 	todo_dialog_add_row(&items, &rows, &n,
 	    xstrdup(todo_card_deferred(&card, project_id) ?
 	    "通常の一覧へ戻す" : "あとで判断へ移動"), TODO_DIALOG_DEFER);
+	rows[n - 1].deferred = !todo_card_deferred(&card, project_id);
 
 	todo_dialog_show(c, &card, project_id, title, items, rows, n, 1);
 }
