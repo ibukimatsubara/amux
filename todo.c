@@ -2262,6 +2262,8 @@ todo_session_changed(__unused const char *name, struct event_payload *ep,
 	c->todo_sel_set = 0;
 	c->todo_touched = 0;
 	c->todo_quick_set = 0;
+	/* Another board: its columns start at the top. */
+	memset(c->todo_offset, 0, sizeof c->todo_offset);
 	/* Settings are not per project: taking one off keeps them open. */
 	if (c->todo_mode != TODO_MODE_SETTINGS)
 		c->todo_mode = TODO_MODE_BOARD;
