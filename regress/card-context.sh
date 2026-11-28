@@ -48,6 +48,28 @@ exec cat >/dev/null
 EOF
 	chmod +x "$DIR/bin/$a"
 done
+
+# Stand-in for agy: like agy, it runs the SessionStart hooks of
+# ~/.gemini/config/hooks.json and keeps the system messages they inject.
+cat >"$DIR/bin/agy" <<EOF
+#!/bin/sh
+python3 -c '
+import json, subprocess
+hooks = json.load(open("$HOME/.gemini/config/hooks.json"))
+told = []
+for spec in hooks.values():
+    for h in spec.get("SessionStart", []):
+        out = subprocess.run(["sh", "-c", h["command"]], capture_output=True,
+            input=b"{\\"hookEventName\\":\\"SessionStart\\"}").stdout
+        for step in json.loads(out).get("injectSteps", []):
+            told.append(step["systemMessage"]["systemMessage"])
+json.dump({"args": [], "persona": "\\n".join(told)},
+    open("$HOME/agy.json", "w"), ensure_ascii=False)
+'
+stty -echo
+exec cat >/dev/null
+EOF
+chmod +x "$DIR/bin/agy"
 PATH=$DIR/bin:$PATH
 export PATH
 
@@ -212,7 +234,7 @@ agent()
 
 python3 "$DIR/fake-github.py" "$AMUX_GITHUB_SOCKET" "$DIR/event.json" &
 FAKE_PID=$!
-cards "$(issue 53 "the dialog"),$(issue 54 "the cli"),$(issue 55 "the bug"),$(issue 56 "the agy"),$(pr 11 "fix it" review "")"
+cards "$(issue 53 "the dialog"),$(issue 54 "the cli"),$(issue 55 "the bug"),$(issue 56 "the agy"),$(issue 52 "the antigravity"),$(pr 11 "fix it" review "")"
 $TEST_AMUX_TODO serve &
 TODO_PID=$!
 wait_for '[ -S "$SOCKET" ] && [ -S "$AMUX_GITHUB_SOCKET" ]' "servers did not start"
@@ -272,6 +294,20 @@ URL: https://github.com/o/r/issues/56
 $ISSUE_TAIL"
 told dsh-tui persona | head -1 | grep -qx "You are a coding agent." ||
 	fail "dsh-tui's persona does not start with its default sentence"
+
+# agy on Issue #52, through a SessionStart hook added next to the user's own.
+mkdir -p "$HOME/.gemini/config"
+printf '{"mine":{"SessionStart":[{"command":"cat >/dev/null; echo {}"}]}}\n' \
+    >"$HOME/.gemini/config/hooks.json"
+keys C-]
+agent agy
+keys j j j j Enter
+check agy persona "対象: o/r の Issue #52
+タイトル: the antigravity
+URL: https://github.com/o/r/issues/52
+$ISSUE_TAIL"
+grep -q '"mine"' "$HOME/.gemini/config/hooks.json" ||
+	fail "the user's own agy hook was removed"
 
 # Claude Code on PR #11 works on the PR's branch.
 keys C-]
