@@ -337,10 +337,10 @@ $AMUX schedule edit pick --model prov/m --json | check "d['model'] == 'prov/m'" 
 	fail "schedule edit --model for pi failed"
 $AMUX schedule edit pick --model '' --json | check "'model' not in d" ||
 	fail "an empty --model does not go back to the default"
-$AMUX schedule edit pick --agent dsh-tui --json >"$DIR/err.json"
-[ $? -eq 2 ] || fail "an agent a schedule can not use does not exit 2"
+$AMUX schedule edit pick --agent nope --json >"$DIR/err.json"
+[ $? -eq 2 ] || fail "an agent amux does not know does not exit 2"
 check "d['error'] == 'invalid_argument'" <"$DIR/err.json" ||
-	fail "an agent a schedule can not use is not invalid_argument"
+	fail "an agent amux does not know is not invalid_argument"
 $AMUX schedule show pick --json | check "d['agent'] == 'pi'" ||
 	fail "a bad --agent changed the schedule"
 $AMUX schedule show nightly --json | check "'agent' not in d and 'model' not in d" ||

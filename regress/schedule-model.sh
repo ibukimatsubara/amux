@@ -70,10 +70,16 @@ cat >"$HOME/.codex/models_cache.json" <<'EOF'
 {"fetched_at": null, "models": [
  {"slug": "codex-model-a", "display_name": "Codex Model A",
   "description": "Fast model A.", "visibility": "list", "tags": ["fast"],
-  "note": null},
+  "note": null, "supported_reasoning_levels": [
+   {"effort": "low", "description": "Fast"},
+   {"effort": "medium", "description": "Balanced"}]},
  {"slug": "codex-hidden", "visibility": "hide"},
  {"slug": "codex-model-b", "display_name": "Codex Model B",
-  "description": "Careful model B.", "visibility": "list", "tags": []}
+  "description": "Careful model B.", "visibility": "list", "tags": [],
+  "supported_reasoning_levels": [
+   {"effort": "low", "description": "Fast"},
+   {"effort": "high", "description": "Deep"},
+   {"effort": "xhigh", "description": "Deepest"}]}
 ]}
 EOF
 
@@ -345,7 +351,10 @@ cat >"$CONF/settings.json" <<'EOF'
 {"claude_models": [{"id": "glm-5.3", "name": "GLM 5.3 (OpenCode Go)"}]}
 EOF
 $INNER reload-settings || fail "reload-settings failed"
-keys Escape Escape , j j
+keys Escape
+sleep 0.6
+keys Escape
+keys , j j
 wait_for 'screen | grep -q "夜の点検"' "スケジュール is not shown for Claude Code"
 keys l j j Enter
 wait_for 'screen | grep -q "Claude Code"' "the agent list does not open"
