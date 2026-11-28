@@ -346,10 +346,10 @@ static void
 todo_disconnect(void)
 {
 	/*
-	 * Not all of the list was opened, so a reconnect has to ask for it
-	 * again; one already opened stays open.
+	 * A list that never came back is asked for again; one that came back is
+	 * still being opened and must not be opened twice.
 	 */
-	if (!todo_open_windows_ready)
+	if (!todo_open_windows_ready && TAILQ_EMPTY(&todo_open_windows))
 		todo_open_windows_requested = 0;
 	if (todo_event != NULL) {
 		bufferevent_free(todo_event);

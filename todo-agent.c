@@ -1592,10 +1592,13 @@ todo_reopen_card(int64_t project_id, enum todo_card_kind kind, int64_t number,
 	    prompt, NULL, NULL, resume, 1);
 	if (wl == NULL || state == NULL)
 		return;
-	/* Show the state the conversation had, so the home keeps showing it. */
+	/*
+	 * Show the state the conversation had, so the home keeps showing it.
+	 * Not window_ai_state_changed: an old state is no new event for the
+	 * schedules to answer.
+	 */
 	oo = wl->window->options;
 	options_set_string(oo, "@ai_state", 0, "%s", state);
-	window_ai_state_changed(oo, s, wl->window, NULL, state, 1);
 }
 
 /* Start a schedule's conversation on a card without switching to it. */
