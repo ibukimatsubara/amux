@@ -1,6 +1,8 @@
 # configure.ac
 
 AC_INIT([tmux], next-3.9)
+AMUX_VERSION=0.1.0
+AC_SUBST([AMUX_VERSION])
 AC_PREREQ([2.60])
 
 # Install as amux by default, but respect an explicit --program-* option.
