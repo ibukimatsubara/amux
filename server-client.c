@@ -1590,7 +1590,7 @@ table_changed:
 		goto out;
 	}
 	if (server_client_is_default_key_table(c, table) &&
-	    todo_ops_key(c, item, key0))
+	    !todo_mode_keys(c) && todo_ops_key(c, item, key0))
 		goto out;
 	flags = c->flags;
 
@@ -1726,8 +1726,13 @@ forward_key:
 		goto out;
 	if (c->flags & CLIENT_READONLY)
 		goto out;
+	/*
+	 * A mode the user opened takes its keys even on the board, but not a
+	 * click on the board itself.
+	 */
 	if (key != KEYC_FOCUS_IN && key != KEYC_FOCUS_OUT &&
-	    todo_view_only(c))
+	    todo_view_only(c) && (wp == NULL || TAILQ_EMPTY(&wp->modes) ||
+	    (KEYC_IS_MOUSE(key) && m->wp == -1)))
 		goto out;
 	if (wp != NULL)
 		window_pane_key(wp, c, s, wl, key, m);
