@@ -84,7 +84,7 @@ struct schedule_card {
 	int64_t		 number;
 	char		*auto_state;
 	char		*run_state;
-	char		*failure;
+	enum todo_message failure;	/* MSG_COUNT when the run did not fail */
 
 	TAILQ_ENTRY(schedule_card) entry;
 };
@@ -193,7 +193,7 @@ static u_int		  schedule_pi_model_count;
 static char		**schedule_codex_models;
 static u_int		  schedule_codex_model_count;
 
-static const char schedule_default_json[] =
+static const char schedule_default_json_ja[] =
 "{\n"
 "  \"max_fix_runs\": 3,\n"
 "  \"schedules\": [\n"
@@ -244,6 +244,61 @@ static const char schedule_default_json[] =
 "      \"projects\": [],\n"
 "      \"trigger\": {\"weekly\": \"mon 09:00\"},\n"
 "      \"prompt\": \"Docs の古い記述や抜けを点検する\"\n"
+"    }\n"
+"  ]\n"
+"}\n";
+
+static const char schedule_default_json_en[] =
+"{\n"
+"  \"max_fix_runs\": 3,\n"
+"  \"schedules\": [\n"
+"    {\n"
+"      \"name\": \"Review PRs automatically\",\n"
+"      \"enabled\": false,\n"
+"      \"projects\": [],\n"
+"      \"trigger\": {\"github\": \"pr_review_waiting\"},\n"
+"      \"when\": {\"author_trusted\": true},\n"
+"      \"marks\": \"reviewing\",\n"
+"      \"prompt\": \"Review the PR, post the review to the PR, and write one of \\\"Verdict: fixes needed\\\", \\\"Verdict: decision needed\\\" or \\\"Verdict: ready to merge\\\" on the last line of the body\"\n"
+"    },\n"
+"    {\n"
+"      \"name\": \"Fix review comments automatically\",\n"
+"      \"enabled\": false,\n"
+"      \"projects\": [],\n"
+"      \"trigger\": {\"github\": \"pr_fix_waiting\"},\n"
+"      \"when\": {\"author_trusted\": true},\n"
+"      \"marks\": \"fixing\",\n"
+"      \"prompt\": \"Fix the review comments and post them to the PR\"\n"
+"    },\n"
+"    {\n"
+"      \"name\": \"Implement Issues automatically\",\n"
+"      \"enabled\": false,\n"
+"      \"projects\": [],\n"
+"      \"trigger\": {\"github\": \"issue_opened\"},\n"
+"      \"when\": {\"assignee_me\": true, \"author_trusted\": true},\n"
+"      \"marks\": \"implementing\",\n"
+"      \"prompt\": \"Implement the Issue and create a PR\"\n"
+"    },\n"
+"    {\n"
+"      \"name\": \"Security review\",\n"
+"      \"enabled\": false,\n"
+"      \"projects\": [],\n"
+"      \"trigger\": {\"weekly\": \"mon 09:00\"},\n"
+"      \"prompt\": \"Check the repository for security issues\"\n"
+"    },\n"
+"    {\n"
+"      \"name\": \"Check vulnerability reports\",\n"
+"      \"enabled\": false,\n"
+"      \"projects\": [],\n"
+"      \"trigger\": {\"daily\": \"08:00\"},\n"
+"      \"prompt\": \"Check for vulnerability reports about the dependencies and report them\"\n"
+"    },\n"
+"    {\n"
+"      \"name\": \"Review the docs\",\n"
+"      \"enabled\": false,\n"
+"      \"projects\": [],\n"
+"      \"trigger\": {\"weekly\": \"mon 09:00\"},\n"
+"      \"prompt\": \"Check the docs for outdated descriptions and omissions\"\n"
 "    }\n"
 "  ]\n"
 "}\n";
@@ -314,15 +369,17 @@ schedule_make_dir(void)
 static void
 schedule_write_defaults(void)
 {
-	char	*path;
-	FILE	*f;
+	const char	*json;
+	char		*path;
+	FILE		*f;
 
 	if ((path = schedule_path()) == NULL)
 		return;
+	json = todo_settings.language == LANG_JA ?
+	    schedule_default_json_ja : schedule_default_json_en;
 	schedule_make_dir();
 	if ((f = fopen(path, "wb")) != NULL) {
-		fwrite(schedule_default_json, 1,
-		    strlen(schedule_default_json), f);
+		fwrite(json, 1, strlen(json), f);
 		fclose(f);
 	}
 	free(path);
@@ -857,6 +914,7 @@ schedule_find_card(int64_t project_id, enum schedule_card_kind kind,
 	if (!create)
 		return (NULL);
 	sc = xcalloc(1, sizeof *sc);
+	sc->failure = MSG_COUNT;
 	sc->project_id = project_id;
 	sc->kind = kind;
 	sc->number = number;
@@ -921,8 +979,7 @@ schedule_refresh(int64_t project_id)
 static void
 schedule_clear_failure(struct schedule_card *sc)
 {
-	free(sc->failure);
-	sc->failure = NULL;
+	sc->failure = MSG_COUNT;
 }
 
 static void
@@ -1042,20 +1099,18 @@ static void
 schedule_record_failure(struct schedule_run *run)
 {
 	struct schedule_card	*sc;
-	const char		*text;
 
 	sc = schedule_find_card(run->project_id, run->kind, run->number, 1);
 	schedule_clear_auto(sc, 0);
 	schedule_clear_failure(sc);
 	if (run->mark == SCHEDULE_MARK_REVIEWING)
-		text = tr(MSG_SCHEDULE_FAILED_REVIEW);
+		sc->failure = MSG_SCHEDULE_FAILED_REVIEW;
 	else if (run->mark == SCHEDULE_MARK_FIXING)
-		text = tr(MSG_SCHEDULE_FAILED_FIX);
+		sc->failure = MSG_SCHEDULE_FAILED_FIX;
 	else if (run->mark == SCHEDULE_MARK_IMPLEMENTING)
-		text = tr(MSG_SCHEDULE_FAILED_IMPLEMENT);
+		sc->failure = MSG_SCHEDULE_FAILED_IMPLEMENT;
 	else
 		return;
-	sc->failure = xstrdup(text);
 	schedule_refresh(run->project_id);
 }
 
@@ -1368,7 +1423,7 @@ schedule_state(int64_t project_id, enum schedule_card_kind kind,
 	if (sc == NULL)
 		return (NULL);
 	if (failure)
-		return (sc->failure);
+		return (sc->failure == MSG_COUNT ? NULL : tr(sc->failure));
 	return (sc->auto_state);
 }
 

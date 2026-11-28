@@ -234,14 +234,24 @@ struct todo_schedule_edit {
 };
 
 /* The JSON of the skeleton added schedules start from. */
-static const char todo_schedule_template[] =
+static const char *todo_schedule_templates[LANG_COUNT] = {
+	[LANG_EN] =
+"{\n"
+"  \"name\": \"New schedule\",\n"
+"  \"enabled\": false,\n"
+"  \"projects\": [],\n"
+"  \"trigger\": {\"daily\": \"09:00\"},\n"
+"  \"prompt\": \"\"\n"
+"}\n",
+	[LANG_JA] =
 "{\n"
 "  \"name\": \"新しいスケジュール\",\n"
 "  \"enabled\": false,\n"
 "  \"projects\": [],\n"
 "  \"trigger\": {\"daily\": \"09:00\"},\n"
 "  \"prompt\": \"\"\n"
-"}\n";
+"}\n"
+};
 
 static void	todo_settings_defaults(void);
 static void	todo_settings_parse(struct json_node *);
@@ -1481,7 +1491,7 @@ todo_schedule_edit_start(__unused struct cmdq_item *item, void *data)
 		return (CMD_RETURN_NORMAL);
 	}
 	if (ed->add)
-		ed->text = xstrdup(todo_schedule_template);
+		ed->text = xstrdup(todo_schedule_templates[todo_settings.language]);
 	else if ((ed->text = schedule_get_json(ed->index)) == NULL) {
 		todo_settings_message("the schedule is not readable");
 		goto fail;

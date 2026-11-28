@@ -546,8 +546,8 @@ todo_card_line_count(struct client *c, struct session *s, u_int column,
 	if ((p = todo_find_project(project_id)) == NULL ||
 	    (t = todo_item_at(&p->todos, row)) == NULL)
 		return (0);
-	lines = todo_title_line_count(t->title, width > 2 ? width - 2 : 0,
-	    todo_settings.title_lines);
+	lines = todo_title_line_count(todo_display_title(t->title),
+	    width > 2 ? width - 2 : 0, todo_settings.title_lines);
 	card.kind = TODO_CARD_TODO;
 	card.id = t->id;
 	if (schedule_todo_failure(project_id, t->id) != NULL)
@@ -799,7 +799,7 @@ todo_home_title(const struct todo_home_item *item)
 
 	if (item->card.kind == TODO_CARD_TODO) {
 		if ((t = todo_find_todo(item->project_id, item->card.id)) != NULL)
-			return (t->title);
+			return (todo_display_title(t->title));
 	} else if (github_card_find(item->project_id,
 	    item->card.kind == TODO_CARD_PR, item->card.id, &gc))
 		return (gc.title);
@@ -1270,7 +1270,7 @@ todo_agent_header(struct client *c, struct window_pane *wp, struct session *s)
 			if ((p = todo_find_project(project_id)) != NULL) {
 				TAILQ_FOREACH(t, &p->todos, entry) {
 					if (t->id == id) {
-						title = t->title;
+						title = todo_display_title(t->title);
 						break;
 					}
 				}
