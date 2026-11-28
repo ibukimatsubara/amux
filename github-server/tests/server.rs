@@ -742,6 +742,27 @@ fn rest_failures_show_a_banner_and_keep_cards() {
 }
 
 #[test]
+fn banners_follow_the_language_amux_sends() {
+    let mut s = setup(&[("me", "tok")], &["tok"]);
+    let mut sub = s.server.connect();
+    sub.send(json!({"op": "subscribe", "language": "en"}));
+    s.gh.with(|f| f.issues = vec![issue(1, "OPEN", T1)]);
+    s.conn.sync();
+    s.conn.wait_until("card", |r| card(r, 1).is_some());
+    s.gh.with(|f| f.rest_status = Some(503));
+    s.conn.sync();
+    let r = s.conn.wait_until("english banner", |r| r["banner"].is_string());
+    let banner = r["banner"].as_str().unwrap();
+    assert!(banner.contains("Could not fetch from GitHub"), "{banner}");
+
+    let r = s.conn.call(json!({"op": "set_language", "language": "ja"}));
+    assert_eq!(r["ok"], true, "{r}");
+    let r = s.conn.list();
+    let banner = r["banner"].as_str().unwrap();
+    assert!(banner.contains("GitHub から取れませんでした"), "{banner}");
+}
+
+#[test]
 fn changed_origin_is_picked_up_on_set_projects() {
     let mut s = setup(&[("me", "tok")], &["tok"]);
     s.gh.with(|f| f.issues = vec![issue(1, "OPEN", T1)]);
