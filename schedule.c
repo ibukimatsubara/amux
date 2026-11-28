@@ -1728,12 +1728,16 @@ schedule_set_agent(u_int i, enum todo_agent agent)
 		evtimer_add(&schedule_save_timer, &tv);
 }
 
-/* Change the i-th schedule's model at once; NULL is the agent's default. */
+/* Change the i-th schedule's model at once; NULL is the agent's default.
+ * An effort the new model does not take is dropped, as the effort row would
+ * not offer it. */
 void
 schedule_set_model(u_int i, const char *model)
 {
 	struct schedule	*sc;
 	struct timeval	 tv = { 0 };
+	const char	**levels;
+	u_int		 j, n;
 
 	if (i >= schedule_count)
 		return;
@@ -1743,6 +1747,17 @@ schedule_set_model(u_int i, const char *model)
 		sc->model = xstrdup(model);
 	else
 		sc->model = NULL;
+	if (sc->effort != NULL) {
+		n = todo_agent_efforts(sc->agent, sc->model, &levels);
+		for (j = 0; j < n; j++) {
+			if (strcmp(levels[j], sc->effort) == 0)
+				break;
+		}
+		if (j == n) {
+			free(sc->effort);
+			sc->effort = NULL;
+		}
+	}
 	sc->save_agent = 1;
 	if (!evtimer_pending(&schedule_save_timer, NULL))
 		evtimer_add(&schedule_save_timer, &tv);
