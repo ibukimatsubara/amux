@@ -34,23 +34,15 @@ Linux と macOS で動かしています。
 
 ### ビルドと配置
 
-```sh
-git clone https://github.com/ibukimatsubara/amux.git
-cd amux
-sh autogen.sh && ./configure && make
-# macOS（Homebrew）では、configure を次のように実行する
-# PKG_CONFIG_PATH=$(brew --prefix libevent)/lib/pkgconfig:$(brew --prefix ncurses)/lib/pkgconfig ./configure --disable-jemalloc
-(cd todo-server && cargo build --release)
-(cd github-server && cargo build --release)
-```
-
-amux は、自分と同じフォルダか `PATH` から `amux-todo` と `amux-github` を探して起動します。
-3つを `PATH` の通った同じフォルダに置きます。
+`install.sh` が、指定した版をソースからビルドして `~/.local/bin` に入れます。
+版は `latest`（いちばん新しい版）・`stable`（公開から7日以上たった版）・`v0.1.0` のように選べます。
+`stable` は、最初の Release から7日たつと選べるようになります。
 
 ```sh
-sudo make install
-sudo install -m 755 todo-server/target/release/amux-todo github-server/target/release/amux-github "$(dirname "$(command -v amux)")"
+curl -fsSL https://raw.githubusercontent.com/ibukimatsubara/amux/master/install.sh | sh -s -- latest
 ```
+
+必要なツールの版や、手でビルドする手順は [docs/build.md](docs/build.md) にあります。
 
 ## 使い方
 

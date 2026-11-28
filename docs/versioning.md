@@ -55,3 +55,26 @@ git tag -d v0.1.0
 `amux -V` は `amux 0.1.0 (tmux next-3.9)` のように、amux のバージョンと元にした tmux のバージョンを出す。
 `#{version}` と `TERM_PROGRAM_VERSION` は tmux のバージョンのままにしている。
 tmux.conf やプラグインが、tmux のバージョンで分岐するためである。
+
+## チャネル
+
+利用者は、入れる版を `latest` と `stable` の2つのチャネルから選べる（[build.md](build.md#installsh-で入れる) の `install.sh`）。
+意味は Claude Code の `autoUpdatesChannel` に合わせている。
+
+| チャネル | 指す版 |
+| --- | --- |
+| `latest` | pre-release でない、いちばん新しい Release |
+| `stable` | 公開から7日以上たった、pre-release でない、いちばん新しい Release |
+
+どちらも同じ名前の git タグで、`.github/workflows/channels.yml` が付け替える。
+付け替えは、release workflow が Release を作った直後と、Release を GitHub で編集・削除したときと、毎日1回行う。
+選び方は `.github/channels.sh` にある。
+
+不具合が見つかった版は、GitHub でその Release を pre-release に変える。
+すると両方のチャネルから外れ、1つ前の版に戻る。
+当てはまる版がないチャネルは、タグを消す。
+そのため、最初の Release から7日たつまでは `stable` のタグがなく、`install.sh stable` は失敗する。
+直した版を出したら、通常どおりタグを打つ。
+
+`latest`・`stable` のタグは動くので、clone した repo で `git fetch --tags` が `would clobber existing tag` で拒まれることがある。
+そのときは `git fetch --tags --force` を実行する。

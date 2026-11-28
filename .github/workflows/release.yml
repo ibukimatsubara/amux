@@ -67,3 +67,7 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "amux $VERSION" --notes-file notes.md
+
+  channels:
+    needs: release
+    uses: ./.github/workflows/channels.yml
