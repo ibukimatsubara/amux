@@ -3479,6 +3479,7 @@ void	 server_update_socket(void);
 void	 server_add_accept(int);
 void printflike(1, 2) server_add_message(const char *, ...);
 int	 server_create_socket(uint64_t, char **);
+void	 server_decide_notify(struct evbuffer *);
 
 /* server-client.c */
 extern struct clients dead_clients;

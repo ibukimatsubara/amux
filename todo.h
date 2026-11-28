@@ -465,6 +465,11 @@ void	todo_snippet_dialog(struct client *);
 
 struct window_pane *todo_api_card_pane(struct window *);
 
+void	todo_api_add_session(struct evbuffer *, struct winlink *,
+	    struct window_pane *);
+
+void	todo_api_notify_review_decision(int64_t, int64_t, const char *);
+
 void	todo_pane_paste(struct window_pane *, const char *);
 
 int
