@@ -84,6 +84,12 @@ screen()
 	$OUTER capture-pane -pt outer
 }
 
+# True when the screen has Japanese: kana or kanji.
+has_japanese()
+{
+	screen | python3 -c 'import re, sys; sys.exit(0 if re.search("[\u3040-\u30ff\u4e00-\u9fff]", sys.stdin.read()) else 1)'
+}
+
 jq_()
 {
 	python3 -c 'import json, sys; j = json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$1" "$2"
@@ -138,14 +144,19 @@ screen | grep -q "In progress" && fail "an English column is shown in Japanese"
 printf '{"language":"en"}\n' >"$CONF/settings.json"
 $INNER reload-settings || fail "reload-settings failed"
 wait_for 'screen | grep -q "Approved"' "language en does not show the English columns"
-screen | grep -qP '[\p{Han}\p{Hiragana}\p{Katakana}]' &&
-	fail "Japanese fixed words are left on the English board"
+has_japanese && fail "Japanese fixed words are left on the English board"
 
 # The settings screen is English too and shows the language.
 keys ,
 wait_for 'screen | grep -q "Language"' ", does not show a Language row"
-screen | grep -qP '[\p{Han}\p{Hiragana}\p{Katakana}]' &&
-	fail "Japanese fixed words are left on the English settings screen"
+has_japanese && fail "Japanese fixed words are left on the English settings screen"
 screen | grep "Language" | grep -q "English" ||
 	fail "the Language row does not show English"
+
+# Enter on the Language row, the last row of Display, switches to Japanese at
+# once and saves it.
+keys l j j j j j j Enter
+wait_for 'screen | grep -q "テーマ"' "Enter on Language does not switch the screen to Japanese"
+wait_for '[ "$(jq_ "$CONF/settings.json" "j.get(\"language\")")" = ja ]' \
+	"the language is not saved to settings.json"
 exit 0
