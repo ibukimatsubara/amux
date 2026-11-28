@@ -2271,16 +2271,25 @@ window_pane_paste(struct window_pane *wp, key_code key, char *buf, size_t len)
 }
 
 /*
- * Claude Code runs no Stop hook when Esc or C-c interrupts a turn, so the
- * window would keep saying working. The state is only shown; it is no event
- * for the schedules to answer.
+ * Claude Code runs no Stop hook when Esc or C-c interrupts a turn, so clear
+ * the state here when the key goes to the card's pane. Clearing it lets a Stop
+ * from a turn that did not really stop still count as a new state.
  */
 static void
 window_pane_interrupted(struct window_pane *wp, struct session *s)
 {
-	struct options	*oo = wp->window->options;
-	const char	*agent, *state;
+	struct options		*oo = wp->window->options;
+	struct options_entry	*o;
+	const char		*agent, *state, *value, *errstr;
+	char			*old;
+	u_int			 pane;
 
+	if (options_get_only(oo, "@card_pane") == NULL)
+		return;
+	value = options_get_string(oo, "@card_pane");
+	pane = strtonum(value, 0, UINT_MAX, &errstr);
+	if (errstr != NULL || pane != wp->id)
+		return;
 	if (options_get_only(oo, "@card_agent") == NULL ||
 	    options_get_only(oo, "@ai_state") == NULL)
 		return;
@@ -2288,8 +2297,11 @@ window_pane_interrupted(struct window_pane *wp, struct session *s)
 	state = options_get_string(oo, "@ai_state");
 	if (strcmp(agent, "claude") != 0 || strcmp(state, "working") != 0)
 		return;
-	options_set_string(oo, "@ai_state", 0, "replied");
-	todo_ai_state_reflect(s, wp->window);
+	o = options_get_only(oo, "@ai_state");
+	old = xstrdup(options_get_string(oo, "@ai_state"));
+	options_remove_or_default(o, NULL, NULL);
+	window_ai_state_changed(oo, s, wp->window, old, NULL, 1);
+	free(old);
 }
 
 int
