@@ -112,11 +112,11 @@ json.dump(s, open(path, "w"), ensure_ascii=False)
 EOF
 chmod +x "$DIR/bin/edit-typed"
 # An editor for the prompt alone: it keeps what it was given and writes a new
-# prompt as plain text.
+# prompt as plain text, ending in a newline as editors do.
 cat >"$DIR/bin/edit-prompt" <<'EOF'
 #!/bin/sh
 cp "$1" "$HOME/prompt-seen"
-printf '直した\n二行目' >"$1"
+printf '直した\n二行目\n' >"$1"
 EOF
 chmod +x "$DIR/bin/edit-prompt"
 EDITOR=$DIR/bin/edit-schedule
@@ -357,8 +357,9 @@ screen | awk '/夜の点検/ { a = 1 } a && /朝の点検/ { exit } a && /──
 	fail "no line between the two schedules"
 use_editor edit-prompt
 keys l j j j j Enter
-wait_for '[ "$(jq_ "$CONF/schedules.json" "j[\"schedules\"][0][\"prompt\"]")" = "$(printf '直した\n二行目')" ]' \
-	"Enter on 依頼文 did not save the edited prompt"
+WANT=$(printf '直した\n二行目')
+wait_for '[ "$(jq_ "$CONF/schedules.json" "j[\"schedules\"][0][\"prompt\"]+\"|\"")" = "$WANT|" ]' \
+	"Enter on 依頼文 did not save the edited prompt without the trailing newline"
 [ "$(cat "$HOME/prompt-seen")" = "$(printf '一行目\n二行目')" ] ||
 	fail "the editor was not given the prompt alone: $(cat "$HOME/prompt-seen")"
 [ "$(jq_ "$CONF/schedules.json" "j[\"schedules\"][0][\"name\"]")" = 夜の点検 ] ||
