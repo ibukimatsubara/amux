@@ -1192,7 +1192,7 @@ todo_mode_status(struct client *c)
 				keys = "j/k 選ぶ  Enter 変える  "
 				    "h 分類へ  Esc 看板へ";
 		} else
-			keys = "Enter 会話  m 操作  a 追加  , 設定  "
+			keys = "Enter 会話  f 全画面  m 操作  a 追加  , 設定  "
 			    "[ ] プロジェクト  q 閉じる";
 		xasprintf(&left, "#[fg=%s,bg=%s] %s #[default] "
 		    "#[fg=%s]%s#[default]", todo_colour(TODO_ROLE_TEXT),

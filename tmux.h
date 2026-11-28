@@ -2467,6 +2467,7 @@ struct client {
 #define CLIENT_TODO_WINDOW 0x40000000000ULL
 #define CLIENT_TODO_DIALOG 0x80000000000ULL
 #define CLIENT_ARGUMENTS 0x100000000000ULL
+#define CLIENT_TODO_FULL 0x200000000000ULL
 #define CLIENT_ALLREDRAWFLAGS		\
 	(CLIENT_REDRAWWINDOW|		\
 	 CLIENT_REDRAWSTATUS|		\
@@ -4584,6 +4585,7 @@ int		 todo_schedule_run(int64_t, int, int64_t, const char *, int,
 int		 todo_github_order(struct session *, const struct github_card *,
 		     int64_t *);
 int		 todo_typing(struct client *);
+int		 todo_full(struct client *);
 int		 todo_view_only(struct client *);
 int		 todo_ops(struct client *);
 int		 todo_ops_key(struct client *, struct cmdq_item *, key_code);

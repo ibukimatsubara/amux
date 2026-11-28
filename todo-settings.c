@@ -143,6 +143,7 @@ static const struct todo_key_row {
 } todo_key_rows[] = {
 	{ "看板", TODO_ACTION_COUNT, NULL },
 	{ "開く", TODO_ACTION_OPEN, NULL },
+	{ "全画面で開く", TODO_ACTION_FULL, NULL },
 	{ "ブラウザで開く", TODO_ACTION_BROWSE, NULL },
 	{ "操作画面を開く", TODO_ACTION_MENU, NULL },
 	{ "TODO を足す", TODO_ACTION_ADD, NULL },
@@ -1458,6 +1459,7 @@ todo_schedule_edit_start(__unused struct cmdq_item *item, void *data)
 	}
 	free(command);
 	/* The editor is on the window: its keys go there until it closes. */
+	c->flags &= ~CLIENT_TODO_FULL;
 	c->flags |= CLIENT_TODO_WINDOW;
 	c->todo_window = c->session->curw->window->id;
 	return (CMD_RETURN_NORMAL);

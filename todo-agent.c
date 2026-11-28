@@ -937,6 +937,7 @@ todo_enter(struct client *c, struct winlink *wl)
 		server_redraw_session(s);
 	s->curw->window->latest = c;
 	recalculate_sizes();
+	c->flags &= ~CLIENT_TODO_FULL;
 	c->flags |= (CLIENT_TODO_WINDOW|CLIENT_REDRAWSTATUS);
 	c->todo_window = wl->window->id;
 }
