@@ -840,6 +840,16 @@ github_action(int64_t project_id, int64_t number, const char *action)
 	    (long long)number, action);
 }
 
+/* Tell amux-github the language its banners and reasons should be in. */
+void
+github_language_changed(void)
+{
+	if (github_event == NULL)
+		return;
+	github_send("{\"op\":\"set_language\",\"language\":\"%s\"}\n",
+	    todo_settings.language == LANG_JA ? "ja" : "en");
+}
+
 static void
 github_connect(void)
 {
@@ -875,7 +885,8 @@ github_connect(void)
 	}
 	bufferevent_enable(github_event, EV_READ|EV_WRITE);
 	github_helper_pid = -1;
-	github_send("{\"op\":\"subscribe\"}\n");
+	github_send("{\"op\":\"subscribe\",\"language\":\"%s\"}\n",
+	    todo_settings.language == LANG_JA ? "ja" : "en");
 	github_projects_changed();
 
 	free(path);

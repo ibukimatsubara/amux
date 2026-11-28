@@ -4496,6 +4496,7 @@ void		 github_projects_changed(void);
 void		 github_ai_state_changed(struct session *, struct window *,
 		     const char *);
 void		 github_action(int64_t, int64_t, const char *);
+void		 github_language_changed(void);
 const char	*github_banner(struct session *);
 void		 github_refresh(struct session *);
 int		 github_refreshing(struct session *);

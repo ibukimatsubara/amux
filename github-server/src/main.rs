@@ -19,6 +19,79 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(60);
 // 保存する RepoData の形を変えたら上げる。古いデータは中身を取り直す。
 const REPO_DATA_VERSION: u64 = 4;
 
+// The language the banners amux shows are written in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Language {
+    En,
+    Ja,
+}
+
+impl Language {
+    fn parse(value: &str) -> Language {
+        if value.starts_with("ja") {
+            Language::Ja
+        } else {
+            Language::En
+        }
+    }
+}
+
+// A banner to show for a repo, kept unrendered so a language change applies.
+#[derive(Debug, Clone, PartialEq)]
+enum Banner {
+    Stale(StaleBanner),
+    Plain(PlainBanner),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum StaleBanner {
+    Offline,
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum PlainBanner {
+    Login,
+    NoAccess(String),
+}
+
+impl Banner {
+    fn render(&self, lang: Language, last_fetched: Option<i64>) -> String {
+        match self {
+            Banner::Stale(stale) => {
+                let message = match stale {
+                    StaleBanner::Offline => match lang {
+                        Language::Ja => "GitHub に届きません（オフライン）".to_string(),
+                        Language::En => "GitHub is unreachable (offline)".to_string(),
+                    },
+                    StaleBanner::Failed(reason) => match lang {
+                        Language::Ja => format!("GitHub から取れませんでした（{reason}）"),
+                        Language::En => format!("Could not fetch from GitHub ({reason})"),
+                    },
+                };
+                match lang {
+                    Language::Ja => {
+                        format!("{message}・最終 {}", format_local_time(last_fetched))
+                    }
+                    Language::En => {
+                        format!("{message} · last {}", format_local_time(last_fetched))
+                    }
+                }
+            }
+            Banner::Plain(plain) => match plain {
+                PlainBanner::Login => match lang {
+                    Language::Ja => "`gh auth login` が必要です".to_string(),
+                    Language::En => "`gh auth login` is required".to_string(),
+                },
+                PlainBanner::NoAccess(repo) => match lang {
+                    Language::Ja => format!("どのアカウントでも {repo} を読めません"),
+                    Language::En => format!("No account can read {repo}"),
+                },
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Issue {
     number: u64,
@@ -95,7 +168,7 @@ struct RepoData {
     #[serde(default)]
     account: Option<String>,
     #[serde(skip)]
-    banner: Option<String>,
+    banner: Option<Banner>,
     // list と通知で返すカードの JSON。項目が変わったときにロックの外で作り直す。
     #[serde(skip)]
     cards_json: Option<Arc<String>>,
@@ -165,6 +238,7 @@ struct State {
     subscribers: Vec<Sender<Arc<String>>>,
     subscribed: usize,
     actions: BTreeMap<String, BTreeMap<u64, ActionStatus>>,
+    language: Language,
 }
 
 #[derive(Debug, Deserialize)]
@@ -174,7 +248,8 @@ enum Request {
     List { project: String },
     Sync { project: String },
     Action { project: String, number: u64, action: String },
-    Subscribe,
+    SetLanguage { language: String },
+    Subscribe { #[serde(default)] language: Option<String> },
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -337,6 +412,9 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
         subscribers: Vec::new(),
         subscribed: 0,
         actions: BTreeMap::new(),
+        // amux sends its language on subscribe; the default keeps a plain
+        // client, and the tests, on the Japanese it showed before.
+        language: Language::Ja,
     }));
 
     let (check_tx, check_rx) = mpsc::channel();
@@ -658,11 +736,28 @@ fn handle_connection(
                     )?,
                 }
             }
-            Request::Subscribe => {
+            Request::Subscribe { language } => {
+                if let Some(language) = language {
+                    state.lock().unwrap().language = Language::parse(&language);
+                }
                 if !client.subscribed {
                     subscribe(Arc::clone(&writer), &state);
                     client.subscribed = true;
                 }
+            }
+            Request::SetLanguage { language } => {
+                let language = Language::parse(&language);
+                let mut guard = state.lock().unwrap();
+                if guard.language != language {
+                    guard.language = language;
+                    let projects: Vec<String> =
+                        guard.projects.keys().cloned().collect();
+                    for project in &projects {
+                        publish_project(&mut guard, project);
+                    }
+                }
+                drop(guard);
+                send_json(&writer, &json!({"ok": true}))?;
             }
         }
     }
@@ -735,7 +830,11 @@ fn cards_snapshot(
     (
         repo,
         data.and_then(|data| data.account.clone()),
-        data.and_then(|data| data.banner.clone()),
+        data.and_then(|data| {
+            data.banner
+                .as_ref()
+                .map(|banner| banner.render(state.language, data.last_fetched))
+        }),
         data.and_then(|data| data.cards_json.clone()),
     )
 }
@@ -1404,9 +1503,13 @@ fn check_project(
     }
 
     if attempted == 0 || all_unauthorized {
-        set_banner(state, &repo, Some(login_banner()));
+        set_banner(state, &repo, Some(Banner::Plain(PlainBanner::Login)));
     } else {
-        set_banner(state, &repo, Some(format!("どのアカウントでも {repo} を読めません")));
+        set_banner(
+            state,
+            &repo,
+            Some(Banner::Plain(PlainBanner::NoAccess(repo.clone()))),
+        );
     }
 }
 
@@ -2350,7 +2453,7 @@ fn note_reachable(
     }
 }
 
-fn set_banner(state: &Arc<Mutex<State>>, repo: &str, banner: Option<String>) {
+fn set_banner(state: &Arc<Mutex<State>>, repo: &str, banner: Option<Banner>) {
     let mut guard = state.lock().unwrap();
     let data = guard.repos.entry(repo.to_string()).or_default();
     if data.banner == banner {
@@ -2361,21 +2464,16 @@ fn set_banner(state: &Arc<Mutex<State>>, repo: &str, banner: Option<String>) {
 }
 
 fn set_offline_banner(state: &Arc<Mutex<State>>, repo: &str) {
-    set_stale_banner(state, repo, "GitHub に届きません（オフライン）");
+    set_stale_banner(state, repo, StaleBanner::Offline);
 }
 
 // 取れなかったときは前回のカード・ETag・カーソルをそのまま残し、理由を出す。
 fn set_failure_banner(state: &Arc<Mutex<State>>, repo: &str, reason: &str) {
-    set_stale_banner(state, repo, &format!("GitHub から取れませんでした（{reason}）"));
+    set_stale_banner(state, repo, StaleBanner::Failed(reason.to_string()));
 }
 
-fn set_stale_banner(state: &Arc<Mutex<State>>, repo: &str, message: &str) {
-    let last_fetched = {
-        let guard = state.lock().unwrap();
-        guard.repos.get(repo).and_then(|data| data.last_fetched)
-    };
-    let banner = format!("{message}・最終 {}", format_local_time(last_fetched));
-    set_banner(state, repo, Some(banner));
+fn set_stale_banner(state: &Arc<Mutex<State>>, repo: &str, stale: StaleBanner) {
+    set_banner(state, repo, Some(Banner::Stale(stale)));
 }
 
 fn login_banner() -> String {

@@ -468,10 +468,10 @@ todo_open_picker(struct client *c)
 	for (i = 0; i < n; i++) {
 		switch (list[i].type) {
 		case TODO_CHOICE_PROJECT:
-			label = "登録済み";
+			label = tr(MSG_PICKER_REGISTERED);
 			break;
 		case TODO_CHOICE_HISTORY:
-			label = "おすすめ";
+			label = tr(MSG_PICKER_RECOMMENDED);
 			break;
 		default:
 			label = "~/Code";
@@ -491,7 +491,7 @@ todo_open_picker(struct client *c)
 	c->references++;
 	pd->dirs = dirs;
 	pd->n = n;
-	amux_dialog_open(c, "プロジェクトを開く", rows, n, MENU_FILTER, 0,
+	amux_dialog_open(c, tr(MSG_KEY_PROJECT), rows, n, MENU_FILTER, 0,
 	    todo_picker_callback, pd);
 	for (i = 0; i < n; i++)
 		free(rows[i]);

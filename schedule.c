@@ -973,12 +973,12 @@ schedule_card_prompt(enum schedule_card_kind kind, int64_t number,
 	if (title == NULL)
 		title = "";
 	if (kind == SCHEDULE_CARD_TODO)
-		xasprintf(&out, "TODO「%s」について\n\n%s", title, prompt);
+		xasprintf(&out, tr(MSG_SCHEDULE_PROMPT_TODO), title, prompt);
 	else if (kind == SCHEDULE_CARD_ISSUE) {
-		xasprintf(&out, "Issue #%lld「%s」について\n\n%s",
+		xasprintf(&out, tr(MSG_SCHEDULE_PROMPT_ISSUE),
 		    (long long)number, title, prompt);
 	} else {
-		xasprintf(&out, "PR #%lld「%s」について\n\n%s",
+		xasprintf(&out, tr(MSG_SCHEDULE_PROMPT_PR),
 		    (long long)number, title, prompt);
 	}
 	return (out);
@@ -1048,11 +1048,11 @@ schedule_record_failure(struct schedule_run *run)
 	schedule_clear_auto(sc, 0);
 	schedule_clear_failure(sc);
 	if (run->mark == SCHEDULE_MARK_REVIEWING)
-		text = "!レビュー失敗";
+		text = tr(MSG_SCHEDULE_FAILED_REVIEW);
 	else if (run->mark == SCHEDULE_MARK_FIXING)
-		text = "!修正失敗";
+		text = tr(MSG_SCHEDULE_FAILED_FIX);
 	else if (run->mark == SCHEDULE_MARK_IMPLEMENTING)
-		text = "!実装失敗";
+		text = tr(MSG_SCHEDULE_FAILED_IMPLEMENT);
 	else
 		return;
 	sc->failure = xstrdup(text);
@@ -1457,21 +1457,25 @@ schedule_get(u_int i, const char **name, char **trigger, int *enabled)
 	switch (sc->trigger) {
 	case SCHEDULE_EVERY:
 		if (sc->interval % 3600 == 0)
-			xasprintf(trigger, "%d時間ごと", sc->interval / 3600);
+			xasprintf(trigger, tr(MSG_SCHEDULE_EVERY_HOURS),
+			    sc->interval / 3600);
 		else if (sc->interval % 60 == 0)
-			xasprintf(trigger, "%d分ごと", sc->interval / 60);
+			xasprintf(trigger, tr(MSG_SCHEDULE_EVERY_MINUTES),
+			    sc->interval / 60);
 		else
-			xasprintf(trigger, "%d秒ごと", sc->interval);
+			xasprintf(trigger, tr(MSG_SCHEDULE_EVERY_SECONDS),
+			    sc->interval);
 		break;
 	case SCHEDULE_DAILY:
-		xasprintf(trigger, "毎日 %02d:%02d", sc->hour, sc->minute);
+		xasprintf(trigger, tr(MSG_SCHEDULE_DAILY), sc->hour,
+		    sc->minute);
 		break;
 	case SCHEDULE_WEEKLY:
-		xasprintf(trigger, "毎週 %s %02d:%02d",
+		xasprintf(trigger, tr(MSG_SCHEDULE_WEEKLY),
 		    schedule_weekday_names[sc->weekday], sc->hour, sc->minute);
 		break;
 	case SCHEDULE_MONTHLY:
-		xasprintf(trigger, "毎月 %d日 %02d:%02d", sc->monthday,
+		xasprintf(trigger, tr(MSG_SCHEDULE_MONTHLY), sc->monthday,
 		    sc->hour, sc->minute);
 		break;
 	case SCHEDULE_GITHUB:
@@ -1479,7 +1483,7 @@ schedule_get(u_int i, const char **name, char **trigger, int *enabled)
 		    schedule_github_names[sc->github_event]);
 		break;
 	case SCHEDULE_HOOK:
-		xasprintf(trigger, "フック %s",
+		xasprintf(trigger, tr(MSG_SCHEDULE_HOOK),
 		    sc->hook_waiting ? "waiting" : "replied");
 		break;
 	}
