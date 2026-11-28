@@ -37,25 +37,32 @@ amux のバージョンは [Semantic Versioning 2.0.0](https://semver.org/lang/j
 1. `configure.ac` の `AMUX_VERSION=` の行を新しいバージョンにする。
 2. `CHANGELOG.md` の「未リリース」を新しいバージョンの見出しに変え、日付と元にした tmux のコミットを書く。
 3. その変更を `develop` にマージし、`develop` を `main` にマージする。
-4. マージ後の `main` に注釈付きタグを打って push する。
+4. 公開リポジトリ `ibukimatsubara/amux` に、リリースするコミットへ注釈付きタグを打って push する。
 
    ```sh
    git tag -a v0.1.0 -m "amux 0.1.0"
-   git push origin v0.1.0
+   git push https://github.com/ibukimatsubara/amux v0.1.0
    ```
 
-タグを push すると、`.github/workflows/release.yml` が GitHub の Release を作る。
-Release の本文は、`CHANGELOG.md` のそのバージョンの節になる。
+5. Release を手で作る。
+
+   ```sh
+   sh tools/release.sh v0.1.0
+   ```
+
+Release は GitHub Actions では作らず、本人が `tools/release.sh` で作る。
+スクリプトは `gh` で公開リポジトリだけを操作するので、どの clone から実行してもよい。
+Release の本文は、タグの時点の `CHANGELOG.md` のそのバージョンの節になる。
 次のときは、Release を作らずに失敗する。
 
 - タグと `configure.ac` の `AMUX_VERSION` が違う。
 - `CHANGELOG.md` にそのバージョンの節がない。
-- ビルドが通らない。
+- タグが公開リポジトリに push されていない。
 
-失敗したら、直して `develop` から `main` までマージし、タグを消してから打ち直す。
+失敗したら直してから、タグを消して打ち直す。
 
 ```sh
-git push origin :refs/tags/v0.1.0
+git push https://github.com/ibukimatsubara/amux :refs/tags/v0.1.0
 git tag -d v0.1.0
 ```
 
@@ -73,14 +80,20 @@ tmux.conf やプラグインが、tmux のバージョンで分岐するため�
 | `latest` | pre-release でない、いちばん新しい Release |
 | `stable` | 公開から7日以上たった、pre-release でない、いちばん新しい Release |
 
-どちらも同じ名前の git タグで、`.github/workflows/channels.yml` が付け替える。
-付け替えは、release workflow が Release を作った直後と、Release を GitHub で編集・削除したときと、毎日1回行う。
-選び方は `.github/channels.sh` にある。
+どちらも同じ名前の git タグで、`tools/release.sh` が付け替える。
+Release を作ったときは、続けて自動で付け替える。
+それ以外のとき（公開から7日たって `stable` を進める、Release を pre-release に変えた・消した）は、手で付け替える。
 
-不具合が見つかった版は、GitHub でその Release を pre-release に変える。
+```sh
+sh tools/release.sh channels
+```
+
+選び方は `tools/channels.sh` にある。
+
+不具合が見つかった版は、GitHub でその Release を pre-release に変え、`sh tools/release.sh channels` を実行する。
 すると両方のチャネルから外れ、1つ前の版に戻る。
 当てはまる版がないチャネルは、タグを消す。
-そのため、最初の Release から7日たつまでは `stable` のタグがなく、`install.sh stable` は失敗する。
+そのため、最初の Release から7日たって `sh tools/release.sh channels` を実行するまでは `stable` のタグがなく、`install.sh stable` は失敗する。
 直した版を出したら、通常どおりタグを打つ。
 
 `latest`・`stable` のタグは動くので、clone した repo で `git fetch --tags` が `would clobber existing tag` で拒まれることがある。

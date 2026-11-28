@@ -5,7 +5,7 @@
 # channel with no such release is printed without a tag, so its tag is removed.
 
 PATH=/bin:/usr/bin
-CHANNELS=$(readlink -f ../.github/channels.sh)
+CHANNELS=$(readlink -f ../tools/channels.sh)
 command -v jq >/dev/null || exit 101
 
 # 2026-12-20T00:00:00Z
