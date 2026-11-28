@@ -6,6 +6,7 @@
 # Enter always did. With no snippets Enter opens it at once. The settings
 # screen's スニペット, after スケジュール, adds (a), edits (Enter) and removes (d) snippets.
 # Codex, Pi and dsh-tui take the snippet after -- as Claude Code does (#117).
+# A newline in a snippet is shown as ⏎ there and in the dialog (#118).
 
 PATH=/bin:/usr/bin
 TERM=screen
@@ -257,5 +258,26 @@ keys k k k
 snippet_starts dsh-tui
 tail -1 "$HOME/dsh-tui-args" | grep -q "^<--patch> <[^>]*> <--> <実装して> \$" ||
 	fail "dsh-tui lost its patch with the snippet: $(tail -1 "$HOME/dsh-tui-args")"
+
+# A snippet with a newline, written by hand in settings.json, keeps to one row
+# with the newline shown as ⏎, in the dialog and on the settings screen.
+printf '{"snippets": ["一行目\\n二行目", "次の行"]}\n' >"$CONF/settings.json"
+$INNER reload-settings || fail "reload-settings failed"
+keys Enter
+wait_for 'screen | grep -q "一行目⏎二行目"' \
+	"the dialog does not show the newline as ⏎"
+screen | grep -q "次の行" || fail "the dialog lacks the snippet after it"
+keys Escape
+keys , j j j
+wait_for 'screen | grep -q "一行目⏎二行目"' \
+	"スニペット does not show the newline as ⏎"
+screen | grep -q "次の行" || fail "スニペット lacks the snippet after it"
+
+# The key list of the settings screen shows Enter to edit a snippet.
+$OUTER resize-window -t outer -y 60 || fail "resize-window failed"
+keys j
+wait_for 'screen | grep "スニペットを直す" | grep -q "Enter"' \
+	"ショートカットキー does not list Enter to edit a snippet"
+keys Escape
 
 exit 0
