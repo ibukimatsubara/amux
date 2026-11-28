@@ -1569,3 +1569,90 @@ fn a_removed_waiting_todo_takes_its_conversations() {
     assert_eq!(l["conversations"], json!([]), "{l}");
 }
 
+
+// ---------- あとで判断（#132） ----------
+
+fn recv_deferred(sub: &mut Conn) -> Value {
+    for _ in 0..20 {
+        let ev = sub.recv();
+        if ev["event"] == "deferred" {
+            return ev;
+        }
+    }
+    panic!("no deferred event");
+}
+
+#[test]
+fn deferred_cards_are_saved_listed_and_survive_restart() {
+    let env = Env::new("deferred");
+    {
+        let mut server = env.start();
+        let mut c = server.connect();
+        for req in [
+            json!({"op": "set_deferred", "kind": "pr", "project_id": 1, "number": 31, "deferred": true}),
+            json!({"op": "set_deferred", "kind": "issue", "project_id": 2, "number": 23, "deferred": true}),
+            json!({"op": "set_deferred", "kind": "todo", "project_id": 5, "number": 7, "deferred": true}),
+            json!({"op": "set_deferred", "kind": "issue", "project_id": 1, "number": 9, "deferred": true}),
+            json!({"op": "set_deferred", "kind": "issue", "project_id": 1, "number": 9, "deferred": false}),
+        ] {
+            let r = c.call(req);
+            assert_eq!(r["ok"], true, "{r}");
+        }
+        let l = c.call(json!({"op": "list_deferred"}));
+        assert_eq!(
+            l["cards"],
+            json!([
+                {"kind": "todo", "project_id": 0, "number": 7},
+                {"kind": "issue", "project_id": 2, "number": 23},
+                {"kind": "pr", "project_id": 1, "number": 31}
+            ]),
+            "a TODO is kept by its id alone, an undeferred card is gone: {l}"
+        );
+        thread::sleep(Duration::from_millis(300));
+        server.kill();
+    }
+    let server = env.start();
+    let l = server.connect().call(json!({"op": "list_deferred"}));
+    assert_eq!(
+        l["cards"],
+        json!([
+            {"kind": "todo", "project_id": 0, "number": 7},
+            {"kind": "issue", "project_id": 2, "number": 23},
+            {"kind": "pr", "project_id": 1, "number": 31}
+        ]),
+        "deferred cards come back after restart: {l}"
+    );
+}
+
+#[test]
+fn bad_deferred_requests_are_refused() {
+    let env = Env::new("deferredbad");
+    let server = env.start();
+    let mut c = server.connect();
+    let r = c.call(json!({"op": "set_deferred", "kind": "mail", "project_id": 1, "number": 3, "deferred": true}));
+    assert_eq!(r["ok"], false, "{r}");
+    let r = c.call(json!({"op": "set_deferred", "kind": "issue", "project_id": 0, "number": 3, "deferred": true}));
+    assert_eq!(r["ok"], false, "an Issue needs its project: {r}");
+    let l = c.call(json!({"op": "list_deferred"}));
+    assert_eq!(l["cards"], json!([]), "{l}");
+}
+
+#[test]
+fn subscriber_gets_deferred_cards_then_changes() {
+    let env = Env::new("deferredsub");
+    let server = env.start();
+    server.connect().call(json!({"op": "set_deferred", "kind": "pr", "project_id": 1, "number": 31, "deferred": true}));
+
+    let mut sub = server.connect();
+    sub.send(&json!({"op": "subscribe"}));
+    let ev = recv_deferred(&mut sub);
+    assert_eq!(ev["cards"], json!([{"kind": "pr", "project_id": 1, "number": 31}]), "{ev}");
+
+    sub.send(&json!({"op": "set_deferred", "kind": "todo", "project_id": 1, "number": 4, "deferred": true}));
+    let ev = recv_deferred(&mut sub);
+    assert_eq!(
+        ev["cards"],
+        json!([{"kind": "todo", "project_id": 0, "number": 4}, {"kind": "pr", "project_id": 1, "number": 31}]),
+        "{ev}"
+    );
+}
