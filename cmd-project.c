@@ -1,4 +1,9 @@
 /*
+ * Copyright (c) 2026 MIBUKI
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
  * List and register projects with the amux-todo server.
  */
 

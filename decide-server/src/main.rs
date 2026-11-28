@@ -1,3 +1,6 @@
+// Copyright (c) 2026 MIBUKI
+// SPDX-License-Identifier: MIT
+
 mod http;
 
 use rusqlite::{params, Connection};

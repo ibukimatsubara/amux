@@ -1,3 +1,6 @@
+// Copyright (c) 2026 MIBUKI
+// SPDX-License-Identifier: MIT
+
 // amux-github の外から見た振る舞いのテスト。
 // GitHub は、このファイルの中の偽の HTTP サーバーで置き換える。
 // gh は、テストごとに作る偽のシェルスクリプトで置き換える。

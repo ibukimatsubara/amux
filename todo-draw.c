@@ -1,4 +1,9 @@
 /*
+ * Copyright (c) 2026 MIBUKI
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
  * Drawing the TODO side status: the board, its tabs, the card lines,
  * the agent header and the status line.
  */
