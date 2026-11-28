@@ -48,9 +48,9 @@ release() {
 }
 
 channels() {
-	gh release list --repo "$REPO" --limit 100 \
-		--json tagName,isDraft,isPrerelease,publishedAt |
-	sh "$TOOLS/channels.sh" |
+	list=$(gh release list --repo "$REPO" --limit 100 \
+		--json tagName,isDraft,isPrerelease,publishedAt)
+	printf '%s\n' "$list" | sh "$TOOLS/channels.sh" |
 	while read -r channel tag; do
 		have=$(gh api "repos/$REPO/git/matching-refs/tags/$channel" \
 			--jq ".[] | select(.ref == \"refs/tags/$channel\") | .object.sha")
