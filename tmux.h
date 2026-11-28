@@ -4592,6 +4592,7 @@ int		 todo_github_order(struct session *, const struct github_card *,
 int		 todo_typing(struct client *);
 int		 todo_full(struct client *);
 int		 todo_view_only(struct client *);
+int		 todo_mode_keys(struct client *);
 int		 todo_ops(struct client *);
 int		 todo_ops_key(struct client *, struct cmdq_item *, key_code);
 int		 todo_dialog_key(struct client *, key_code);

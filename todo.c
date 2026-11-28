@@ -2551,6 +2551,22 @@ todo_view_only(struct client *c)
 	return (todo_is_board(c->session) && !todo_typing(c));
 }
 
+/*
+ * Whether the active pane is in a mode that reads every key itself, such as
+ * choose-tree. Copy mode has its own key table, so the keys it does not bind
+ * still reach the board.
+ */
+int
+todo_mode_keys(struct client *c)
+{
+	struct window_mode_entry	*wme;
+
+	if (c->session == NULL || c->session->curw == NULL)
+		return (0);
+	wme = TAILQ_FIRST(&c->session->curw->window->active->modes);
+	return (wme != NULL && wme->mode->key_table == NULL);
+}
+
 static void
 todo_session_changed(__unused const char *name, struct event_payload *ep,
     __unused void *data)
