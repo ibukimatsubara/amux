@@ -35,6 +35,7 @@ git log master --not refs/up -p --format='%H %ae %ce%n%B'
 ```sh
 git clone --single-branch --branch master https://github.com/ibukimatsubara/amux pub
 cd pub
+git config user.email 92423433+ibukimatsubara@users.noreply.github.com
 git fetch origin 'refs/tags/*:refs/tags/*'
 git fetch https://github.com/tmux/tmux master:refs/up
 python3 tools/rewrite-email.py . master refs/up <私用のアドレス> 92423433+ibukimatsubara@users.noreply.github.com
@@ -51,7 +52,8 @@ filter-repo が内部で使う `git fast-export` / `fast-import` は、本家の
 | 確かめること | 期待する結果 |
 |---|---|
 | `git log master --format='%ae %ce'` に残る私用アドレス | 0件 |
-| タグから辿れるコミットに残る私用アドレス（`git log --tags --not master refs/up --format='%ae %ce'`） | 0件 |
+| タグから辿れるコミットに残る私用アドレス（`git log --tags --not master refs/up --format='%H %ae %ce'`） | 0件 |
+| 注釈付きタグの tagger に残る私用アドレス（`git for-each-ref refs/tags --format='%(taggeremail)'`） | 0件 |
 | 本家のタグの SHA（`git for-each-ref refs/tags`） | 書き換え前と同じ |
 | 本家との共通の祖先（`git merge-base master refs/up`） | 書き換え前と同じ |
 | コミット数と最新の tree（`git rev-list --count master`、`git rev-parse master^{tree}`） | 書き換え前と同じ |
@@ -59,7 +61,13 @@ filter-repo が内部で使う `git fast-export` / `fast-import` は、本家の
 
 スクリプトが動かすのは `master` だけで、タグは動かしません。
 amux 自身のタグ（`v0.1.0` など）が本家に無いコミットに付いていると、書き換え前のコミットを指したまま残り、push で私用アドレスが新しいリポジトリへ入ります。
-2行目が0件にならないときは、`git tag --contains <そのコミット>` で当てはまるタグを探して `git tag -d` で消し、書き換えたあとの `master` の同じコミットに付け直してから、もう一度確かめます。
+2行目が0件にならないときは、出てきたコミットの SHA を `git tag --contains <SHA>` に渡して当てはまるタグを探し、1つずつ付け直します。
+
+1. 付け直す先を探す。書き換えても tree は変わらないので、`git log master --format='%H %T'` のうち、`git rev-parse <タグ>^{tree}` と同じ tree のコミットです。
+2. 注釈付きタグなら、元のメッセージを `git tag -l --format='%(contents)' <タグ>` で控える。
+3. `git tag -d <タグ>` で消し、`git tag -a <タグ> -m '<メッセージ>' <付け直す先>`（軽量タグなら `-a -m` なし）で付け直す。tagger には上で設定した noreply のアドレスが入ります。
+
+付け直したら、表をもう一度すべて確かめます。
 
 ## 3. 新しいリポジトリへ push する
 
