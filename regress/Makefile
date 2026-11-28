@@ -1,4 +1,5 @@
-TESTS!= ls *.sh | grep -vxF -f amux-excluded
+SKIP=/dev/null
+TESTS!= ls *.sh | grep -vxF -f amux-excluded -f $(SKIP)
 LOGDIR=logs
 
 .PHONY: all prepare $(TESTS)
