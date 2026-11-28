@@ -151,6 +151,9 @@ grep -q 続きから "$f" && fail "the waiting conversation was asked to go on"
 [ -z "$(args_for "$CC")" ] || fail "the closed conversation was reopened"
 $AMUX list-windows -t proj -F '#{@conversation}' | grep -q -x -- "$CW" ||
 	fail "the reopened window does not hold its conversation"
+$AMUX list-windows -t proj -F '#{@conversation} #{@ai_state}' |
+    grep -q -x -- "$CA waiting" ||
+	fail "the reopened waiting conversation lost its state"
 
 $OTHER new-session -d -s main "exec sleep 100" || exit 1
 wait_for '$OTHER has-session -t proj 2>/dev/null' "the other server has no proj session"
@@ -159,8 +162,10 @@ sleep 2
 $OTHER kill-server
 
 sleep 2
+$AMUX run-shell 'sleep 3' &
+sleep 0.3
 restart
-wait_for '[ "$(card_windows "$AMUX")" -eq 2 ]' "a second restart did not reopen the conversations"
+wait_for '[ "$(card_windows "$AMUX")" -eq 2 ]' "a restart during a running command did not reopen the conversations"
 wait_for '[ -n "$(args_for "$CW")" ] && [ -n "$(args_for "$CA")" ]' \
     "a second restart lost a conversation"
 
