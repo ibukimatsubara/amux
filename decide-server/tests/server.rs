@@ -10,14 +10,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_amux-decide");
+const SERVER_PID: u32 = 4242;
 
 const FAKE_AMUX: &str = r#"#!/bin/sh
 dir="$(dirname "$0")"
 printf '%s\n' "$*" >> "$dir/calls.log"
 if [ "$1" = "display" ]; then
-    for p in $(cat "$dir/panes" 2>/dev/null); do
-        if [ "$p" = "$4" ]; then echo "$p"; exit 0; fi
-    done
+    while read -r p pid; do
+        if [ "$p" = "$4" ]; then echo "$p $pid"; exit 0; fi
+    done < "$dir/panes"
     exit 1
 fi
 exit 0
@@ -49,11 +50,18 @@ impl Env {
         std::fs::create_dir_all(&config).unwrap();
         let settings = json!({"decide": {"listen": format!("127.0.0.1:{port}"), "hooks": hooks}});
         std::fs::write(config.join("settings.json"), settings.to_string()).unwrap();
+        std::fs::write(bin.join("panes"), "").unwrap();
         Env { root, home, tmpdir, bin, port }
     }
 
     fn set_panes(&self, panes: &[&str]) {
-        std::fs::write(self.bin.join("panes"), panes.join("\n")).unwrap();
+        let lines: Vec<String> = panes.iter().map(|p| format!("{p} {SERVER_PID}\n")).collect();
+        std::fs::write(self.bin.join("panes"), lines.concat()).unwrap();
+    }
+
+    fn set_panes_of_another_server(&self, panes: &[&str]) {
+        let lines: Vec<String> = panes.iter().map(|p| format!("{p} {}\n", SERVER_PID + 1)).collect();
+        std::fs::write(self.bin.join("panes"), lines.concat()).unwrap();
     }
 
     fn calls(&self) -> String {
@@ -75,7 +83,9 @@ impl Env {
         c.env("HOME", &self.home)
             .env("TMUX_TMPDIR", &self.tmpdir)
             .env("PATH", path)
-            .env_remove("TMUX_PANE");
+            .env_remove("TMUX_PANE")
+            .env_remove("AMUX")
+            .env_remove("AMUX_PANE");
         c
     }
 
@@ -93,7 +103,10 @@ impl Env {
 
     fn ask(&self, pane: &str, args: &[&str]) -> Output {
         let mut c = self.command();
-        c.env("TMUX_PANE", pane).arg("ask").args(args);
+        c.env("AMUX_PANE", pane)
+            .env("AMUX", format!("/tmp/amux-test/default,{SERVER_PID},0"))
+            .arg("ask")
+            .args(args);
         c.output().unwrap()
     }
 
@@ -285,6 +298,31 @@ fn an_answer_for_a_closed_pane_is_kept_undelivered() {
 }
 
 #[test]
+fn an_answer_is_not_typed_into_a_pane_of_a_restarted_amux() {
+    let env = Env::new("reused", &[]);
+    env.set_panes_of_another_server(&["%12"]);
+    let _server = env.start();
+    let id = env.ask_id("%12", CARD);
+    env.http("POST", &format!("/api/decisions/{id}/answer"), Some(&json!({"option": "A案", "by": "human"})));
+    wait_until("pane was looked up", || env.calls().contains("display"));
+    thread::sleep(Duration::from_millis(200));
+    assert!(!env.calls().contains("send-keys"), "the same pane id on another amux server is not the asker: {}", env.calls());
+    assert!(env.decision(id)["delivered_at"].is_null());
+}
+
+#[test]
+fn a_comment_with_line_breaks_is_typed_as_one_line() {
+    let env = Env::new("lines", &[]);
+    env.set_panes(&["%12"]);
+    let _server = env.start();
+    let id = env.ask_id("%12", CARD);
+    env.http("POST", &format!("/api/decisions/{id}/answer"), Some(&json!({"option": "A案", "comment": "一行目\n二行目", "by": "human"})));
+    wait_until("delivered_at is set", || !env.decision(id)["delivered_at"].is_null());
+    let calls = env.calls();
+    assert!(calls.contains("コメント: 一行目 二行目"), "line breaks become spaces: {calls}");
+}
+
+#[test]
 fn restart_keeps_cards_and_delivers_only_what_was_not_delivered() {
     let env = Env::new("restart", &[]);
     env.set_panes(&[]);
@@ -338,6 +376,29 @@ fn a_new_card_is_posted_to_the_hooks() {
     assert_eq!(body["id"], id);
     assert_eq!(body["question"], "どちらの案で進める？");
     assert_eq!(body["url"], format!("http://127.0.0.1:{}/api/decisions/{id}", env.port));
+}
+
+#[test]
+fn a_hook_that_never_answers_does_not_hold_back_the_others() {
+    let stuck = TcpListener::bind("127.0.0.1:0").unwrap();
+    let stuck_url = format!("http://127.0.0.1:{}/hook", stuck.local_addr().unwrap().port());
+    thread::spawn(move || {
+        let (s, _) = stuck.accept().unwrap();
+        thread::sleep(Duration::from_secs(30));
+        drop(s);
+    });
+    let ok = TcpListener::bind("127.0.0.1:0").unwrap();
+    let ok_url = format!("http://127.0.0.1:{}/hook", ok.local_addr().unwrap().port());
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let (s, _) = ok.accept().unwrap();
+        tx.send(()).unwrap();
+        (&s).write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").unwrap();
+    });
+    let env = Env::new("hooks2", &[stuck_url, ok_url]);
+    let _server = env.start();
+    env.ask_id("%12", CARD);
+    rx.recv_timeout(Duration::from_secs(5)).expect("the second hook is called while the first hangs");
 }
 
 #[test]
