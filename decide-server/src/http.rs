@@ -73,7 +73,8 @@ fn answer(shared: &Arc<Shared>, request: Request, id: i64, body: &str) -> io::Re
         let conn = shared.conn.lock().unwrap();
         match load_decision(&conn, id) {
             Ok(Some(card)) => {
-                if !card.options.iter().any(|option| option == &body.option) {
+                let known_answerer = matches!(body.by.as_str(), "human" | "muse" | "grok");
+                if !known_answerer || !card.options.iter().any(|option| option == &body.option) {
                     400
                 } else {
                     // The first answer wins.
