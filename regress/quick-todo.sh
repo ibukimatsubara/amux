@@ -26,6 +26,7 @@ TMUX_TMPDIR=$DIR
 HOME=$DIR/home
 export TMUX_TMPDIR HOME
 mkdir -p "$HOME/.config/amux" "$HOME/proj" "$DIR/bin"
+printf '{"language":"ja"}\n' >"$HOME/.config/amux/settings.json"
 SOCKET=$DIR/amux-$(id -u)/todo.sock
 INNER="$TEST_TMUX -Lquick-inner -f/dev/null"
 OUTER="$TEST_TMUX -Lquick-outer -f/dev/null"
@@ -115,7 +116,7 @@ type_line()
 	keys Enter
 }
 
-printf '{"agent": "codex"}\n' >"$HOME/.config/amux/settings.json"
+printf '{"language": "ja", "agent": "codex"}\n' >"$HOME/.config/amux/settings.json"
 
 # amux's hooks from before A, already in ~/.codex/hooks.json.
 mkdir -p "$HOME/.codex"

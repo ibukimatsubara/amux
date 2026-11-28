@@ -95,11 +95,11 @@ const char *todo_agent_display_names[TODO_AGENT_COUNT] = {
 
 struct todo_projects	 todo_projects = RB_INITIALIZER(&todo_projects);
 
-const char *todo_home_headings[TODO_COLUMNS] = {
-	"TODO（プロジェクトなし）",
-	"TODO",
-	"Issue",
-	"レビュー"
+enum todo_message todo_home_headings[TODO_COLUMNS] = {
+	MSG_HOME_NONE,
+	MSG_COL_TODO,
+	MSG_HOME_ISSUE,
+	MSG_COL_REVIEW
 };
 
 /* Cards gathered from every project, by home column and newest AI state. */
@@ -142,22 +142,22 @@ static int			 todo_fd = -1;
 static pid_t			 todo_helper_pid = -1;
 
 const struct todo_state_info todo_states[] = {
-	{ "todo",		"未着手",		TODO_ROLE_IDLE },
-	{ "implementing",	"○実装中",		TODO_ROLE_ACTIVE },
-	{ "done",		"✓完了",		TODO_ROLE_OK },
-	{ "review_waiting",	"レビュー待ち",		TODO_ROLE_IDLE },
-	{ "reviewing",		"○レビュー中",		TODO_ROLE_ACTIVE },
-	{ "fix_waiting",	"?修正待ち",		TODO_ROLE_ATTENTION },
-	{ "fixing",		"○修正中",		TODO_ROLE_ACTIVE },
-	{ "decision",		"!判断待ち",		TODO_ROLE_ERROR },
-	{ "merge_waiting",	"✓マージ待ち",		TODO_ROLE_OK },
-	{ "action_needed",	"?対応が必要",		TODO_ROLE_ATTENTION }
+	{ "todo",		MSG_STATE_TODO,		TODO_ROLE_IDLE },
+	{ "implementing",	MSG_STATE_IMPLEMENTING,	TODO_ROLE_ACTIVE },
+	{ "done",		MSG_STATE_DONE,		TODO_ROLE_OK },
+	{ "review_waiting",	MSG_STATE_REVIEW_WAITING,	TODO_ROLE_IDLE },
+	{ "reviewing",		MSG_STATE_REVIEWING,	TODO_ROLE_ACTIVE },
+	{ "fix_waiting",		MSG_STATE_FIX_WAITING,	TODO_ROLE_ATTENTION },
+	{ "fixing",		MSG_STATE_FIXING,		TODO_ROLE_ACTIVE },
+	{ "decision",		MSG_STATE_DECISION,	TODO_ROLE_ERROR },
+	{ "merge_waiting",	MSG_STATE_MERGE_WAITING,	TODO_ROLE_OK },
+	{ "action_needed",	MSG_STATE_ACTION_NEEDED,	TODO_ROLE_ATTENTION }
 };
 
 const struct todo_action_info todo_actions[] = {
-	{ "merge",	"マージ中",	"!マージ失敗" },
-	{ "close",	"クローズ中",	"!クローズ失敗" },
-	{ "approve",	"Approve中",	"!Approve失敗" }
+	{ "merge",	MSG_ACTION_MERGE,	MSG_ACTION_MERGE_FAILED },
+	{ "close",	MSG_ACTION_CLOSE,	MSG_ACTION_CLOSE_FAILED },
+	{ "approve",	MSG_ACTION_APPROVE,	MSG_ACTION_APPROVE_FAILED }
 };
 
 /* The states the card state menu offers in each column, by number key. */

@@ -40,6 +40,8 @@ done
 # The scan blocks on this pipe until the test writes to it, so the first
 # candidates arrive only when the test says.
 mkdir -p "$HOME/.codex/sessions"
+mkdir -p "$HOME/.config/amux"
+printf '{"language":"ja"}\n' >"$HOME/.config/amux/settings.json"
 FIFO=$HOME/.codex/sessions/slow.jsonl
 mkfifo "$FIFO" || exit 1
 INNER="$TEST_TMUX -Lpicker-edge-inner -f/dev/null"

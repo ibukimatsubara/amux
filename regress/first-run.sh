@@ -103,6 +103,8 @@ start()
 {
 	HOME=$DIR/$1
 	export HOME
+	mkdir -p "$HOME/.config/amux"
+	printf '{"language":"ja"}\n' >"$HOME/.config/amux/settings.json"
 	for r in alpha beta gamma; do
 		mkdir -p "$HOME/Code/$r/.git"
 	done

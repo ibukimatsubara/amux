@@ -31,6 +31,7 @@ HOME=$DIR/home
 export TMUX_TMPDIR HOME
 CONF=$HOME/.config/amux
 mkdir -p "$CONF" "$HOME/proj" "$DIR/bin"
+printf '{"language":"ja"}\n' >"$CONF/settings.json"
 SOCKET=$DIR/amux-$(id -u)/todo.sock
 INNER="$TEST_TMUX -Lsnippet-inner -f/dev/null"
 OUTER="$TEST_TMUX -Lsnippet-outer -f/dev/null"
@@ -132,7 +133,7 @@ screen | grep -q "新規チャット" && fail "Enter showed the dialog with no s
 keys C-]
 keys j
 
-printf '{"snippets": ["実装して PR 出しておいて", "レビューして"]}\n' \
+printf '{"language": "ja", "snippets": ["実装して PR 出しておいて", "レビューして"]}\n' \
 	>"$CONF/settings.json"
 $INNER reload-settings || fail "reload-settings failed"
 
@@ -235,7 +236,7 @@ close_cards()
 snippet_starts()
 {
 	agent=$1
-	printf '{"agent": "%s", "snippets": ["実装して", "マージして"]}\n' "$1" \
+	printf '{"language": "ja", "agent": "%s", "snippets": ["実装して", "マージして"]}\n' "$1" \
 		>"$CONF/settings.json"
 	$INNER reload-settings || fail "reload-settings failed"
 	close_cards
@@ -261,7 +262,7 @@ tail -1 "$HOME/dsh-tui-args" | grep -q "^<--patch> <[^>]*> <--> <実装して> \
 
 # A snippet with a newline, written by hand in settings.json, keeps to one row
 # with the newline shown as ⏎, in the dialog and on the settings screen.
-printf '{"snippets": ["一行目\\n二行目", "次の行"]}\n' >"$CONF/settings.json"
+printf '{"language": "ja", "snippets": ["一行目\\n二行目", "次の行"]}\n' >"$CONF/settings.json"
 $INNER reload-settings || fail "reload-settings failed"
 keys Enter
 wait_for 'screen | grep -q "一行目⏎二行目"' \

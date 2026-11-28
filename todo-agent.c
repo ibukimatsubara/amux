@@ -1316,8 +1316,8 @@ todo_card_context(struct session *s, struct todo_card *card)
 	if (card->kind == TODO_CARD_TODO) {
 		title = todo_todo_title(project_id, card->id);
 		if (title != NULL) {
-			xasprintf(&out, "対象: TODO「%s」\n"
-			    "プロジェクトのフォルダ: %s", title, dir);
+			xasprintf(&out, tr(MSG_AGENT_CONTEXT_TODO),
+			    todo_display_title(title), dir);
 		}
 	} else if ((repo = github_repo(project_id)) != NULL) {
 		if (card->kind == TODO_CARD_PR) {
@@ -1329,19 +1329,11 @@ todo_card_context(struct session *s, struct todo_card *card)
 		}
 		if (found && gc.title != NULL) {
 			if (card->kind == TODO_CARD_PR) {
-				xasprintf(&out, "対象: %s の PR #%lld\n"
-				    "タイトル: %s\n"
-				    "URL: https://github.com/%s/pull/%lld\n"
-				    "プロジェクトのフォルダ: %s\n"
-				    "PRのブランチで作業を行う", repo,
+				xasprintf(&out, tr(MSG_AGENT_CONTEXT_PR), repo,
 				    (long long)card->id, gc.title, repo,
 				    (long long)card->id, dir);
 			} else {
-				xasprintf(&out, "対象: %s の Issue #%lld\n"
-				    "タイトル: %s\n"
-				    "URL: https://github.com/%s/issues/%lld\n"
-				    "プロジェクトのフォルダ: %s\n"
-				    "worktreeを切って実装を行う", repo,
+				xasprintf(&out, tr(MSG_AGENT_CONTEXT_ISSUE), repo,
 				    (long long)card->id, gc.title, repo,
 				    (long long)card->id, dir);
 			}

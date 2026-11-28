@@ -19,6 +19,134 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(60);
 // 保存する RepoData の形を変えたら上げる。古いデータは中身を取り直す。
 const REPO_DATA_VERSION: u64 = 4;
 
+// The language the banners amux shows are written in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Language {
+    En,
+    Ja,
+}
+
+impl Language {
+    fn parse(value: &str) -> Language {
+        if value.starts_with("ja") {
+            Language::Ja
+        } else {
+            Language::En
+        }
+    }
+}
+
+// Why amux's own fetch failed. GitHub's own words are not in here; they are
+// shown as they arrive.
+#[derive(Debug, Clone, PartialEq)]
+enum FailureReason {
+    Http(u16),
+    Unreadable,
+    BadResponse,
+    GraphQl,
+    BadRepo(String),
+    NoRepo,
+    NoIssue,
+    NoPr,
+}
+
+impl FailureReason {
+    fn text(&self, lang: Language) -> String {
+        match self {
+            FailureReason::Http(code) => format!("HTTP {code}"),
+            FailureReason::BadRepo(repo) => match lang {
+                Language::Ja => format!("repo 名が不正です: {repo}"),
+                Language::En => format!("Invalid repository name: {repo}"),
+            },
+            FailureReason::Unreadable => match lang {
+                Language::Ja => "応答を読めませんでした".to_string(),
+                Language::En => "Could not read the response".to_string(),
+            },
+            FailureReason::BadResponse => match lang {
+                Language::Ja => "応答の形が違います".to_string(),
+                Language::En => "The response has an unexpected shape".to_string(),
+            },
+            FailureReason::GraphQl => match lang {
+                Language::Ja => "GraphQL のエラー".to_string(),
+                Language::En => "GraphQL error".to_string(),
+            },
+            FailureReason::NoRepo => match lang {
+                Language::Ja => "repo が返りませんでした".to_string(),
+                Language::En => "GitHub did not return the repository".to_string(),
+            },
+            FailureReason::NoIssue => match lang {
+                Language::Ja => "Issue が返りませんでした".to_string(),
+                Language::En => "GitHub did not return the issue".to_string(),
+            },
+            FailureReason::NoPr => match lang {
+                Language::Ja => "PR が返りませんでした".to_string(),
+                Language::En => "GitHub did not return the PR".to_string(),
+            },
+        }
+    }
+}
+
+// A banner to show for a repo, kept unrendered so a language change applies.
+#[derive(Debug, Clone, PartialEq)]
+enum Banner {
+    Stale(StaleBanner),
+    Plain(PlainBanner),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum StaleBanner {
+    Offline,
+    Failed(FailureReason),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum PlainBanner {
+    Login,
+    NoAccess(String),
+}
+
+impl Banner {
+    fn render(&self, lang: Language, last_fetched: Option<i64>) -> String {
+        match self {
+            Banner::Stale(stale) => {
+                let message = match stale {
+                    StaleBanner::Offline => match lang {
+                        Language::Ja => "GitHub に届きません（オフライン）".to_string(),
+                        Language::En => "GitHub is unreachable (offline)".to_string(),
+                    },
+                    StaleBanner::Failed(reason) => match lang {
+                        Language::Ja => format!(
+                            "GitHub から取れませんでした（{}）",
+                            reason.text(lang)
+                        ),
+                        Language::En => {
+                            format!("Could not fetch from GitHub ({})", reason.text(lang))
+                        }
+                    },
+                };
+                match lang {
+                    Language::Ja => {
+                        format!("{message}・最終 {}", format_local_time(last_fetched))
+                    }
+                    Language::En => {
+                        format!("{message} · last {}", format_local_time(last_fetched))
+                    }
+                }
+            }
+            Banner::Plain(plain) => match plain {
+                PlainBanner::Login => match lang {
+                    Language::Ja => "`gh auth login` が必要です".to_string(),
+                    Language::En => "`gh auth login` is required".to_string(),
+                },
+                PlainBanner::NoAccess(repo) => match lang {
+                    Language::Ja => format!("どのアカウントでも {repo} を読めません"),
+                    Language::En => format!("No account can read {repo}"),
+                },
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Issue {
     number: u64,
@@ -95,7 +223,7 @@ struct RepoData {
     #[serde(default)]
     account: Option<String>,
     #[serde(skip)]
-    banner: Option<String>,
+    banner: Option<Banner>,
     // list と通知で返すカードの JSON。項目が変わったときにロックの外で作り直す。
     #[serde(skip)]
     cards_json: Option<Arc<String>>,
@@ -165,6 +293,7 @@ struct State {
     subscribers: Vec<Sender<Arc<String>>>,
     subscribed: usize,
     actions: BTreeMap<String, BTreeMap<u64, ActionStatus>>,
+    language: Language,
 }
 
 #[derive(Debug, Deserialize)]
@@ -174,7 +303,8 @@ enum Request {
     List { project: String },
     Sync { project: String },
     Action { project: String, number: u64, action: String },
-    Subscribe,
+    SetLanguage { language: String },
+    Subscribe { #[serde(default)] language: Option<String> },
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -337,6 +467,9 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
         subscribers: Vec::new(),
         subscribed: 0,
         actions: BTreeMap::new(),
+        // amux sends its language on subscribe; the default keeps a plain
+        // client, and the tests, on the Japanese it showed before.
+        language: Language::Ja,
     }));
 
     let (check_tx, check_rx) = mpsc::channel();
@@ -658,11 +791,28 @@ fn handle_connection(
                     )?,
                 }
             }
-            Request::Subscribe => {
+            Request::Subscribe { language } => {
+                if let Some(language) = language {
+                    state.lock().unwrap().language = Language::parse(&language);
+                }
                 if !client.subscribed {
                     subscribe(Arc::clone(&writer), &state);
                     client.subscribed = true;
                 }
+            }
+            Request::SetLanguage { language } => {
+                let language = Language::parse(&language);
+                let mut guard = state.lock().unwrap();
+                if guard.language != language {
+                    guard.language = language;
+                    let projects: Vec<String> =
+                        guard.projects.keys().cloned().collect();
+                    for project in &projects {
+                        publish_project(&mut guard, project);
+                    }
+                }
+                drop(guard);
+                send_json(&writer, &json!({"ok": true}))?;
             }
         }
     }
@@ -735,7 +885,11 @@ fn cards_snapshot(
     (
         repo,
         data.and_then(|data| data.account.clone()),
-        data.and_then(|data| data.banner.clone()),
+        data.and_then(|data| {
+            data.banner
+                .as_ref()
+                .map(|banner| banner.render(state.language, data.last_fetched))
+        }),
         data.and_then(|data| data.cards_json.clone()),
     )
 }
@@ -1112,9 +1266,9 @@ fn verdict_from_body(body: &str) -> Option<&'static str> {
     let mut verdict = None;
     for line in body.lines() {
         verdict = match line.trim() {
-            "判定: 修正待ち" => Some("fix_waiting"),
-            "判定: 判断待ち" => Some("decision"),
-            "判定: マージ待ち" => Some("merge_waiting"),
+            "判定: 修正待ち" | "Verdict: fixes needed" => Some("fix_waiting"),
+            "判定: 判断待ち" | "Verdict: decision needed" => Some("decision"),
+            "判定: マージ待ち" | "Verdict: ready to merge" => Some("merge_waiting"),
             _ => verdict,
         };
     }
@@ -1404,9 +1558,13 @@ fn check_project(
     }
 
     if attempted == 0 || all_unauthorized {
-        set_banner(state, &repo, Some(login_banner()));
+        set_banner(state, &repo, Some(Banner::Plain(PlainBanner::Login)));
     } else {
-        set_banner(state, &repo, Some(format!("どのアカウントでも {repo} を読めません")));
+        set_banner(
+            state,
+            &repo,
+            Some(Banner::Plain(PlainBanner::NoAccess(repo.clone()))),
+        );
     }
 }
 
@@ -1456,7 +1614,7 @@ fn try_account(
         RestOutcome::Unauthorized => return Attempt::Unauthorized,
         RestOutcome::NotFound => return Attempt::NotFound,
         RestOutcome::Failed(reason) => {
-            set_failure_banner(state, repo, &reason);
+            set_failure_banner(state, repo, reason);
             return Attempt::Done;
         }
         RestOutcome::NotModified { etag } => {
@@ -1478,7 +1636,7 @@ fn try_account(
             set_offline_banner(state, repo);
             return Attempt::Done;
         }
-        GqlOutcome::Failed(reason) => set_failure_banner(state, repo, &reason),
+        GqlOutcome::Failed(reason) => set_failure_banner(state, repo, reason),
         GqlOutcome::Unauthorized => return Attempt::Unauthorized,
     }
     refresh_ci(state, save_tx, agent, api, tokens, login, repo, &token)
@@ -1516,7 +1674,7 @@ fn refresh_ci(
     match fetched {
         CiOutcome::Ok(prs) => apply_ci_update(state, save_tx, repo, prs),
         CiOutcome::Offline => set_offline_banner(state, repo),
-        CiOutcome::Failed(reason) => set_failure_banner(state, repo, &reason),
+        CiOutcome::Failed(reason) => set_failure_banner(state, repo, reason),
         CiOutcome::Unauthorized => return Attempt::Unauthorized,
     }
     Attempt::Done
@@ -1528,7 +1686,7 @@ enum RestOutcome {
     Unauthorized,
     NotFound,
     Offline,
-    Failed(String),
+    Failed(FailureReason),
 }
 
 fn rest_check(
@@ -1566,7 +1724,9 @@ fn rest_check(
         },
         Err(ureq::Error::Status(401, _)) => RestOutcome::Unauthorized,
         Err(ureq::Error::Status(404, _)) => RestOutcome::NotFound,
-        Err(ureq::Error::Status(code, _)) => RestOutcome::Failed(format!("HTTP {code}")),
+        Err(ureq::Error::Status(code, _)) => {
+            RestOutcome::Failed(FailureReason::Http(code))
+        }
         Err(ureq::Error::Transport(_)) => RestOutcome::Offline,
     }
 }
@@ -1775,7 +1935,7 @@ enum GqlOutcome {
     Ok(Fetched),
     Unauthorized,
     Offline,
-    Failed(String),
+    Failed(FailureReason),
 }
 
 // 変わった分を全ページ取る。1ページでも失敗したら何も返さない。
@@ -1806,7 +1966,7 @@ fn fetch_graphql(
         };
         if with_issues {
             let Some(issues) = page.issues else {
-                return GqlOutcome::Failed("Issue が返りませんでした".to_string());
+                return GqlOutcome::Failed(FailureReason::NoIssue);
             };
             fetched.issues.extend(issues.nodes);
             with_issues = issues.page_info.has_next_page && issues.page_info.end_cursor.is_some();
@@ -1814,7 +1974,7 @@ fn fetch_graphql(
         }
         if with_prs {
             let Some(prs) = page.pull_requests else {
-                return GqlOutcome::Failed("PR が返りませんでした".to_string());
+                return GqlOutcome::Failed(FailureReason::NoPr);
             };
             // PR は更新の新しい順なので、前回より古いものまで来たら先は読まない。
             let reached_old = match (since, prs.nodes.last()) {
@@ -1841,7 +2001,7 @@ fn fetch_page(
 ) -> Result<GqlRepo, GqlOutcome> {
     let (owner, name) = repo
         .split_once('/')
-        .ok_or_else(|| GqlOutcome::Failed(format!("repo 名が不正です: {repo}")))?;
+        .ok_or_else(|| GqlOutcome::Failed(FailureReason::BadRepo(repo.to_string())))?;
     let states = if since.is_none() {
         json!(["OPEN"])
     } else {
@@ -1874,22 +2034,24 @@ fn fetch_page(
     {
         Ok(response) => response,
         Err(ureq::Error::Status(401, _)) => return Err(GqlOutcome::Unauthorized),
-        Err(ureq::Error::Status(code, _)) => return Err(GqlOutcome::Failed(format!("HTTP {code}"))),
+        Err(ureq::Error::Status(code, _)) => {
+            return Err(GqlOutcome::Failed(FailureReason::Http(code)))
+        }
         Err(ureq::Error::Transport(_)) => return Err(GqlOutcome::Offline),
     };
     let text = response
         .into_string()
-        .map_err(|_| GqlOutcome::Failed("応答を読めませんでした".to_string()))?;
+        .map_err(|_| GqlOutcome::Failed(FailureReason::Unreadable))?;
     let response = serde_json::from_str::<GqlResponse>(&text)
-        .map_err(|_| GqlOutcome::Failed("応答の形が違います".to_string()))?;
+        .map_err(|_| GqlOutcome::Failed(FailureReason::BadResponse))?;
     // 一部のフィールドだけ失敗した応答（null と errors）は、取れたことにしない。
     if !response.errors.is_empty() {
-        return Err(GqlOutcome::Failed("GraphQL のエラー".to_string()));
+        return Err(GqlOutcome::Failed(FailureReason::GraphQl));
     }
     response
         .data
         .and_then(|data| data.repository)
-        .ok_or_else(|| GqlOutcome::Failed("repo が返りませんでした".to_string()))
+        .ok_or_else(|| GqlOutcome::Failed(FailureReason::NoRepo))
 }
 
 const CI_QUERY: &str = r#"
@@ -1962,13 +2124,13 @@ enum CiOutcome {
     Ok(Vec<CiPullRequest>),
     Unauthorized,
     Offline,
-    Failed(String),
+    Failed(FailureReason),
 }
 
 fn fetch_ci(agent: &ureq::Agent, api: &str, repo: &str, token: &str) -> CiOutcome {
     let (owner, name) = match repo.split_once('/') {
         Some(parts) => parts,
-        None => return CiOutcome::Failed(format!("repo 名が不正です: {repo}")),
+        None => return CiOutcome::Failed(FailureReason::BadRepo(repo.to_string())),
     };
     let url = format!("{}/graphql", api.trim_end_matches('/'));
     let mut after: Option<String> = None;
@@ -1990,20 +2152,20 @@ fn fetch_ci(agent: &ureq::Agent, api: &str, repo: &str, token: &str) -> CiOutcom
             Ok(response) => response,
             Err(ureq::Error::Status(401, _)) => return CiOutcome::Unauthorized,
             Err(ureq::Error::Status(code, _)) => {
-                return CiOutcome::Failed(format!("HTTP {code}"))
+                return CiOutcome::Failed(FailureReason::Http(code))
             }
             Err(ureq::Error::Transport(_)) => return CiOutcome::Offline,
         };
         let text = match response.into_string() {
             Ok(text) => text,
-            Err(_) => return CiOutcome::Failed("応答を読めませんでした".to_string()),
+            Err(_) => return CiOutcome::Failed(FailureReason::Unreadable),
         };
         let response = match serde_json::from_str::<CiResponse>(&text) {
             Ok(response) => response,
-            Err(_) => return CiOutcome::Failed("応答の形が違います".to_string()),
+            Err(_) => return CiOutcome::Failed(FailureReason::BadResponse),
         };
         if !response.errors.is_empty() {
-            return CiOutcome::Failed("GraphQL のエラー".to_string());
+            return CiOutcome::Failed(FailureReason::GraphQl);
         }
         let page = match response
             .data
@@ -2011,7 +2173,7 @@ fn fetch_ci(agent: &ureq::Agent, api: &str, repo: &str, token: &str) -> CiOutcom
             .and_then(|repo| repo.pull_requests)
         {
             Some(page) => page,
-            None => return CiOutcome::Failed("PR が返りませんでした".to_string()),
+            None => return CiOutcome::Failed(FailureReason::NoPr),
         };
         prs.extend(page.nodes);
         if !page.page_info.has_next_page {
@@ -2350,7 +2512,7 @@ fn note_reachable(
     }
 }
 
-fn set_banner(state: &Arc<Mutex<State>>, repo: &str, banner: Option<String>) {
+fn set_banner(state: &Arc<Mutex<State>>, repo: &str, banner: Option<Banner>) {
     let mut guard = state.lock().unwrap();
     let data = guard.repos.entry(repo.to_string()).or_default();
     if data.banner == banner {
@@ -2361,21 +2523,16 @@ fn set_banner(state: &Arc<Mutex<State>>, repo: &str, banner: Option<String>) {
 }
 
 fn set_offline_banner(state: &Arc<Mutex<State>>, repo: &str) {
-    set_stale_banner(state, repo, "GitHub に届きません（オフライン）");
+    set_stale_banner(state, repo, StaleBanner::Offline);
 }
 
 // 取れなかったときは前回のカード・ETag・カーソルをそのまま残し、理由を出す。
-fn set_failure_banner(state: &Arc<Mutex<State>>, repo: &str, reason: &str) {
-    set_stale_banner(state, repo, &format!("GitHub から取れませんでした（{reason}）"));
+fn set_failure_banner(state: &Arc<Mutex<State>>, repo: &str, reason: FailureReason) {
+    set_stale_banner(state, repo, StaleBanner::Failed(reason));
 }
 
-fn set_stale_banner(state: &Arc<Mutex<State>>, repo: &str, message: &str) {
-    let last_fetched = {
-        let guard = state.lock().unwrap();
-        guard.repos.get(repo).and_then(|data| data.last_fetched)
-    };
-    let banner = format!("{message}・最終 {}", format_local_time(last_fetched));
-    set_banner(state, repo, Some(banner));
+fn set_stale_banner(state: &Arc<Mutex<State>>, repo: &str, stale: StaleBanner) {
+    set_banner(state, repo, Some(Banner::Stale(stale)));
 }
 
 fn login_banner() -> String {

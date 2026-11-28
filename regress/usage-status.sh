@@ -31,10 +31,11 @@ HOME=$DIR/home
 AMUX_GITHUB_SOCKET=$DIR/github.sock
 export TMUX_TMPDIR HOME AMUX_GITHUB_SOCKET
 mkdir -p "$HOME/.config/amux/themes" "$HOME/proj" "$DIR/bin"
+printf '{"language":"ja"}\n' >"$HOME/.config/amux/settings.json"
 cat >"$HOME/.config/amux/themes/t.json" <<'EOF'
 {"colors": {"text_dim": "#808080", "attention": "#ffff00", "error": "#ff0000"}}
 EOF
-printf '{"theme": "t"}\n' >"$HOME/.config/amux/settings.json"
+printf '{"language": "ja", "theme": "t"}\n' >"$HOME/.config/amux/settings.json"
 PROJ=$(cd "$HOME/proj" && pwd -P)
 SOCKET=$DIR/amux-$(id -u)/todo.sock
 INNER="$TEST_TMUX -Lusage-inner -f/dev/null"

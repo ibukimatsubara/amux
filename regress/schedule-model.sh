@@ -33,6 +33,7 @@ AMUX_GITHUB_SOCKET=$DIR/github.sock
 export TMUX_TMPDIR HOME AMUX_GITHUB_SOCKET
 CONF=$HOME/.config/amux
 mkdir -p "$CONF" "$HOME/proj" "$HOME/.codex" "$DIR/bin"
+printf '{"language":"ja"}\n' >"$CONF/settings.json"
 SOCKET=$DIR/amux-$(id -u)/todo.sock
 INNER="$TEST_TMUX -Lschedmodel-inner -f/dev/null"
 OUTER="$TEST_TMUX -Lschedmodel-outer -f/dev/null"
@@ -236,7 +237,7 @@ grep -lqx p-nope "$HOME"/args-* 2>/dev/null && fail "a schedule with an unknown 
 # With claude_command, Claude Code is started through that command, and the
 # models of claude_models are listed after Claude Code's own.
 cat >"$CONF/settings.json" <<'EOF'
-{"claude_command": "claude-switch",
+{"language": "ja", "claude_command": "claude-switch",
  "claude_models": [{"id": "glm-5.3", "name": "GLM 5.3 (OpenCode Go)"}]}
 EOF
 cat >"$CONF/schedules.json" <<'EOF'
@@ -357,7 +358,7 @@ wait_for 'screen | grep -q "prov-b/pi-model-new"' "reload-settings did not list 
 # Claude Code's models are listed as its /model lists them, then the models
 # of claude_models.
 cat >"$CONF/settings.json" <<'EOF'
-{"claude_models": [{"id": "glm-5.3", "name": "GLM 5.3 (OpenCode Go)"}]}
+{"language": "ja", "claude_models": [{"id": "glm-5.3", "name": "GLM 5.3 (OpenCode Go)"}]}
 EOF
 $INNER reload-settings || fail "reload-settings failed"
 keys Escape

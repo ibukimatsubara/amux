@@ -114,15 +114,15 @@ todo_ago(time_t at)
 	char	*out;
 
 	if (d < 60)
-		return (xstrdup("たった今"));
+		return (xstrdup(tr(MSG_AGO_NOW)));
 	if (d < 3600)
-		xasprintf(&out, "%lld分前", (long long)(d / 60));
+		xasprintf(&out, tr(MSG_AGO_MIN), (long long)(d / 60));
 	else if (d < 86400)
-		xasprintf(&out, "%lld時間前", (long long)(d / 3600));
+		xasprintf(&out, tr(MSG_AGO_HOUR), (long long)(d / 3600));
 	else if (d < 2 * 86400)
-		out = xstrdup("昨日");
+		out = xstrdup(tr(MSG_AGO_YESTERDAY));
 	else
-		xasprintf(&out, "%lld日前", (long long)(d / 86400));
+		xasprintf(&out, tr(MSG_AGO_DAY), (long long)(d / 86400));
 	return (out);
 }
 
@@ -262,10 +262,10 @@ todo_dialog_entry_text(struct todo_dialog_entry *e, u_int width)
 
 	if (e->conv != NULL && e->conv->title != NULL &&
 	    *e->conv->title != '\0')
-		title = e->conv->title;
+		title = todo_display_title(e->conv->title);
 	else if (oo != NULL) {
 		if (options_get_only(oo, "@card_shell") != NULL)
-			title = "シェル";
+			title = tr(MSG_AGENT_SHELL);
 		else if (options_get_only(oo, "@card_agent") != NULL) {
 			agent = options_get_string(oo, "@card_agent");
 			for (i = 0; i < TODO_AGENT_COUNT; i++) {
@@ -279,11 +279,11 @@ todo_dialog_entry_text(struct todo_dialog_entry *e, u_int width)
 	if (oo != NULL && options_get_only(oo, "@ai_state") != NULL) {
 		value = options_get_string(oo, "@ai_state");
 		if (strcmp(value, "working") == 0)
-			state = "作業中";
+			state = tr(MSG_AI_WORKING);
 		else if (strcmp(value, "waiting") == 0)
-			state = "?確認待ち";
+			state = tr(MSG_AI_WAITING);
 		else if (strcmp(value, "replied") == 0)
-			state = "✓返答済み";
+			state = tr(MSG_AI_REPLIED);
 	}
 	ago = todo_ago(e->at);
 	if (oo != NULL && options_get_only(oo, "@started_by") != NULL)
@@ -572,8 +572,9 @@ todo_dialog_show(struct client *c, struct todo_card *card, int64_t project_id,
 static void
 todo_dialog_open(struct client *c, int all)
 {
-	static const char		*board_headings[TODO_COLUMNS] = {
-		"TODO", "実装", "レビュー", "承認済み"
+	static const enum todo_message board_heading_msgs[TODO_COLUMNS] = {
+		MSG_COL_TODO, MSG_COL_IMPLEMENT, MSG_COL_REVIEW,
+		MSG_COL_APPROVED
 	};
 	struct todo_dialog_row		*rows = NULL;
 	struct todo_dialog_entry	*list;
@@ -583,7 +584,7 @@ todo_dialog_open(struct client *c, int all)
 	struct github_card		 gc = { 0 };
 	const struct todo_state_info	*info;
 	const char			*state = NULL, **states;
-	const char			**headings = board_headings;
+	const char			*headings[TODO_COLUMNS];
 	char				**items = NULL, *title, *text;
 	struct session			*sp = NULL;
 	int64_t				 project_id = 0;
@@ -596,34 +597,36 @@ todo_dialog_open(struct client *c, int all)
 	if (!todo_selected_card(c, &card, &t, &gc, &sp, &project_id))
 		return;
 	home = todo_is_home(c->session);
-	if (home)
-		headings = todo_home_headings;
+	for (i = 0; i < TODO_COLUMNS; i++) {
+		headings[i] = home ? tr(todo_home_headings[i]) :
+		    tr(board_heading_msgs[i]);
+	}
 	board_column = (home && c->todo_column > 0) ?
 	    c->todo_column - 1 : c->todo_column;
 	if (card.kind == TODO_CARD_TODO) {
-		title = xstrdup(t->title);
+		title = xstrdup(todo_display_title(t->title));
 		if (t->status == TODO_STATUS_DOING)
-			state = "作業中";
+			state = tr(MSG_AI_WORKING);
 		else if (t->status == TODO_STATUS_DONE)
-			state = "完了";
+			state = tr(MSG_STATUS_DONE);
 		else
-			state = "未着手";
+			state = tr(MSG_STATE_TODO);
 	} else {
 		xasprintf(&title, "#%lld %s", (long long)gc.number, gc.title);
 		info = todo_card_state(sp != NULL ? sp : c->session,
 		    gc.is_pr, gc.number, gc.state);
 		if (info != NULL)
-			state = info->text;
+			state = tr(info->text);
 	}
 	if (state != NULL)
 		xasprintf(&text, "-%s · %s", headings[c->todo_column], state);
 	else
 		xasprintf(&text, "-%s", headings[c->todo_column]);
 	todo_dialog_add_row(&items, &rows, &n, text, TODO_DIALOG_NONE);
-	todo_dialog_add_row(&items, &rows, &n, xstrdup("新しい会話を始める"),
-	    TODO_DIALOG_NEW);
-	todo_dialog_add_row(&items, &rows, &n, xstrdup("シェルを開く"),
-	    TODO_DIALOG_SHELL);
+	todo_dialog_add_row(&items, &rows, &n,
+	    xstrdup(tr(MSG_DIALOG_NEW_CONV)), TODO_DIALOG_NEW);
+	todo_dialog_add_row(&items, &rows, &n,
+	    xstrdup(tr(MSG_DIALOG_OPEN_SHELL)), TODO_DIALOG_SHELL);
 
 	/* The dialog is as wide as the window less its border. */
 	wx = c->session->curw->window->sx;
@@ -631,8 +634,8 @@ todo_dialog_open(struct client *c, int all)
 	count = todo_dialog_entries(sp != NULL ? sp : c->session,
 	    project_id, &card, &gc, &list);
 	if (count != 0) {
-		todo_dialog_add_row(&items, &rows, &n, xstrdup("-会話"),
-		    TODO_DIALOG_NONE);
+		todo_dialog_add_row(&items, &rows, &n,
+		    xstrdup(tr(MSG_DIALOG_CONVERSATIONS)), TODO_DIALOG_NONE);
 	}
 	shown = count;
 	if (!all && shown > TODO_DIALOG_CONVERSATIONS)
@@ -648,37 +651,37 @@ todo_dialog_open(struct client *c, int all)
 			rows[n - 1].window = list[i].wl->window->id;
 	}
 	if (shown < count) {
-		xasprintf(&text, "すべての会話（%u件）…", count);
+		xasprintf(&text, tr(MSG_DIALOG_ALL_CONV), count);
 		todo_dialog_add_row(&items, &rows, &n, text, TODO_DIALOG_ALL);
 	}
 	free(list);
 
 	if (card.kind != TODO_CARD_TODO) {
-		todo_dialog_add_row(&items, &rows, &n, xstrdup("-操作"),
-		    TODO_DIALOG_NONE);
+		todo_dialog_add_row(&items, &rows, &n,
+		    xstrdup(tr(MSG_DIALOG_ACTIONS)), TODO_DIALOG_NONE);
 		if (card.kind == TODO_CARD_PR) {
 			todo_dialog_add_row(&items, &rows, &n,
 			    xstrdup("Approve"), TODO_DIALOG_ACTION);
 			rows[n - 1].name = "approve";
 			todo_dialog_add_row(&items, &rows, &n,
-			    xstrdup("マージ"), TODO_DIALOG_ACTION);
+			    xstrdup(tr(MSG_DIALOG_MERGE)), TODO_DIALOG_ACTION);
 			rows[n - 1].name = "merge";
 		}
-		todo_dialog_add_row(&items, &rows, &n, xstrdup("クローズ"),
-		    TODO_DIALOG_ACTION);
+		todo_dialog_add_row(&items, &rows, &n,
+		    xstrdup(tr(MSG_DIALOG_CLOSE)), TODO_DIALOG_ACTION);
 		rows[n - 1].name = "close";
 		states = todo_column_states[board_column];
 		for (i = 0; states[i] != NULL; i++) {
 			if ((info = todo_state_find(states[i])) == NULL)
 				continue;
 			todo_dialog_add_row(&items, &rows, &n,
-			    xstrdup(info->text), TODO_DIALOG_STATE);
+			    xstrdup(tr(info->text)), TODO_DIALOG_STATE);
 			rows[n - 1].name = info->name;
 		}
 	}
 	if (card.kind == TODO_CARD_TODO && project_id == 0) {
 		todo_dialog_add_row(&items, &rows, &n,
-		    xstrdup("-プロジェクトへ移す"), TODO_DIALOG_NONE);
+		    xstrdup(tr(MSG_DIALOG_MOVE_PROJECT)), TODO_DIALOG_NONE);
 		nprojects = todo_ordered_projects(&projects);
 		for (i = 0; i < nprojects; i++) {
 			todo_dialog_add_row(&items, &rows, &n,
@@ -688,12 +691,13 @@ todo_dialog_open(struct client *c, int all)
 		free(projects);
 	}
 	if (card.kind == TODO_CARD_TODO) {
-		todo_dialog_add_row(&items, &rows, &n, xstrdup("-操作"),
-		    TODO_DIALOG_NONE);
+		todo_dialog_add_row(&items, &rows, &n,
+		    xstrdup(tr(MSG_DIALOG_ACTIONS)), TODO_DIALOG_NONE);
 	}
 	todo_dialog_add_row(&items, &rows, &n,
 	    xstrdup(todo_card_deferred(&card, project_id) ?
-	    "通常の一覧へ戻す" : "あとで判断へ移動"), TODO_DIALOG_DEFER);
+	    tr(MSG_DIALOG_BACK_LIST) : tr(MSG_DIALOG_MOVE_DEFERRED)),
+	    TODO_DIALOG_DEFER);
 	rows[n - 1].deferred = !todo_card_deferred(&card, project_id);
 
 	todo_dialog_show(c, &card, project_id, title, items, rows, n, 1);
@@ -725,12 +729,13 @@ todo_snippet_dialog(struct client *c)
 	if (!todo_selected_card(c, &card, &t, &gc, &sp, &project_id))
 		return;
 	if (card.kind == TODO_CARD_TODO)
-		title = xstrdup(t->title);
+		title = xstrdup(todo_display_title(t->title));
 	else
 		xasprintf(&title, "#%lld %s", (long long)gc.number, gc.title);
 	todo_dialog_add_row(&items, &rows, &n,
 	    xstrdup(todo_dialog_agent_window(sp, &card, &gc) != NULL ?
-	    "会話を開く" : "新規チャット"), TODO_DIALOG_OPEN);
+	    tr(MSG_DIALOG_OPEN_CONV) : tr(MSG_DIALOG_NEW_CHAT)),
+	    TODO_DIALOG_OPEN);
 	for (i = 0; i < todo_settings.nsnippets; i++) {
 		text = todo_settings.snippets[i];
 		/* A row starting with - could not be chosen. */
