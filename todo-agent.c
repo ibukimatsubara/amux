@@ -1599,6 +1599,7 @@ todo_reopen_card(int64_t project_id, enum todo_card_kind kind, int64_t number,
 	 */
 	oo = wl->window->options;
 	options_set_string(oo, "@ai_state", 0, "%s", state);
+	todo_ai_state_reflect(s, wl->window);
 }
 
 /* Start a schedule's conversation on a card without switching to it. */

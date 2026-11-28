@@ -1731,30 +1731,13 @@ fn handle_connection(
             }
             // The amux server subscribes before it asks, so its list comes back
             // as an event on the same connection.
-            Request::ListOpenWindows { socket } => match &_subscription {
-                Some(subscription) => {
+            Request::ListOpenWindows { socket } => {
+                if let Some(subscription) = &_subscription {
                     let _ = subscription
                         .list_tx
                         .send(Outgoing::OpenWindows { socket });
                 }
-                None => {
-                    let windows = state
-                        .lock()
-                        .unwrap()
-                        .open_windows
-                        .get(&socket)
-                        .cloned()
-                        .unwrap_or_default();
-                    reply(
-                        &mut writer,
-                        &OpenWindowsEvent {
-                            event: "open_windows",
-                            socket: &socket,
-                            windows: &windows,
-                        },
-                    )?;
-                }
-            },
+            }
             Request::AddProject { dir } => {
                 if dir.is_empty() {
                     let error = "dir is empty";

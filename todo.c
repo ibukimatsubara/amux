@@ -1361,22 +1361,49 @@ todo_ai_working(struct session *s, struct window *w)
 	todo_send_status(t->id, t->status);
 }
 
+/*
+ * Put the board in the order a state gives it, without an event for the
+ * schedules to answer: an interrupted turn, or a state restored at restart.
+ */
+void
+todo_ai_state_reflect(struct session *s, struct window *w)
+{
+	struct todo_project	*p;
+	struct session		*target = s;
+	const char		*value;
+	int64_t			 project_id;
+
+	if (w != NULL &&
+	    options_get_only(w->options, "@card_project") != NULL) {
+		value = options_get_string(w->options, "@card_project");
+		project_id = strtoll(value, NULL, 10);
+		if (project_id == 0)
+			target = todo_home_session();
+		else
+			target = todo_project_session(project_id);
+		if (target == NULL)
+			target = s;
+	}
+	if (target == NULL || !todo_board_project(target, &project_id))
+		return;
+	if ((p = todo_find_project(project_id)) != NULL)
+		todo_sort_todos(target, p);
+	github_cards_resort(project_id);
+	todo_redraw(project_id, 0);
+	todo_open_windows_changed();
+}
+
 /* The AI state of a card changed: put the columns in order again. */
 void
 todo_ai_state_changed(struct session *s, struct window *w, const char *state)
 {
-	struct todo_project	*p;
-	int64_t			 project_id;
+	int64_t	project_id;
 
 	if (s == NULL || !todo_board_project(s, &project_id))
 		return;
 	if (state != NULL && strcmp(state, "working") == 0)
 		todo_ai_working(s, w);
-	if ((p = todo_find_project(project_id)) != NULL)
-		todo_sort_todos(s, p);
-	github_cards_resort(project_id);
-	todo_redraw(project_id, 0);
-	todo_open_windows_changed();
+	todo_ai_state_reflect(s, w);
 }
 
 static int
@@ -2316,10 +2343,10 @@ todo_request_open_windows(void)
 }
 
 /*
- * The open conversations changed. Send the whole list once the changes of
- * the moment have stopped, not once each: a server that stops meanwhile
- * drops the pending send with it, so a closing window does not take the
- * saved list with it.
+ * The open conversations changed. Send the whole list a second after the
+ * first change, not once at each: a server that stops meanwhile drops the
+ * pending send with it, so a closing window does not take the saved list
+ * with it.
  */
 void
 todo_open_windows_changed(void)

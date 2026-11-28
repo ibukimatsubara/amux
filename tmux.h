@@ -4573,6 +4573,7 @@ void		 todo_add(int64_t, const char *);
 void		 todo_cards_changed(int64_t, int);
 void		 todo_ai_state_changed(struct session *, struct window *,
 		     const char *);
+void		 todo_ai_state_reflect(struct session *, struct window *);
 void		 todo_open_windows_changed(void);
 struct session	*todo_project_session(int64_t);
 struct session	*todo_home_session(void);

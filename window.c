@@ -2228,6 +2228,28 @@ window_pane_paste(struct window_pane *wp, key_code key, char *buf, size_t len)
 		window_pane_copy_paste(wp, buf, len);
 }
 
+/*
+ * Claude Code runs no Stop hook when Esc or C-c interrupts a turn, so the
+ * window would keep saying working. The state is only shown; it is no event
+ * for the schedules to answer.
+ */
+static void
+window_pane_interrupted(struct window_pane *wp, struct session *s)
+{
+	struct options	*oo = wp->window->options;
+	const char	*agent, *state;
+
+	if (options_get_only(oo, "@card_agent") == NULL ||
+	    options_get_only(oo, "@ai_state") == NULL)
+		return;
+	agent = options_get_string(oo, "@card_agent");
+	state = options_get_string(oo, "@ai_state");
+	if (strcmp(agent, "claude") != 0 || strcmp(state, "working") != 0)
+		return;
+	options_set_string(oo, "@ai_state", 0, "replied");
+	todo_ai_state_reflect(s, wp->window);
+}
+
 int
 window_pane_key(struct window_pane *wp, struct client *c, struct session *s,
     struct winlink *wl, key_code key, struct mouse_event *m)
@@ -2257,6 +2279,9 @@ window_pane_key(struct window_pane *wp, struct client *c, struct session *s,
 
 	if (input_key_pane(wp, key, m) != 0)
 		return (-1);
+
+	if (key == '\033' || key == ('c'|KEYC_CTRL))
+		window_pane_interrupted(wp, s);
 
 	if (KEYC_IS_MOUSE(key))
 		return (0);
