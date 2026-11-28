@@ -18,14 +18,15 @@ sh autogen.sh && ./configure && make
 # PKG_CONFIG_PATH=$(brew --prefix libevent)/lib/pkgconfig:$(brew --prefix ncurses)/lib/pkgconfig ./configure --disable-jemalloc
 (cd todo-server && cargo build --release)
 (cd github-server && cargo build --release)
+(cd decide-server && cargo build --release)
 ```
 
-amux は、自分と同じフォルダか `PATH` から `amux-todo` と `amux-github` を探して起動します。
-3つを `PATH` の通った同じフォルダに置きます。
+amux は、自分と同じフォルダか `PATH` から `amux-todo`・`amux-github`・`amux-decide` を探して起動します。
+4つを `PATH` の通った同じフォルダに置きます。
 
 ```sh
 make install                     # amux が入る
-install -m 755 todo-server/target/release/amux-todo github-server/target/release/amux-github "$(dirname "$(command -v amux)")"
+install -m 755 todo-server/target/release/amux-todo github-server/target/release/amux-github decide-server/target/release/amux-decide "$(dirname "$(command -v amux)")"
 ```
 
 ## 使い方
