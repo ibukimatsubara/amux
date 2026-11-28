@@ -35,6 +35,7 @@ install -m 755 todo-server/target/release/amux-todo github-server/target/release
 `~/.config/amux/settings.json` の `decide.hooks` に URL を並べると、次のときに `amux-decide` がその URL へ JSON を POST します。
 Muse・Grok Bot などが、状態を読みに行かなくても判断待ちに気づけるようにするためのものです。
 送るのは1回だけで、失敗しても送り直しません。
+URL は `http://` だけに対応します（`https://` には送れません）。
 
 ```json
 {"decide": {"hooks": ["http://<Muse の受け口>"]}}
@@ -47,6 +48,7 @@ Muse・Grok Bot などが、状態を読みに行かなくても判断待ちに�
 | `session_done` | カードの会話が返答済みになったとき | `session`（同上） |
 | `review_decision` | PR が `!判断待ち` になったとき（レビューが人の判断を求めたとき、またはスケジュールの修正回数が上限に達したとき） | `project`（`id`・`name`）と `about`（`kind`・`number`・`title`） |
 
+`decision` 以外の3つには、知らせた amux server のソケット（`server_socket`）も付けます。amux server を複数動かすと会話の id が重なるためです。
 スケジュールが始めた会話の確認待ち・返答済みは送りません。結果は `review_decision` で分かるためです。
 amux を起動した時点ですでに判断待ちの PR と、判断待ちの状態で新しく現れた PR も送りません。
 
