@@ -1,6 +1,6 @@
 use crate::{deliver_async, load_decision, load_decisions, now, Shared, State};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::io;
 use std::sync::Arc;
 use std::thread;
@@ -153,25 +153,33 @@ pub(crate) fn hook(shared: Arc<Shared>, id: i64) {
         };
         let Some(card) = card else { return };
         let mut value = serde_json::to_value(&card).unwrap_or_else(|_| json!({}));
+        value["event"] = json!("decision");
         value["url"] = json!(format!(
             "http://{}/api/decisions/{}",
             shared.listen, id
         ));
-        let body = value.to_string();
-        for url in &shared.hooks {
-            let url = url.clone();
-            let body = body.clone();
-            thread::spawn(move || {
-                if let Err(err) = ureq::post(&url)
-                    .timeout(HOOK_TIMEOUT)
-                    .set("Content-Type", "application/json")
-                    .send_string(&body)
-                {
-                    eprintln!("amux-decide: hook {url}: {err}");
-                }
-            });
-        }
+        post_to_hooks(&shared, value.to_string());
     });
+}
+
+pub(crate) fn notify(shared: Arc<Shared>, body: Value) {
+    post_to_hooks(&shared, body.to_string());
+}
+
+fn post_to_hooks(shared: &Shared, body: String) {
+    for url in &shared.hooks {
+        let url = url.clone();
+        let body = body.clone();
+        thread::spawn(move || {
+            if let Err(err) = ureq::post(&url)
+                .timeout(HOOK_TIMEOUT)
+                .set("Content-Type", "application/json")
+                .send_string(&body)
+            {
+                eprintln!("amux-decide: hook {url}: {err}");
+            }
+        });
+    }
 }
 
 fn header<'a>(request: &'a Request, name: &'static str) -> Option<&'a str> {
