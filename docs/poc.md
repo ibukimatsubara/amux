@@ -22,6 +22,7 @@ sh autogen.sh && ./configure && make
 ```
 
 amux は、自分と同じフォルダか `PATH` から `amux-todo`・`amux-github`・`amux-decide` を探して起動します。
+`amux-decide` は判断キューです。構成・DB・受け渡しは [decide-server.png](decide-server.png)（元の図は [decide-server.excalidraw](decide-server.excalidraw)）にまとめています。
 4つを `PATH` の通った同じフォルダに置きます。
 
 ```sh
