@@ -5,7 +5,7 @@
 # start (#46). This holds each time amux starts, also after q while the server
 # keeps running.
 
-PATH=/bin:/usr/bin
+PATH=/bin:/usr/bin:/usr/sbin
 TERM=screen
 LC_ALL=C.UTF-8
 export PATH TERM LC_ALL
@@ -110,10 +110,10 @@ sleep 2
 $INNER switch-client -t alpha || exit 1
 $INNER switch-client -t work || exit 1
 SOCK=$DIR/amux-$(id -u)/todo.sock
-TODO=$(/usr/sbin/lsof -t "$SOCK" 2>/dev/null | head -1)
+TODO=$(lsof -t "$SOCK" 2>/dev/null | head -1)
 [ -n "$TODO" ] || fail "no amux-todo for this server"
 kill "$TODO"
-wait_for '! /usr/sbin/lsof -t "$SOCK" 2>/dev/null | grep -q "^$TODO\$"' \
+wait_for '! lsof -t "$SOCK" 2>/dev/null | grep -q "^$TODO\$"' \
 	"amux-todo did not stop"
 (amux-todo serve >/dev/null 2>&1 &)
 # amux retries the connection every second.
