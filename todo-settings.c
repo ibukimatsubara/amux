@@ -174,6 +174,7 @@ static const struct todo_key_row {
 	{ "スケジュールを編集", TODO_ACTION_COUNT, "e" },
 	{ "スケジュールを追加", TODO_ACTION_COUNT, "a" },
 	{ "スニペットを追加", TODO_ACTION_COUNT, "a" },
+	{ "スニペットを直す", TODO_ACTION_OPEN, NULL },
 	{ "スニペットを消す", TODO_ACTION_COUNT, "d" },
 	{ "会話", TODO_ACTION_COUNT, NULL },
 	{ "看板へ戻る", TODO_ACTION_BACK, NULL }
@@ -435,6 +436,24 @@ todo_settings_add_snippet(char *text)
 	todo_settings.snippets = xreallocarray(todo_settings.snippets,
 	    todo_settings.nsnippets + 1, sizeof *todo_settings.snippets);
 	todo_settings.snippets[todo_settings.nsnippets++] = text;
+}
+
+/* A snippet for a one-line row: each newline shown as ⏎. */
+char *
+todo_snippet_label(const char *text)
+{
+	char	*label, *out;
+
+	out = label = xmalloc(strlen(text) * 3 + 1);
+	for (; *text != '\0'; text++) {
+		if (*text == '\n') {
+			memcpy(out, "⏎", 3);
+			out += 3;
+		} else
+			*out++ = *text;
+	}
+	*out = '\0';
+	return (label);
 }
 
 static char *
@@ -877,7 +896,8 @@ todo_settings_rows(u_int category, struct client *c,
 	case TODO_SETTINGS_SNIPPETS:
 		for (i = 0; i < todo_settings.nsnippets; i++) {
 			todo_settings_add(&rows, &n, TODO_SETTINGS_SNIPPET,
-			    xstrdup(todo_settings.snippets[i]), NULL, i);
+			    todo_snippet_label(todo_settings.snippets[i]), NULL,
+			    i);
 		}
 		break;
 	case TODO_SETTINGS_KEYS:

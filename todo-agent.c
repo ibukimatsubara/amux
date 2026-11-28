@@ -1180,6 +1180,14 @@ todo_login_shell_argv(const char *shell, u_int *argc, char ***argv)
 	*argc = n;
 }
 
+static void
+todo_argv_add(char ***argv, u_int *argc, char *arg)
+{
+	*argv = xreallocarray(*argv, *argc + 2, sizeof **argv);
+	(*argv)[(*argc)++] = arg;
+	(*argv)[*argc] = NULL;
+}
+
 /*
  * A new window for a card: an agent, or a shell when told to. Claude Code
  * starts a new conversation with a session id of its own, or resumes the one
@@ -1227,65 +1235,59 @@ todo_spawn_card_common(struct session *s, struct client *c,
 				conversation = xstrdup(resume);
 			else
 				conversation = todo_uuid();
-			argv = xcalloc(12, sizeof *argv);
-			argv[argc++] = xstrdup("claude");
-			argv[argc++] = xstrdup(resume != NULL ? "--resume" :
-			    "--session-id");
-			argv[argc++] = xstrdup(conversation);
-			argv[argc++] = xstrdup("--settings");
-			argv[argc++] = settings;
+			todo_argv_add(&argv, &argc, xstrdup("claude"));
+			todo_argv_add(&argv, &argc, xstrdup(resume != NULL ?
+			    "--resume" : "--session-id"));
+			todo_argv_add(&argv, &argc, xstrdup(conversation));
+			todo_argv_add(&argv, &argc, xstrdup("--settings"));
+			todo_argv_add(&argv, &argc, settings);
 			if (context != NULL) {
-				argv[argc++] = xstrdup("--append-system-prompt");
-				argv[argc++] = xstrdup(context);
+				todo_argv_add(&argv, &argc,
+				    xstrdup("--append-system-prompt"));
+				todo_argv_add(&argv, &argc, xstrdup(context));
 			}
 			if (model != NULL) {
-				argv[argc++] = xstrdup("--model");
-				argv[argc++] = xstrdup(model);
+				todo_argv_add(&argv, &argc, xstrdup("--model"));
+				todo_argv_add(&argv, &argc, xstrdup(model));
 			}
 			break;
 		case TODO_AGENT_CODEX:
 			todo_codex_hooks(c);
-			argv = xcalloc(8, sizeof *argv);
-			argv[argc++] = xstrdup("codex");
+			todo_argv_add(&argv, &argc, xstrdup("codex"));
 			if (context != NULL) {
 				escaped = todo_toml_escape(context);
 				todo_codex_option(&option, escaped);
 				free(escaped);
-				argv[argc++] = xstrdup("-c");
-				argv[argc++] = option;
+				todo_argv_add(&argv, &argc, xstrdup("-c"));
+				todo_argv_add(&argv, &argc, option);
 			}
 			if (model != NULL) {
-				argv[argc++] = xstrdup("-m");
-				argv[argc++] = xstrdup(model);
+				todo_argv_add(&argv, &argc, xstrdup("-m"));
+				todo_argv_add(&argv, &argc, xstrdup(model));
 			}
 			break;
 		case TODO_AGENT_PI:
-			argv = xcalloc(10, sizeof *argv);
-			argv[0] = xstrdup("pi");
+			todo_argv_add(&argv, &argc, xstrdup("pi"));
 			if ((extension = todo_pi_extension()) != NULL) {
-				argv[1] = xstrdup("-e");
-				argv[2] = extension;
-				argc = 3;
-			} else
-				argc = 1;
+				todo_argv_add(&argv, &argc, xstrdup("-e"));
+				todo_argv_add(&argv, &argc, extension);
+			}
 			if (context != NULL) {
-				argv[argc++] = xstrdup("--append-system-prompt");
-				argv[argc++] = xstrdup(context);
+				todo_argv_add(&argv, &argc,
+				    xstrdup("--append-system-prompt"));
+				todo_argv_add(&argv, &argc, xstrdup(context));
 			}
 			if (model != NULL) {
-				argv[argc++] = xstrdup("--model");
-				argv[argc++] = xstrdup(model);
+				todo_argv_add(&argv, &argc, xstrdup("--model"));
+				todo_argv_add(&argv, &argc, xstrdup(model));
 			}
 			break;
 		case TODO_AGENT_DSH_TUI:
-			argv = xcalloc(4, sizeof *argv);
-			argv[0] = xstrdup("dsh-tui");
-			argc = 1;
+			todo_argv_add(&argv, &argc, xstrdup("dsh-tui"));
 			if (name_todo &&
 			    (extension = todo_dsh_tui_patch()) != NULL) {
-				argv[1] = xstrdup("--patch");
-				argv[2] = extension;
-				argc = 3;
+				todo_argv_add(&argv, &argc, xstrdup("--patch"));
+				todo_argv_add(&argv, &argc, extension);
 			}
 			if (context != NULL) {
 				environ_set(env, "DSH_TUI_PERSONA", 0,
@@ -1293,17 +1295,17 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			}
 			break;
 		case TODO_AGENT_AGY:
-			argv = xcalloc(5, sizeof *argv);
-			argv[argc++] = xstrdup("agy");
+			todo_argv_add(&argv, &argc, xstrdup("agy"));
 			if (model != NULL) {
-				argv[argc++] = xstrdup("--model");
-				argv[argc++] = xstrdup(model);
+				todo_argv_add(&argv, &argc, xstrdup("--model"));
+				todo_argv_add(&argv, &argc, xstrdup(model));
 			}
 			if (prompt != NULL) {
 				/* One argument, so a prompt starting with - is
 				 * not read as an option. */
-				xasprintf(&argv[argc++],
-				    "--prompt-interactive=%s", prompt);
+				xasprintf(&option, "--prompt-interactive=%s",
+				    prompt);
+				todo_argv_add(&argv, &argc, option);
 			}
 			break;
 		case TODO_AGENT_COUNT:
@@ -1314,8 +1316,8 @@ todo_spawn_card_common(struct session *s, struct client *c,
 		 * prompt like "- do it" is not an option.
 		 */
 		if (agent != TODO_AGENT_AGY && prompt != NULL && argc != 0) {
-			argv[argc++] = xstrdup("--");
-			argv[argc++] = xstrdup(prompt);
+			todo_argv_add(&argv, &argc, xstrdup("--"));
+			todo_argv_add(&argv, &argc, xstrdup(prompt));
 		}
 	}
 	if (!shell && argc != 0) {
