@@ -44,6 +44,7 @@ const char *todo_action_names[TODO_ACTION_COUNT] = {
 	"project",
 	"cycle",
 	"open",
+	"full",
 	"back",
 	"menu",
 	"project_previous",
@@ -65,6 +66,7 @@ const char *todo_action_defaults[TODO_ACTION_COUNT][TODO_KEYS_MAX] = {
 	{ "P" },
 	{ "Space" },
 	{ "Enter" },
+	{ "f" },
 	{ "C-]", "C-q", "M-q" },
 	{ "m" },
 	{ "[" },
@@ -249,7 +251,7 @@ static void	todo_session_changed(const char *, struct event_payload *,
 static void	todo_reshow_callback(int, short, void *);
 static void	todo_reshow_soon(const char *, struct event_payload *,
 		    void *);
-static void	todo_open(struct client *, struct cmdq_item *);
+static void	todo_open(struct client *, struct cmdq_item *, int);
 static void	todo_back(struct client *);
 static enum prompt_result todo_add_callback(struct client *, void *,
 		    const char *, enum prompt_key_result);
@@ -2213,6 +2215,23 @@ todo_typing(struct client *c)
 	return (todo_is_board(s) && !todo_preview_window(w));
 }
 
+/* Whether the board is hidden so the card's window fills the whole width. */
+int
+todo_full(struct client *c)
+{
+	struct session	*s;
+
+	if (c == NULL)
+		return (0);
+	s = c->session;
+	if ((c->flags & (CLIENT_TODO_FULL|CLIENT_TODO_WINDOW)) !=
+	    (CLIENT_TODO_FULL|CLIENT_TODO_WINDOW))
+		return (0);
+	if (s == NULL || s->curw == NULL)
+		return (0);
+	return (s->curw->window->id == c->todo_window);
+}
+
 /*
  * Whether a client of the session other than this one is in the card window it
  * entered. A window opened by hand counts for every client at once, so it is
@@ -2339,7 +2358,7 @@ todo_reshow_soon(__unused const char *name,
 }
 
 static void
-todo_open(struct client *c, struct cmdq_item *item)
+todo_open(struct client *c, struct cmdq_item *item, int full)
 {
 	struct winlink		*wl;
 	struct todo_card	 card;
@@ -2354,8 +2373,13 @@ todo_open(struct client *c, struct cmdq_item *item)
 	wl = todo_card_window(sp, &card, &gc);
 	if (wl == NULL)
 		wl = todo_spawn_card(sp, c, item, &card, 0);
-	if (wl != NULL)
+	if (wl != NULL) {
 		todo_enter_card(c, sp, wl);
+		if (full) {
+			c->flags |= CLIENT_TODO_FULL|CLIENT_REDRAWSTATUS;
+			recalculate_sizes();
+		}
+	}
 }
 
 /* Start another conversation for the selected card and enter it. */
@@ -2394,8 +2418,9 @@ todo_back(struct client *c)
 		value = options_get_string(w->options, "@card_project");
 		project_id = strtoll(value, NULL, 10);
 	}
-	c->flags &= ~CLIENT_TODO_WINDOW;
+	c->flags &= ~(CLIENT_TODO_WINDOW|CLIENT_TODO_FULL);
 	c->flags |= CLIENT_REDRAWSTATUS;
+	recalculate_sizes();
 	todo_close_gone(c->session);
 	if (project_id >= 1)
 		todo_close_gone(todo_project_session(project_id));
@@ -2740,8 +2765,10 @@ cmd_todo_exec(struct cmd *self, struct cmdq_item *item)
 		if (todo_settings.nsnippets != 0)
 			todo_snippet_dialog(c);
 		else
-			todo_open(c, item);
+			todo_open(c, item, 0);
 	}
+	else if (strcmp(action, "full") == 0)
+		todo_open(c, item, 1);
 	else if (strcmp(action, "back") == 0)
 		todo_back(c);
 	else if (strcmp(action, "menu") == 0)

@@ -178,6 +178,8 @@ status_side_size(struct client *c)
 
 	if (c->flags & (CLIENT_SIDESTATUSOFF|CLIENT_CONTROL))
 		return (0);
+	if (todo_full(c))
+		return (0);
 	if (s == NULL || s->sidestatusat == -1)
 		return (0);
 	if (todo_onboarding(c))
