@@ -1065,6 +1065,8 @@ schedule_run_card(int64_t project_id, enum schedule_card_kind kind,
 
 	if (kind == SCHEDULE_CARD_TODO && title == NULL)
 		title = todo_todo_title(project_id, number);
+	if (kind == SCHEDULE_CARD_TODO)
+		title = todo_display_title(title);
 	text = schedule_card_prompt(kind, number, title, prompt);
 	sc = schedule_find_card(project_id, kind, number, 1);
 	if (mark == SCHEDULE_MARK_FIXING && kind == SCHEDULE_CARD_PR) {
