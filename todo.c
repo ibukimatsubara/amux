@@ -137,11 +137,30 @@ static time_t			 todo_done_at;
 
 /*
  * todo_open_windows_requested stays set across a reconnect, so the same
- * server does not open the same conversations twice.
+ * server does not open the same conversations twice. todo_disconnect clears
+ * it while todo_open_windows_ready is 0, so a list that never came back is
+ * asked for again.
  */
 static int			 todo_open_windows_requested;
 static int			 todo_open_windows_ready;
 static struct event		 todo_open_windows_timer;
+
+/* A conversation of an open_windows list not yet opened. */
+struct todo_open_window {
+	int64_t			 project_id;
+	enum todo_card_kind	 kind;
+	int64_t			 number;
+	char			*resume;
+	char			*state;
+
+	TAILQ_ENTRY(todo_open_window) entry;
+};
+
+TAILQ_HEAD(todo_open_windows, todo_open_window);
+
+static struct todo_open_windows todo_open_windows =
+    TAILQ_HEAD_INITIALIZER(todo_open_windows);
+static struct event		 todo_open_windows_step;
 
 struct event		 todo_spin_timer;
 
@@ -248,6 +267,8 @@ static void	todo_handle_line(const char *);
 static void	todo_send_open_windows(void);
 static void	todo_request_open_windows(void);
 static void	todo_open_windows_update(struct json_node *);
+static void	todo_open_windows_next(void);
+static void	todo_open_windows_step_callback(int, short, void *);
 static void	todo_open_windows_soon(const char *, struct event_payload *,
 		    void *);
 static void	todo_open_windows_callback(int, short, void *);
@@ -324,6 +345,12 @@ todo_set_unlinking(int unlinking)
 static void
 todo_disconnect(void)
 {
+	/*
+	 * Not all of the list was opened, so a reconnect has to ask for it
+	 * again; one already opened stays open.
+	 */
+	if (!todo_open_windows_ready)
+		todo_open_windows_requested = 0;
 	if (todo_event != NULL) {
 		bufferevent_free(todo_event);
 		todo_event = NULL;
@@ -1764,17 +1791,17 @@ todo_deferred_update(struct json_node *cards)
 }
 
 /*
- * Open again the conversations of a list, in its order. A conversation that
- * was working is asked to go on; the others are only opened. A project with
- * no session has nothing to open in and is skipped.
+ * Take the conversations of a list to open, in its order. They are opened
+ * from the event loop one at a time, not here: opening all of them would
+ * keep the loop from replying for longer than it may. A project with no
+ * session has nothing to open in and is skipped when its turn comes.
  */
 static void
 todo_open_windows_update(struct json_node *array)
 {
 	struct json_node	*node;
+	struct todo_open_window	*ow;
 	const char	*agent, *kind, *session, *state;
-	const char	*prompt;
-	char		*resume;
 	int64_t		 project_id, number;
 	u_int		 i;
 
@@ -1794,18 +1821,59 @@ todo_open_windows_update(struct json_node *array)
 		    strcmp(agent, todo_agent_names[TODO_AGENT_CLAUDE]) != 0 ||
 		    *session == '\0')
 			continue;
+		ow = xcalloc(1, sizeof *ow);
+		ow->project_id = project_id;
+		ow->kind = i;
+		ow->number = number;
+		ow->resume = json_decode_string(session);
 		state = NULL;
-		json_find_string(node, "state", &state, NULL);
-		if (state != NULL && strcmp(state, "working") == 0)
-			prompt = TODO_OPEN_WINDOWS_RESUME;
-		else
-			prompt = NULL;
-		resume = json_decode_string(session);
-		todo_reopen_card(project_id, i, number, prompt, resume);
-		free(resume);
+		if (json_find_string(node, "state", &state, NULL) == 0)
+			ow->state = xstrdup(state);
+		TAILQ_INSERT_TAIL(&todo_open_windows, ow, entry);
 	}
+	/*
+	 * The list is opened again, so what is open is not known until this
+	 * drains: a half-open list must not be sent.
+	 */
+	todo_open_windows_ready = 0;
+	todo_open_windows_next();
+}
+
+/* Open the next held conversation from the event loop. */
+static void
+todo_open_windows_next(void)
+{
+	struct timeval	tv = { 0, 0 };
+
+	if (evtimer_pending(&todo_open_windows_step, NULL))
+		return;
+	evtimer_add(&todo_open_windows_step, &tv);
+}
+
+static void
+todo_open_windows_step_callback(__unused int fd, __unused short events,
+    __unused void *data)
+{
+	struct todo_open_window	*ow;
+	const char		*prompt;
+
+	if ((ow = TAILQ_FIRST(&todo_open_windows)) != NULL) {
+		TAILQ_REMOVE(&todo_open_windows, ow, entry);
+		prompt = (ow->state != NULL &&
+		    strcmp(ow->state, "working") == 0) ?
+		    TODO_OPEN_WINDOWS_RESUME : NULL;
+		todo_reopen_card(ow->project_id, ow->kind, ow->number, prompt,
+		    ow->resume, ow->state);
+		free(ow->resume);
+		free(ow->state);
+		free(ow);
+	}
+	if (!TAILQ_EMPTY(&todo_open_windows)) {
+		todo_open_windows_next();
+		return;
+	}
+	/* Nothing left to open, so the list of what is open now is complete. */
 	todo_open_windows_ready = 1;
-	/* The windows just opened belong in the next list. */
 	todo_open_windows_changed();
 }
 
@@ -1840,14 +1908,17 @@ todo_handle_line(const char *line)
 				todo_open_home(c);
 			todo_redraw(0, 1);
 			/*
-			 * The project sessions exist now. Ask once, after this,
-			 * for what to open again. A later reconnect must not ask
-			 * again: those conversations are already open.
+			 * The project sessions exist now. Ask for what to
+			 * open again once, so a reconnect does not open them a
+			 * second time; todo_disconnect clears the request while
+			 * nothing came back. A list already opened is sent again
+			 * here for a reconnect that missed the send.
 			 */
 			if (!todo_open_windows_requested) {
 				todo_open_windows_requested = 1;
 				todo_request_open_windows();
-			}
+			} else
+				todo_open_windows_changed();
 		} else if (strcmp(event, "open_windows") == 0 &&
 		    json_find_array(root, "windows", &array, NULL) == 0)
 			todo_open_windows_update(array);
@@ -2171,6 +2242,13 @@ todo_send_open_windows(void)
 	int		 any = 0;
 
 	if (todo_event == NULL || socket_path == NULL)
+		return;
+	/*
+	 * The sessions are gone by now, so the list would be empty and would
+	 * take the saved one away. What was open has to survive an exit, or
+	 * the next server has nothing to open again.
+	 */
+	if (server_is_exiting())
 		return;
 	buffer = evbuffer_new();
 	if (buffer == NULL)
@@ -3015,6 +3093,8 @@ todo_start(void)
 	evtimer_set(&todo_save_timer, todo_save_callback, NULL);
 	evtimer_set(&todo_done_timer, todo_done_callback, NULL);
 	evtimer_set(&todo_open_windows_timer, todo_open_windows_callback, NULL);
+	evtimer_set(&todo_open_windows_step, todo_open_windows_step_callback,
+	    NULL);
 	todo_reload_settings(NULL);
 	todo_retry_callback(-1, 0, NULL);
 	events_add_sink("client-session-changed", todo_session_changed, NULL);

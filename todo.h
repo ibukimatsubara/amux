@@ -512,7 +512,7 @@ struct winlink *todo_spawn_card(struct session *, struct client *,
 		    struct cmdq_item *, struct todo_card *, int);
 
 void	todo_reopen_card(int64_t, enum todo_card_kind, int64_t, const char *,
-		    const char *);
+		    const char *, const char *);
 
 struct winlink *todo_spawn_card_agent(struct session *, struct client *,
 		    struct cmdq_item *, struct todo_card *, enum todo_agent);
