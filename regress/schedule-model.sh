@@ -1,10 +1,13 @@
 #!/bin/sh
 
-# A schedule in schedules.json may name its agent (claude, codex or pi) and
-# model (#104). A run starts that agent with that model and the prompt; a
-# schedule with neither starts Claude Code with its own default model. On the
-# settings screen, each schedule has an エージェント and a モデル row whose
-# Enter opens a list to pick from, saved to schedules.json.
+# A schedule in schedules.json may name its agent (claude, codex, pi, agy or
+# dsh-tui), model and effort (#104, #140). A run starts that agent with that
+# model, effort and the prompt; a schedule with none starts Claude Code with
+# its own defaults. On the settings screen, each schedule has an エージェント,
+# a モデル and an effort row whose Enter opens a list to pick from, saved to
+# schedules.json. The model list shows each model's name and description as
+# the agent itself does (Claude Code's /model), and Claude Code can be started
+# through another command (claude_command) with more models (claude_models).
 
 PATH=/bin:/usr/bin
 TERM=screen
@@ -37,7 +40,7 @@ TODO_PID=
 
 # Stand-ins for the agents: each records its arguments, one per line, in
 # args-<agent>-<pid>. pi also lists its models.
-for agent in claude codex pi; do
+for agent in claude claude-switch codex pi agy dsh-tui; do
 	cat >"$DIR/bin/$agent" <<EOF
 #!/bin/sh
 if [ "\$1" = --list-models ]; then
@@ -45,6 +48,12 @@ if [ "\$1" = --list-models ]; then
 	echo "provider      model         context  max-out  thinking  images"
 	echo "prov-a        pi-model-one  1M       384K     yes       no"
 	echo "prov-b        pi-model-two  1M       384K     yes       no"
+	exit 0
+fi
+if [ "\$1" = models ]; then
+	echo x >>"$HOME/agy-models-calls"
+	printf 'agy-model-one\tAgy Model One (High)\n'
+	printf 'agy-model-two\tAgy Model Two (Low)\n'
 	exit 0
 fi
 printf '%s\n' "\$@" >"$HOME/args-$agent-\$\$"
@@ -59,9 +68,18 @@ export PATH
 # As Codex writes it: string arrays and nulls among the fields.
 cat >"$HOME/.codex/models_cache.json" <<'EOF'
 {"fetched_at": null, "models": [
- {"slug": "codex-model-a", "visibility": "list", "tags": ["fast"], "note": null},
+ {"slug": "codex-model-a", "display_name": "Codex Model A",
+  "description": "Fast model A.", "visibility": "list", "tags": ["fast"],
+  "note": null, "supported_reasoning_levels": [
+   {"effort": "low", "description": "Fast"},
+   {"effort": "medium", "description": "Balanced"}]},
  {"slug": "codex-hidden", "visibility": "hide"},
- {"slug": "codex-model-b", "visibility": "list", "tags": []}
+ {"slug": "codex-model-b", "display_name": "Codex Model B",
+  "description": "Careful model B.", "visibility": "list", "tags": [],
+  "supported_reasoning_levels": [
+   {"effort": "low", "description": "Fast"},
+   {"effort": "high", "description": "Deep"},
+   {"effort": "xhigh", "description": "Deepest"}]}
 ]}
 EOF
 
@@ -141,8 +159,19 @@ cat >"$CONF/schedules.json" <<'EOF'
   "prompt": "p-pi"},
  {"name": "pi 既定", "projects": ["proj"], "agent": "pi",
   "trigger": {"every": "2s"}, "prompt": "p-pi-default"},
+ {"name": "effort", "projects": ["proj"], "agent": "claude",
+  "effort": "high", "trigger": {"every": "2s"}, "prompt": "p-claude-effort"},
+ {"name": "codex effort", "projects": ["proj"], "agent": "codex",
+  "effort": "medium", "trigger": {"every": "2s"}, "prompt": "p-codex-effort"},
+ {"name": "pi effort", "projects": ["proj"], "agent": "pi",
+  "effort": "low", "trigger": {"every": "2s"}, "prompt": "p-pi-effort"},
+ {"name": "agy", "projects": ["proj"], "agent": "agy",
+  "model": "agy-model-two", "effort": "xhigh", "trigger": {"every": "2s"},
+  "prompt": "p-agy"},
+ {"name": "dsh", "projects": ["proj"], "agent": "dsh-tui",
+  "trigger": {"every": "2s"}, "prompt": "p-dsh"},
  {"name": "使えない", "projects": ["proj"],
-  "agent": "dsh-tui", "trigger": {"every": "2s"}, "prompt": "p-dsh"}
+  "agent": "nope", "trigger": {"every": "2s"}, "prompt": "p-nope"}
 ]}
 EOF
 
@@ -178,9 +207,50 @@ wait_for 'run_args pi p-pi-default >/dev/null' "the pi schedule without a model 
 run_args pi p-pi-default | grep -qx -- --model &&
 	fail "Pi was given a model its schedule does not name"
 
-# A schedule naming an agent it can not use is not loaded, so never runs.
+# The effort goes to each agent its own way.
+wait_for 'run_args claude p-claude-effort >/dev/null' "the effort schedule did not start Claude Code"
+has_pair "$(run_args claude p-claude-effort)" --effort high ||
+	fail "Claude Code was not started with --effort high"
+run_args claude p-default | grep -qx -- --effort &&
+	fail "the plain schedule gave Claude Code an effort"
+wait_for 'run_args codex p-codex-effort >/dev/null' "the codex effort schedule did not start Codex"
+has_pair "$(run_args codex p-codex-effort)" -c 'model_reasoning_effort="medium"' ||
+	fail "Codex was not started with -c model_reasoning_effort=\"medium\""
+wait_for 'run_args pi p-pi-effort >/dev/null' "the pi effort schedule did not start Pi"
+has_pair "$(run_args pi p-pi-effort)" --thinking low ||
+	fail "Pi was not started with --thinking low"
+
+# agy and dsh-tui run schedules too: agy with its model and effort, dsh-tui
+# with the prompt and what dsh-tui itself last chose.
+wait_for 'grep -lq "p-agy" "$HOME"/args-agy-* 2>/dev/null' "the agy schedule did not start agy"
+agy_args=$(cat $(grep -l "p-agy" "$HOME"/args-agy-*))
+has_pair "$agy_args" --model agy-model-two ||
+	fail "agy was not started with --model agy-model-two"
+has_pair "$agy_args" --effort xhigh || fail "agy was not started with --effort xhigh"
+wait_for 'run_args dsh-tui p-dsh >/dev/null' "the dsh-tui schedule did not start dsh-tui with its prompt"
+
+# A schedule naming an agent amux does not know is not loaded, so never runs.
 sleep 0.5
-grep -lqx p-dsh "$HOME"/args-* 2>/dev/null && fail "a dsh-tui schedule ran"
+grep -lqx p-nope "$HOME"/args-* 2>/dev/null && fail "a schedule with an unknown agent ran"
+
+# With claude_command, Claude Code is started through that command, and the
+# models of claude_models are listed after Claude Code's own.
+cat >"$CONF/settings.json" <<'EOF'
+{"claude_command": "claude-switch",
+ "claude_models": [{"id": "glm-5.3", "name": "GLM 5.3 (OpenCode Go)"}]}
+EOF
+cat >"$CONF/schedules.json" <<'EOF'
+{"schedules": [
+ {"name": "glm", "projects": ["proj"], "agent": "claude", "model": "glm-5.3",
+  "trigger": {"every": "2s"}, "prompt": "p-glm"}
+]}
+EOF
+$INNER reload-settings || fail "reload-settings failed"
+wait_for 'run_args claude-switch p-glm >/dev/null' "claude_command did not start claude-switch"
+has_pair "$(run_args claude-switch p-glm)" --model glm-5.3 ||
+	fail "claude-switch was not started with --model glm-5.3"
+grep -lqx p-glm "$HOME"/args-claude-[0-9]* 2>/dev/null &&
+	fail "claude_command still started claude"
 
 # The settings screen shows each schedule's agent and model under it, after
 # this project's row. Turn the schedules off first so no more runs start.
@@ -197,30 +267,54 @@ wait_for 'screen | grep -q "既定のエージェント"' ", does not open the s
 keys j j
 wait_for 'screen | grep -q "夜の点検"' "スケジュール does not list the schedule"
 screen | grep -Eq "エージェント +Codex" || fail "the schedule has no エージェント row showing Codex"
-screen | grep -Eq "モデル +codex-model-a" || fail "the schedule has no モデル row showing its model"
+screen | grep -Eq "モデル +Codex Model A" || fail "the schedule has no モデル row showing its model's name"
+screen | grep -Eq "effort +既定" || fail "the schedule has no effort row showing 既定"
 
 # Enter on モデル lists the agent's models (hidden ones left out) and saves
 # the one chosen.
 keys l j j j Enter
-wait_for 'screen | grep -q "codex-model-b"' "Enter on モデル does not list Codex's models"
+wait_for 'screen | grep -q "Codex Model B"' "Enter on モデル does not list Codex's models by name"
+screen | grep -q "Careful model B." || fail "the model list does not show the description"
 screen | grep -q "codex-hidden" && fail "the list has a model Codex hides"
 screen | grep -q "既定" || fail "the model list has no 既定"
-keys codex-model-b Enter
+keys "Codex Model B" Enter
 wait_for '[ "$(jq_ "$CONF/schedules.json" "j[\"schedules\"][0].get(\"model\")")" = codex-model-b ]' \
 	"choosing a model did not save it"
-wait_for 'screen | grep -Eq "モデル +codex-model-b"' "the モデル row does not show the chosen model"
+wait_for 'screen | grep -Eq "モデル +Codex Model B"' "the モデル row does not show the chosen model"
 [ "$(jq_ "$CONF/schedules.json" 'j["schedules"][0]["prompt"]')" = x ] ||
 	fail "saving the model changed the prompt"
 
-# Enter on エージェント lists the agents; another agent drops the old model.
+# Enter on effort lists the levels and saves the one chosen.
+keys j Enter
+wait_for 'screen | grep -q "xhigh"' "Enter on effort does not list the levels"
+keys high Enter
+wait_for '[ "$(jq_ "$CONF/schedules.json" "j[\"schedules\"][0].get(\"effort\")")" = high ]' \
+	"choosing an effort did not save it"
+wait_for 'screen | grep -Eq "effort +high"' "the effort row does not show the chosen effort"
+keys k
+
+# A model that does not take the chosen effort drops it: Codex Model A has
+# only low and medium.
+keys Enter
+wait_for 'screen | grep -q "Codex Model A"' "the model list does not open again"
+keys "Codex Model A" Enter
+wait_for '[ "$(jq_ "$CONF/schedules.json" "\"effort\" in j[\"schedules\"][0]")" = False ]' \
+	"a model without the chosen effort kept it"
+wait_for 'screen | grep -Eq "effort +既定"' "the effort row does not go back to 既定"
+
+# Enter on エージェント lists the agents, agy and dsh-tui among them; another
+# agent drops the old model and effort.
 keys k Enter
 wait_for 'screen | grep -q "Pi"' "Enter on エージェント does not list the agents"
-screen | grep -q "dsh-tui" && fail "the agent list has an agent schedules can not use"
+screen | grep -q "dsh-tui" || fail "the agent list has no dsh-tui"
+screen | grep -q "Antigravity CLI" || fail "the agent list has no Antigravity CLI"
 keys Pi Enter
 wait_for '[ "$(jq_ "$CONF/schedules.json" "j[\"schedules\"][0].get(\"agent\")")" = pi ]' \
 	"choosing an agent did not save it"
 [ "$(jq_ "$CONF/schedules.json" '"model" in j["schedules"][0]')" = False ] ||
 	fail "changing the agent kept the old agent's model"
+[ "$(jq_ "$CONF/schedules.json" '"effort" in j["schedules"][0]')" = False ] ||
+	fail "changing the agent kept the old agent's effort"
 wait_for 'screen | grep -Eq "モデル +既定"' "the モデル row does not go back to 既定"
 
 # Picking the agent it already has keeps its model.
@@ -260,6 +354,49 @@ wait_for 'screen | grep -q "夜の点検"' "スケジュール is not shown agai
 keys l j j j Enter
 wait_for 'screen | grep -q "prov-b/pi-model-new"' "reload-settings did not list pi's new model"
 
+# Claude Code's models are listed as its /model lists them, then the models
+# of claude_models.
+cat >"$CONF/settings.json" <<'EOF'
+{"claude_models": [{"id": "glm-5.3", "name": "GLM 5.3 (OpenCode Go)"}]}
+EOF
+$INNER reload-settings || fail "reload-settings failed"
+keys Escape
+sleep 0.6
+keys Escape
+keys , j j
+wait_for 'screen | grep -q "夜の点検"' "スケジュール is not shown for Claude Code"
+keys l j j Enter
+wait_for 'screen | grep -q "Claude Code"' "the agent list does not open"
+keys "Claude Code" Enter
+keys j Enter
+wait_for 'screen | grep -q "Opus 5.5 · Best for everyday, complex tasks"' \
+	"the Claude Code model list does not show /model's names and descriptions"
+screen | grep -q "Fable 5.2" || fail "the Claude Code model list has no Fable"
+screen | grep -q "GLM 5.3 (OpenCode Go)" || fail "the Claude Code model list has no claude_models entry"
+keys "GLM 5.3" Enter
+wait_for '[ "$(jq_ "$CONF/schedules.json" "j[\"schedules\"][0].get(\"model\")")" = glm-5.3 ]' \
+	"choosing GLM 5.3 did not save glm-5.3"
+wait_for 'screen | grep -Eq "モデル +GLM 5.3 \(OpenCode Go\)"' "the モデル row does not show GLM 5.3 by name"
+
+# agy's models come from agy models, by name.
+keys k Enter
+wait_for 'screen | grep -q "Antigravity CLI"' "the agent list does not open for agy"
+keys "Antigravity CLI" Enter
+keys j Enter
+wait_for 'screen | grep -q "Agy Model Two (Low)"' "the agy model list does not have agy's models"
+keys "Agy Model Two" Enter
+wait_for '[ "$(jq_ "$CONF/schedules.json" "j[\"schedules\"][0].get(\"model\")")" = agy-model-two ]' \
+	"choosing an agy model did not save it"
+
+# dsh-tui keeps the model and effort it chose itself: its rows say so.
+keys k Enter
+wait_for 'screen | grep -q "dsh-tui"' "the agent list does not open for dsh-tui"
+keys dsh-tui Enter
+wait_for '[ "$(jq_ "$CONF/schedules.json" "j[\"schedules\"][0].get(\"agent\")")" = dsh-tui ]' \
+	"choosing dsh-tui did not save it"
+wait_for 'screen | grep -E "モデル +" | grep -q "dsh-tui"' "the モデル row does not say dsh-tui chooses it"
+keys Escape
+
 # Saving a schedule from the CLI reloads the schedules but does not ask pi
 # for its models again: that is left to startup and reload-settings.
 calls=$(wc -l <"$HOME/list-models-calls")
@@ -268,5 +405,13 @@ $INNER schedule enable 夜の点検 --project proj >/dev/null || fail "schedule 
 sleep 1
 [ "$(wc -l <"$HOME/list-models-calls")" = "$calls" ] ||
 	fail "saving a schedule ran pi --list-models again"
+
+# The CLI sets the effort and takes the new agents.
+$INNER schedule edit 夜の点検 --agent agy --effort low >/dev/null ||
+	fail "schedule edit --agent agy --effort low failed"
+[ "$(jq_ "$CONF/schedules.json" 'j["schedules"][0].get("effort")')" = low ] ||
+	fail "schedule edit --effort did not save it"
+[ "$(jq_ "$CONF/schedules.json" 'j["schedules"][0].get("agent")')" = agy ] ||
+	fail "schedule edit --agent agy did not save it"
 
 exit 0
