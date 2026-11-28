@@ -15,7 +15,7 @@ Bug reports, ideas, and pull requests are all welcome.
   If it does, and it is not related to the amux additions (the board, cards,
   agents, `amux-todo`, `amux-github`), please report it to
   [tmux](https://github.com/tmux/tmux/issues) instead.
-- Try a build from the latest `master`.
+- Try a build from the latest `main`.
 
 Use the issue forms ("Bug report" or "Feature request").
 They ask for the information we need to reproduce the problem.
@@ -40,7 +40,7 @@ See [docs/poc.md](../docs/poc.md) for macOS notes, installation, and usage.
 - Rust side: `cargo test` in `todo-server/` and `github-server/`.
 
 Run the tests related to your change.
-Some upstream regression tests are known to fail on `master`; if a test fails,
+Some upstream regression tests are known to fail on `main`; if a test fails,
 check whether it also fails without your change and mention it in the PR.
 
 ## Making changes

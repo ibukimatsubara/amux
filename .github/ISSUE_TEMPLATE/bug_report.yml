@@ -7,7 +7,7 @@ body:
     attributes:
       value: |
         Please search existing issues first, and check whether the problem also happens in plain tmux.
-        See [CONTRIBUTING.md](https://github.com/ibukimatsubara/amux/blob/master/.github/CONTRIBUTING.md).
+        See [CONTRIBUTING.md](https://github.com/ibukimatsubara/amux/blob/main/.github/CONTRIBUTING.md).
   - type: textarea
     id: what-happened
     attributes:
