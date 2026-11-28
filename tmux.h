@@ -4513,7 +4513,7 @@ int		 github_cards_loaded(int64_t);
 void		 github_cards_resort(int64_t);
 
 /* api.c */
-#define API_OPTIONS 12
+#define API_OPTIONS 13
 enum api_type {
 	API_FLAG,
 	API_STRING
@@ -4581,7 +4581,7 @@ int64_t		 todo_todo_last_id(int64_t);
 int64_t		 todo_todo_find(int64_t, const char *, int64_t);
 const char	*todo_todo_title(int64_t, int64_t);
 int		 todo_schedule_run(int64_t, int, int64_t, const char *, int,
-		     const char *, int, u_int *);
+		     const char *, const char *, int, u_int *);
 int		 todo_github_order(struct session *, const struct github_card *,
 		     int64_t *);
 int		 todo_typing(struct client *);
@@ -4636,12 +4636,14 @@ void		 schedule_api_create(struct cmdq_item *, struct api_call *);
 void		 schedule_api_edit(struct cmdq_item *, struct api_call *);
 void		 schedule_api_enable(struct cmdq_item *, struct api_call *);
 void		 schedule_api_disable(struct cmdq_item *, struct api_call *);
-int		 schedule_get(u_int, const char **, char **, int *);
+int		 schedule_get(u_int, const char **, char **);
+char		*schedule_project_names(u_int);
 int		 schedule_lists_project(u_int, int64_t);
 void		 schedule_toggle_project(u_int, const char *);
-void		 schedule_toggle(u_int);
 char		*schedule_get_json(u_int);
 int		 schedule_set_json(u_int, const char *, char **);
+char		*schedule_get_prompt(u_int);
+int		 schedule_set_prompt(u_int, const char *, char **);
 int		 schedule_add_json(const char *, char **);
 
 /* json.c */

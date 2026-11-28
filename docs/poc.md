@@ -2,33 +2,16 @@
 
 wodker の看板（TODO・Issue・PR）と Claude Code を、amux の上で使うまでの手順です。
 
-## 要るもの
-
-- C のビルド: autoconf・automake・pkg-config・bison（または yacc）・libevent・ncurses
-  - macOS は `brew install autoconf automake pkg-config bison libevent ncurses`
-- Rust（`cargo`）
-- `gh`（GitHub にログイン済み。`gh auth status` で確かめる）
-- `claude`（Claude Code。TODO から開くときに使う）
-
 ## ビルドと配置
 
-```sh
-sh autogen.sh && ./configure && make
-# macOS（Homebrew）では次のように configure する
-# PKG_CONFIG_PATH=$(brew --prefix libevent)/lib/pkgconfig:$(brew --prefix ncurses)/lib/pkgconfig ./configure --disable-jemalloc
-(cd todo-server && cargo build --release)
-(cd github-server && cargo build --release)
-(cd decide-server && cargo build --release)
-```
-
-amux は、自分と同じフォルダか `PATH` から `amux-todo`・`amux-github`・`amux-decide` を探して起動します。
+必要なツールと版、ビルドと配置の手順は [build.md](build.md) にまとめています。
+`amux`・`amux-todo`・`amux-github`・`amux-decide` の4つを、`PATH` の通った同じフォルダに置きます。
 `amux-decide` は判断キューです。構成・DB・受け渡しは [decide-server.png](decide-server.png)（元の図は [decide-server.excalidraw](decide-server.excalidraw)）にまとめています。
-4つを `PATH` の通った同じフォルダに置きます。
 
-```sh
-make install                     # amux が入る
-install -m 755 todo-server/target/release/amux-todo github-server/target/release/amux-github decide-server/target/release/amux-decide "$(dirname "$(command -v amux)")"
-```
+看板を使うには、ほかに次のものが要ります。
+
+- `gh`（GitHub にログイン済み。`gh auth status` で確かめる）
+- `claude`（Claude Code。TODO から開くときに使う）
 
 ## 使い方
 
@@ -108,13 +91,14 @@ Claude Code の中では `Ctrl+]`・`Ctrl+q`・`Alt+q` で TODO 欄へ戻りま�
 左で `j`/`k` を押すと分類が変わり、`l`・`Enter` で右の行へ移り、`h` で左へ戻ります。`Esc` で看板へ戻ります。
 右の行で `Enter` を押すと、その場で値が変わってすぐ保存され、`reload-settings` をしなくても画面に出ます。
 スケジュールでは、`e` で選んだ行のスケジュールを、`a` で新しいスケジュールを `$EDITOR` で編集します。エディタを何も変えずに閉じたときや 0 以外で終わったときは保存しません。名前・きっかけ・prompt が欠けた編集も保存せず、理由と、編集内容を残した一時ファイルのパスを出します。
-`schedules.json` のスケジュールには `agent`（`claude`・`codex`・`pi`）と `model` を書けます。`agent` を省くと Claude Code、`model` を省くとそのエージェントの既定のモデルで動きます。
+`schedules.json` のスケジュールには `agent`（`claude`・`codex`・`pi`・`agy`・`dsh-tui`）と `model` と `effort` を書けます。`agent` を省くと Claude Code、`model` を省くとそのエージェントの既定のモデル、`effort` を省くとそのエージェントの既定の reasoning で動きます。エージェントごとにモデルと effort の渡し方が違い、Claude Code は `--effort`、Codex は `-c model_reasoning_effort="..."`、Pi は `--thinking`、agy は `--effort` で渡し、dsh-tui には渡しません。
+`settings.json` に `claude_command`（文字列）を書くと、amux が Claude Code を起動するすべての場面で `claude` の代わりにそのコマンドで起動します。あわせて `claude_models`（`{"id": "...", "name": "..."}` の配列）を書くと、そのコマンドのモデルとして Claude Code 自身の一覧のあとに並びます。
 
 | 分類 | 右の行で変えられるもの |
 |---|---|
 | 表示 | テーマ（`terminal` と `themes/` のファイルを順に回す）、TODO 欄の幅（50・60・67・75・85% を回す）、既定のエージェント（Claude Code・Codex・Pi・dsh-tui・Antigravity CLI を回す）、完了した TODO を隠すまでの時間（1・6・12・24・48時間・隠さない を回す、`todo_done_hours`）、出す完了の数（5・10・20・50件・すべて を回す、`todo_done_limit`）、カードのタイトルの行数（1・2・3行を回す。既定は1行で、長いタイトルはその行数まで折り返し、収まらない分は最後の行で切る）。`settings.json` に保存する |
 | プロジェクト | プロジェクト行の並び順（`J` で下へ、`K` で上へ）。`d` で一覧から外し、その会話を閉じる（フォルダは消さない）。`amux project add` で同じフォルダを足すと戻る |
-| スケジュール | `schedules.json` のスケジュールの ON・OFF（`Enter`）。各スケジュールの下の行は今いるプロジェクトの ON・OFF で、`Enter` でそのプロジェクトを `projects` に足す・外す（動くのは両方が ON のとき）。その下のエージェントとモデルの行は、`Enter` で Claude Code・Codex・Pi とそのモデル（既定を含む）から選ぶ。エージェントを変えるとモデルは既定に戻る。`e` で選んだスケジュールを、`a` で新しいスケジュールを `$EDITOR` で編集する。名前ときっかけも出す |
+| スケジュール | `schedules.json` のスケジュールの名前・きっかけと、ON にしているプロジェクト。スケジュールは `projects` に入っているプロジェクトでだけ動き、全体の ON・OFF はない。各スケジュールの下の行は今いるプロジェクトの ON・OFF で、`Enter` でそのプロジェクトを `projects` に足す・外す。その下のエージェント・モデル・effort の行は、`Enter` でエージェント（Claude Code・Codex・Pi・Antigravity CLI・dsh-tui）と、そのエージェントのモデルと effort の段階（いずれも既定を含む）から選ぶ。モデルは名前と説明で並び、effort は Claude Code が low・medium・high・xhigh・max、Codex が `models_cache.json` の段階（モデルが既定なら一覧の全モデルの段階を重複なく）、Pi が off・minimal・low・medium・high・xhigh・max、agy が low・medium・high・xhigh・max です。エージェントを変えるとモデルと effort は既定に戻る。dsh-tui は自分の設定を外からの指定より優先するので、モデルと effort の行は「dsh-tui の設定どおり」と出て `Enter` では変えられない。`e` で選んだスケジュールを、`a` で新しいスケジュールを `$EDITOR` で編集する。名前ときっかけも出す。各スケジュールの最後の依頼文の行は prompt を `⏎` で区切って出し、`Enter` で prompt だけを `$EDITOR` で直して `schedules.json` に保存する。スケジュールとスケジュールの間には右の欄の幅いっぱいの横線が入り、カーソルは止まらない |
 | スニペット | `Enter` で送る定型文（`snippets`）。`a` で足し、`Enter` で選んだ行の文字を直し、`d` で消す。`settings.json` に保存する。改行を含むスニペットは、この一覧と `Enter` の選択肢では改行を `⏎` で出す |
 | ショートカットキー | 場面ごとの操作とキーの一覧（見るだけ） |
 

@@ -356,6 +356,7 @@ sys.exit(0 if n == 1 else "Stop has %d amux hooks" % n)
 # fails on one after --.
 cat >"$DIR/bin/agy" <<EOF
 #!/bin/sh
+[ "\$1" = models ] && exit 0
 printf '<%s> ' "\$@" >>"$HOME/agy-args"
 echo >>"$HOME/agy-args"
 stty -echo

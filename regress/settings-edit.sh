@@ -111,6 +111,14 @@ json.dump(s, open(path, "w"), ensure_ascii=False)
 ' "$1" "$line"
 EOF
 chmod +x "$DIR/bin/edit-typed"
+# An editor for the prompt alone: it keeps what it was given and writes a new
+# prompt as plain text, ending in a newline as editors do.
+cat >"$DIR/bin/edit-prompt" <<'EOF'
+#!/bin/sh
+cp "$1" "$HOME/prompt-seen"
+printf '直した\n二行目\n' >"$1"
+EOF
+chmod +x "$DIR/bin/edit-prompt"
 EDITOR=$DIR/bin/edit-schedule
 export EDITOR
 PATH=$DIR/bin:$PATH
@@ -200,7 +208,7 @@ tabs()
 
 
 cat >"$CONF/schedules.json" <<'EOF'
-{"schedules": [{"name": "夜の点検", "enabled": false, "projects": [],
+{"schedules": [{"name": "夜の点検", "projects": [],
   "trigger": {"daily": "08:00"}, "prompt": "x"}]}
 EOF
 
@@ -327,5 +335,43 @@ wait_for '[ "$(jq_ "$CONF/schedules.json" "len(j[\"schedules\"])")" = 1 ]' \
 	"a did not add a schedule when there were none"
 [ "$(jq_ "$CONF/schedules.json" "j[\"schedules\"][0][\"name\"]")" = added ] ||
 	fail "the schedule added from an empty file is not the one from the editor"
+
+
+# Each schedule is one block, a line apart from the next, and shows its prompt
+# on a 依頼文 row with newlines as ⏎. Enter on 依頼文 opens the prompt alone
+# in $EDITOR and saves what it leaves as the new prompt (#142).
+cat >"$CONF/schedules.json" <<'EOF'
+{"schedules": [
+ {"name": "夜の点検", "projects": [], "trigger": {"daily": "08:00"},
+  "prompt": "一行目\n二行目"},
+ {"name": "朝の点検", "projects": [], "trigger": {"daily": "07:00"},
+  "prompt": "y"}
+]}
+EOF
+$INNER reload-settings || fail "reload-settings failed"
+wait_for 'screen | grep -q "朝の点検"' "the two schedules are not shown"
+screen | grep "依頼文" | grep -q "一行目⏎二行目" ||
+	fail "the 依頼文 row does not show the prompt with ⏎"
+screen | awk '/夜の点検/ { a = 1 } a && /朝の点検/ { exit } a && /────/ { found = 1 }
+    END { exit !found }' ||
+	fail "no line between the two schedules"
+use_editor edit-prompt
+keys l j j j j j Enter
+WANT=$(printf '直した\n二行目')
+wait_for '[ "$(jq_ "$CONF/schedules.json" "j[\"schedules\"][0][\"prompt\"]+\"|\"")" = "$WANT|" ]' \
+	"Enter on 依頼文 did not save the edited prompt without the trailing newline"
+[ "$(cat "$HOME/prompt-seen")" = "$(printf '一行目\n二行目')" ] ||
+	fail "the editor was not given the prompt alone: $(cat "$HOME/prompt-seen")"
+[ "$(jq_ "$CONF/schedules.json" "j[\"schedules\"][0][\"name\"]")" = 夜の点検 ] ||
+	fail "editing the prompt changed the schedule's name"
+wait_for 'screen | grep "依頼文" | grep -q "直した⏎二行目"' \
+	"the 依頼文 row does not show the new prompt"
+
+# The line between the schedules is not a row: j from 依頼文 goes to the next
+# schedule, so e edits 朝の点検.
+use_editor edit-normal
+keys j e
+wait_for '[ "$(jq_ "$CONF/schedules.json" "j[\"schedules\"][1][\"name\"]")" = added ]' \
+	"j from 依頼文 did not move to the next schedule"
 
 exit 0
