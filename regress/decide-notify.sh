@@ -3,8 +3,9 @@
 # amux tells amux-decide, which posts to the decide hooks (#144), when a card's
 # conversation starts waiting for confirmation or replies, and when a PR comes
 # to need a person's decision: its review asks for one, or a schedule has fixed
-# it too many times. Each change is told once; cards already deciding when amux
-# starts and conversations a schedule started are not told.
+# it too many times. Each change is told once, with the amux server it came
+# from; cards already deciding when amux starts, conversations a schedule
+# started, and @ai_state writes that change nothing are not told.
 
 PATH=/bin:/usr/bin
 TERM=screen
@@ -182,7 +183,8 @@ TODO=$($TEST_AMUX_TODO add 1 "fix the bug" | sed -n 's/.*"id":\([0-9]*\).*/\1/p'
 $INNER new-session -d -s main -x 170 -y 30 "exec sleep 100" || exit 1
 $INNER project add "$HOME/proj" || fail "project add failed"
 wait_for '$INNER has-session -t proj 2>/dev/null' "no proj session"
-[ "$($INNER display -p '#{socket_path}')" = "$DIR/amux-$(id -u)/notify-inner" ] ||
+INNER_SOCKET=$DIR/amux-$(id -u)/notify-inner
+[ "$($INNER display -p '#{socket_path}')" = "$INNER_SOCKET" ] ||
 	fail "the test amux is not the one under $DIR"
 sleep 0.5
 [ "$(told review_decision True)" -eq 0 ] ||
@@ -192,7 +194,7 @@ sleep 0.5
 cards "$(gh 10 "Old pr" decision),$(gh 11 "New pr" review_waiting)"
 sleep 0.3
 cards "$(gh 10 "Old pr" decision),$(gh 11 "New pr" decision)"
-wait_for '[ "$(told review_decision "b[\"about\"] == {\"kind\": \"pr\", \"number\": 11, \"title\": \"New pr\"} and b[\"project\"][\"name\"] == \"proj\"")" -eq 1 ]' \
+wait_for '[ "$(told review_decision "b[\"about\"] == {\"kind\": \"pr\", \"number\": 11, \"title\": \"New pr\"} and b[\"project\"][\"name\"] == \"proj\" and b.get(\"server_socket\") == \"$INNER_SOCKET\"")" -eq 1 ]' \
 	"the review asking for a decision was not told"
 cards "$(gh 10 "Old pr" decision),$(gh 11 "New pr again" decision)"
 sleep 0.5
@@ -217,7 +219,7 @@ $INNER set -w -t "$W" @card_kind todo || exit 1
 $INNER set -w -t "$W" @card_id "$TODO" || exit 1
 $INNER set -w -t "$W" @ai_state working || exit 1
 $INNER set -w -t "$W" @ai_state waiting || exit 1
-wait_for '[ "$(told session_needs_confirmation "b[\"session\"][\"id\"] == \"$W\" and b[\"session\"][\"about\"][\"title\"] == \"fix the bug\" and b[\"session\"][\"ai\"][\"state\"] == \"needs_confirmation\" and \"screen\" not in b[\"session\"]")" -eq 1 ]' \
+wait_for '[ "$(told session_needs_confirmation "b[\"session\"][\"id\"] == \"$W\" and b[\"session\"][\"about\"][\"title\"] == \"fix the bug\" and b[\"session\"][\"ai\"][\"state\"] == \"needs_confirmation\" and \"screen\" not in b[\"session\"] and b.get(\"server_socket\") == \"$INNER_SOCKET\"")" -eq 1 ]' \
 	"waiting for confirmation was not told"
 $INNER set -w -t "$W" @ai_state replied || exit 1
 wait_for '[ "$(told session_done "b[\"session\"][\"id\"] == \"$W\" and b[\"session\"][\"ai\"][\"state\"] == \"done\"")" -eq 1 ]' \
@@ -226,15 +228,35 @@ $INNER set -w -t "$W" @ai_state replied || exit 1
 sleep 0.3
 [ "$(told session_done True)" -eq 1 ] || fail "a reply was told twice"
 [ "$(told session_working True)" -eq 0 ] || fail "working was told"
+# -o keeps the value there, so nothing changed and nothing is told.
+$INNER set -wqo -t "$W" @ai_state waiting
+sleep 0.3
+[ "$($INNER display -p -t "$W" '#{@ai_state}')" = replied ] || fail "-o overwrote @ai_state"
+[ "$(told session_needs_confirmation True)" -eq 1 ] ||
+	fail "an @ai_state write that changed nothing was told"
 
-# A conversation a schedule started is not told.
+# A conversation a schedule started is not told, whether a GitHub event (0) or
+# a conversation replying (1) started it.
 S=$($INNER new-window -d -P -F '#{window_id}' -t proj "exec sleep 100")
 $INNER set -w -t "$S" @card_kind todo || exit 1
 $INNER set -w -t "$S" @card_id "$TODO" || exit 1
-$INNER set -w -t "$S" @schedule_run 1 || exit 1
+$INNER set -w -t "$S" @schedule_run 0 || exit 1
 $INNER set -w -t "$S" @ai_state replied || exit 1
+$INNER set -w -t "$S" @schedule_run 1 || exit 1
+$INNER set -w -t "$S" @ai_state waiting || exit 1
 sleep 0.3
+[ "$(told session_needs_confirmation True)" -eq 1 ] ||
+	fail "a schedule's conversation was told"
 [ "$(told session_done True)" -eq 1 ] ||
 	fail "a schedule's conversation was told"
+
+# A global @ai_state in the config, read before there is any window, does not
+# bring the server down.
+echo 'set -gw @ai_state working' >"$DIR/global.conf"
+$TEST_TMUX -Lnotify-cfg -f"$DIR/global.conf" new-session -d "exec sleep 100" ||
+	fail "a global @ai_state in the config stopped the server"
+$TEST_TMUX -Lnotify-cfg has-session 2>/dev/null ||
+	fail "a global @ai_state in the config stopped the server"
+$TEST_TMUX -S "$DIR/amux-$(id -u)/notify-cfg" kill-server
 
 exit 0
