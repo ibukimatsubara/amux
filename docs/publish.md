@@ -46,14 +46,20 @@ filter-repo が内部で使う `git fast-export` / `fast-import` は、本家の
 書き換えたコミットの署名は内容と合わなくなるので外します。GitHub で merge したコミットは「Verified」が付かなくなります。
 
 書き換えたあと、次をすべて確かめます。
+「書き換え前」の値は、clone に残る `origin/master` で取ります（例: `git rev-list --count origin/master`、`git rev-parse origin/master^{tree}`、`git merge-base origin/master refs/up`）。
 
 | 確かめること | 期待する結果 |
 |---|---|
 | `git log master --format='%ae %ce'` に残る私用アドレス | 0件 |
-| タグの SHA（`git for-each-ref refs/tags`） | 書き換え前と同じ |
+| タグから辿れるコミットに残る私用アドレス（`git log --tags --not master refs/up --format='%ae %ce'`） | 0件 |
+| 本家のタグの SHA（`git for-each-ref refs/tags`） | 書き換え前と同じ |
 | 本家との共通の祖先（`git merge-base master refs/up`） | 書き換え前と同じ |
 | コミット数と最新の tree（`git rev-list --count master`、`git rev-parse master^{tree}`） | 書き換え前と同じ |
 | `git fsck` | エラーなし |
+
+スクリプトが動かすのは `master` だけで、タグは動かしません。
+amux 自身のタグ（`v0.1.0` など）が本家に無いコミットに付いていると、書き換え前のコミットを指したまま残り、push で私用アドレスが新しいリポジトリへ入ります。
+2行目が0件にならないときは、`git tag --contains <そのコミット>` で当てはまるタグを探して `git tag -d` で消し、書き換えたあとの `master` の同じコミットに付け直してから、もう一度確かめます。
 
 ## 3. 新しいリポジトリへ push する
 
