@@ -31,6 +31,10 @@ jobs:
           sh .github/channels.sh < releases.json > channels.txt
           cat channels.txt
           while read -r channel tag; do
-            git tag -f "$channel" "$tag^{commit}"
-            git push origin "+refs/tags/$channel:refs/tags/$channel"
+            if [ -n "$tag" ]; then
+              git tag -f "$channel" "$tag^{commit}"
+              git push origin "+refs/tags/$channel:refs/tags/$channel"
+            elif git ls-remote --exit-code --tags origin "refs/tags/$channel" >/dev/null; then
+              git push origin ":refs/tags/$channel"
+            fi
           done < channels.txt

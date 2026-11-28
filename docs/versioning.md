@@ -72,6 +72,8 @@ tmux.conf やプラグインが、tmux のバージョンで分岐するため�
 
 不具合が見つかった版は、GitHub でその Release を pre-release に変える。
 すると両方のチャネルから外れ、1つ前の版に戻る。
+当てはまる版がないチャネルは、タグを消す。
+そのため、最初の Release から7日たつまでは `stable` のタグがなく、`install.sh stable` は失敗する。
 直した版を出したら、通常どおりタグを打つ。
 
 `latest`・`stable` のタグは動くので、clone した repo で `git fetch --tags` が `would clobber existing tag` で拒まれることがある。

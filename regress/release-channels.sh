@@ -1,7 +1,8 @@
 #!/bin/sh
 
 # latest is the newest published release that is not a pre-release or draft;
-# stable is the newest such release published at least seven days ago.
+# stable is the newest such release published at least seven days ago.  A
+# channel with no such release is printed without a tag, so its tag is removed.
 
 PATH=/bin:/usr/bin
 CHANNELS=$(readlink -f ../.github/channels.sh)
@@ -38,7 +39,8 @@ stable v0.1.0'
 
 check "nothing is a week old yet" '[
  {"tagName":"v0.1.0","isDraft":false,"isPrerelease":false,"publishedAt":"2026-12-19T00:00:00Z"}
-]' 'latest v0.1.0'
+]' 'latest v0.1.0
+stable'
 
 check "order of the list does not matter" '[
  {"tagName":"v0.1.0","isDraft":false,"isPrerelease":false,"publishedAt":"2026-12-01T00:00:00Z"},
@@ -46,5 +48,6 @@ check "order of the list does not matter" '[
 ]' 'latest v0.2.0
 stable v0.2.0'
 
-check "no releases" '[]' ''
+check "no releases" '[]' 'latest
+stable'
 exit 0
