@@ -11,10 +11,12 @@ use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_amux-decide");
 const SERVER_PID: u32 = 4242;
+const SOCKET: &str = "/tmp/amux-test/named";
 
 const FAKE_AMUX: &str = r#"#!/bin/sh
 dir="$(dirname "$0")"
 printf '%s\n' "$*" >> "$dir/calls.log"
+if [ "$1" = "-S" ]; then shift 2; fi
 if [ "$1" = "display" ]; then
     while read -r p pid; do
         if [ "$p" = "$4" ]; then echo "$p $pid"; exit 0; fi
@@ -104,7 +106,7 @@ impl Env {
     fn ask(&self, pane: &str, args: &[&str]) -> Output {
         let mut c = self.command();
         c.env("AMUX_PANE", pane)
-            .env("AMUX", format!("/tmp/amux-test/default,{SERVER_PID},0"))
+            .env("AMUX", format!("{SOCKET},{SERVER_PID},0"))
             .arg("ask")
             .args(args);
         c.output().unwrap()
@@ -276,10 +278,11 @@ fn the_answer_is_typed_into_the_pane_that_asked() {
     wait_until("delivered_at is set", || !env.decision(id)["delivered_at"].is_null());
     let calls = env.calls();
     assert!(
-        calls.contains(&format!("send-keys -t %12 -l 判断 #{id}: B案（human）。コメント: DB は分ける")),
+        calls.contains(&format!("-S {SOCKET} send-keys -t %12 -l 判断 #{id}: B案（human）。コメント: DB は分ける")),
         "answer text sent literally: {calls}"
     );
-    assert!(calls.contains("send-keys -t %12 Enter"), "Enter sent separately: {calls}");
+    assert!(calls.contains(&format!("-S {SOCKET} send-keys -t %12 Enter")), "Enter sent separately: {calls}");
+    assert!(calls.contains(&format!("-S {SOCKET} display")), "the asker's amux server is looked up: {calls}");
 }
 
 #[test]
@@ -320,6 +323,18 @@ fn a_comment_with_line_breaks_is_typed_as_one_line() {
     wait_until("delivered_at is set", || !env.decision(id)["delivered_at"].is_null());
     let calls = env.calls();
     assert!(calls.contains("コメント: 一行目 二行目"), "line breaks become spaces: {calls}");
+}
+
+#[test]
+fn an_option_with_a_line_break_is_typed_as_one_line() {
+    let env = Env::new("optlines", &[]);
+    env.set_panes(&["%12"]);
+    let _server = env.start();
+    let id = env.ask_id("%12", &["--question", "どれ？", "--context", "改行つきの選択肢", "--option", "A案\n理由", "--option", "B案"]);
+    env.http("POST", &format!("/api/decisions/{id}/answer"), Some(&json!({"option": "A案\n理由", "by": "human"})));
+    wait_until("delivered_at is set", || !env.decision(id)["delivered_at"].is_null());
+    let calls = env.calls();
+    assert!(calls.contains(&format!("判断 #{id}: A案 理由（human）")), "line breaks become spaces: {calls}");
 }
 
 #[test]
