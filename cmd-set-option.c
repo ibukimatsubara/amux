@@ -396,6 +396,9 @@ out:
 		window_ai_state_changed(oo, target->s, target->w, old_state,
 		    value, scope == OPTIONS_TABLE_WINDOW);
 	}
+	/* The conversation a restart resumes is the one the window holds now. */
+	if (name != NULL && strcmp(name, "@conversation") == 0)
+		todo_open_windows_changed();
 	free(old_state);
 	free(argument);
 	free(expanded);

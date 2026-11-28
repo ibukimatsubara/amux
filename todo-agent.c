@@ -1574,6 +1574,22 @@ todo_spawn_card_agent(struct session *sp, struct client *c,
 	    NULL, NULL, NULL, NULL, sp != c->session));
 }
 
+/* Open a card's conversation again after the amux server restarted. */
+void
+todo_reopen_card(int64_t project_id, enum todo_card_kind kind, int64_t number,
+    const char *prompt, const char *resume)
+{
+	struct session		*s;
+	struct todo_card	 card;
+
+	if ((s = todo_project_session(project_id)) == NULL)
+		return;
+	card.kind = kind;
+	card.id = number;
+	todo_spawn_card_common(s, NULL, NULL, &card, 0, TODO_AGENT_CLAUDE,
+	    prompt, NULL, NULL, resume, 1);
+}
+
 /* Start a schedule's conversation on a card without switching to it. */
 int
 todo_schedule_run(int64_t project_id, int kind, int64_t id,

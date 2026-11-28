@@ -90,6 +90,10 @@ extern const char *todo_action_defaults[TODO_ACTION_COUNT][TODO_KEYS_MAX];
 /* Title of a TODO made with A until its first prompt names it. */
 #define TODO_WAITING_TITLE	"指示待ち"
 
+/* Asked of a conversation that was working when the amux server stopped. */
+#define TODO_OPEN_WINDOWS_RESUME \
+	"amux の再起動で中断されました。続きから作業を進めてください。"
+
 /* TODO item. */
 struct todo {
 	int64_t			 id;
@@ -506,6 +510,9 @@ struct winlink *todo_spawn_card_common(struct session *,
 
 struct winlink *todo_spawn_card(struct session *, struct client *,
 		    struct cmdq_item *, struct todo_card *, int);
+
+void	todo_reopen_card(int64_t, enum todo_card_kind, int64_t, const char *,
+		    const char *);
 
 struct winlink *todo_spawn_card_agent(struct session *, struct client *,
 		    struct cmdq_item *, struct todo_card *, enum todo_agent);
