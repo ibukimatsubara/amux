@@ -105,6 +105,7 @@ struct todo_home_order {
 	struct todo_home_item	 item;
 	u_int			 column;
 	u_int			 order;
+	int			 deferred;
 	int64_t			 when;
 };
 
@@ -177,8 +178,23 @@ struct todo_add_data {
 struct todo_order {
 	struct todo	*todo;
 	int		 group;
+	int		 deferred;
 	int64_t		 when;
 };
+
+/* A card put under あとで判断, as amux-todo keeps it. */
+struct todo_deferred {
+	enum todo_card_kind	 kind;
+	int64_t			 project_id;	/* 0 for a TODO, which moves */
+	int64_t			 number;
+
+	TAILQ_ENTRY(todo_deferred) entry;
+};
+
+TAILQ_HEAD(todo_deferreds, todo_deferred);
+
+static struct todo_deferreds	 todo_deferreds =
+    TAILQ_HEAD_INITIALIZER(todo_deferreds);
 
 static int	todo_project_cmp(struct todo_project *, struct todo_project *);
 static void	todo_schedule_retry(void);
@@ -212,6 +228,12 @@ static void	todo_card_states_update(int64_t, struct json_node *);
 static void	todo_free_conversations(struct todo_project *);
 static void	todo_conversations_update(int64_t, struct json_node *);
 static void	todo_prune_card_states(int64_t);
+static void	todo_deferred_update(struct json_node *);
+static void	todo_deferred_clear(void);
+static void	todo_deferred_resort(void);
+static struct todo_deferred *todo_deferred_find(struct todo_card *,
+		    int64_t);
+static void	todo_send_deferred(struct todo_card *, int64_t, int);
 static void	todo_handle_line(const char *);
 static void	todo_read_callback(struct bufferevent *, void *);
 static void	todo_error_callback(struct bufferevent *, short, void *);
@@ -304,6 +326,7 @@ todo_clear(void)
 	struct todo_card_state	*cs;
 
 	todo_usage_clear();
+	todo_deferred_clear();
 	RB_FOREACH_SAFE(p, todo_projects, &todo_projects, p1) {
 		RB_REMOVE(todo_projects, &todo_projects, p);
 		while (!TAILQ_EMPTY(&p->todos)) {
@@ -884,6 +907,8 @@ todo_home_order_cmp(const void *a0, const void *b0)
 
 	if (a->column != b->column)
 		return (a->column < b->column ? -1 : 1);
+	if (a->deferred != b->deferred)
+		return (a->deferred ? 1 : -1);
 	if (a->when != b->when)
 		return (a->when > b->when ? -1 : 1);
 	if (a->order != b->order)
@@ -996,6 +1021,8 @@ todo_home_build(void)
 			list[k].item.card = candidate->card;
 			list[k].column = candidate->column;
 			list[k].order = i;
+			list[k].deferred = todo_card_deferred(&candidate->card,
+			    candidate->project_id);
 			list[k].when = candidate->when;
 			k++;
 		}
@@ -1063,6 +1090,11 @@ todo_order_cmp(const void *pa, const void *pb)
 {
 	const struct todo_order	*a = pa, *b = pb;
 
+	/* A hidden TODO goes last: todo_items_count and todo_item_at need it. */
+	if (a->todo->hidden != b->todo->hidden)
+		return (a->todo->hidden ? 1 : -1);
+	if (a->deferred != b->deferred)
+		return (a->deferred ? 1 : -1);
 	if (a->group != b->group)
 		return (a->group < b->group ? -1 : 1);
 	if (a->when != b->when)
@@ -1179,6 +1211,7 @@ todo_sort_todos(struct session *s, struct todo_project *p)
 		has_ai = (todo_card_ai_state(s, &card, NULL) != NULL);
 		is_done = (t->status == TODO_STATUS_DONE);
 		order[i].todo = t;
+		order[i].deferred = todo_card_deferred(&card, p->project_id);
 		if (t->hidden)
 			order[i].group = 4;
 		else if (has_ai && !is_done) {
@@ -1637,6 +1670,83 @@ todo_prune_card_states(int64_t project_id)
 }
 
 static void
+todo_deferred_clear(void)
+{
+	struct todo_deferred	*d;
+
+	while ((d = TAILQ_FIRST(&todo_deferreds)) != NULL) {
+		TAILQ_REMOVE(&todo_deferreds, d, entry);
+		free(d);
+	}
+}
+
+static struct todo_deferred *
+todo_deferred_find(struct todo_card *card, int64_t project_id)
+{
+	struct todo_deferred	*d;
+	int64_t			 at;
+
+	at = (card->kind == TODO_CARD_TODO) ? 0 : project_id;
+	TAILQ_FOREACH(d, &todo_deferreds, entry) {
+		if (d->kind == card->kind && d->project_id == at &&
+		    d->number == card->id)
+			return (d);
+	}
+	return (NULL);
+}
+
+int
+todo_card_deferred(struct todo_card *card, int64_t project_id)
+{
+	return (todo_deferred_find(card, project_id) != NULL);
+}
+
+/* Put every column in order again after a card went under あとで判断. */
+static void
+todo_deferred_resort(void)
+{
+	struct todo_project	*p;
+
+	RB_FOREACH(p, todo_projects, &todo_projects) {
+		github_cards_resort(p->project_id);
+		todo_sort_todos(todo_project_session(p->project_id), p);
+	}
+}
+
+static void
+todo_deferred_update(struct json_node *cards)
+{
+	struct todo_deferred	*d;
+	struct json_node	*node;
+	const char		*kind;
+	int64_t			 project_id, number;
+	u_int			 i;
+
+	todo_deferred_clear();
+	for (node = json_array_first(cards); node != NULL;
+	    node = json_array_next(node)) {
+		if (json_find_string(node, "kind", &kind, NULL) != 0 ||
+		    json_find_number(node, "project_id", &project_id,
+		    NULL) != 0 ||
+		    json_find_number(node, "number", &number, NULL) != 0)
+			continue;
+		for (i = 0; i < nitems(todo_card_kind_names); i++) {
+			if (strcmp(kind, todo_card_kind_names[i]) == 0)
+				break;
+		}
+		if (i == nitems(todo_card_kind_names))
+			continue;
+		d = xcalloc(1, sizeof *d);
+		d->kind = i;
+		d->project_id = (i == TODO_CARD_TODO) ? 0 : project_id;
+		d->number = number;
+		TAILQ_INSERT_TAIL(&todo_deferreds, d, entry);
+	}
+	todo_deferred_resort();
+	todo_redraw(0, 1);
+}
+
+static void
 todo_handle_line(const char *line)
 {
 	struct json_node	*root, *array, *node, *project;
@@ -1675,7 +1785,10 @@ todo_handle_line(const char *line)
 		    NULL) == 0 &&
 		    json_find_array(root, "states", &array, NULL) == 0) {
 			todo_card_states_update(project_id, array);
-		} else if (strcmp(event, "conversations") == 0 &&
+		} else if (strcmp(event, "deferred") == 0 &&
+		    json_find_array(root, "cards", &array, NULL) == 0)
+			todo_deferred_update(array);
+		else if (strcmp(event, "conversations") == 0 &&
 		    json_find_number(root, "project_id", &project_id,
 		    NULL) == 0 &&
 		    json_find_array(root, "conversations", &array,
@@ -1952,6 +2065,16 @@ todo_send_card_state(int64_t project_id, int is_pr, int64_t number,
 	    (long long)project_id, is_pr ? "pr" : "issue",
 	    (long long)number, escaped);
 	free(escaped);
+}
+
+static void
+todo_send_deferred(struct todo_card *card, int64_t project_id, int deferred)
+{
+	todo_send("{\"op\":\"set_deferred\",\"kind\":\"%s\","
+	    "\"project_id\":%lld,\"number\":%lld,\"deferred\":%s}\n",
+	    todo_card_kind_names[card->kind],
+	    (long long)(card->kind == TODO_CARD_TODO ? 0 : project_id),
+	    (long long)card->id, deferred ? "true" : "false");
 }
 
 static void
@@ -2426,6 +2549,38 @@ todo_set_card_state(struct client *c, const char *state)
 	todo_clamp_selection(c);
 	todo_sel_save(c);
 	todo_redraw(project_id, 0);
+}
+
+/* Put the selected card under あとで判断, or back among the other cards. */
+void
+todo_set_deferred(struct client *c)
+{
+	struct todo_card	 card;
+	struct todo		*t;
+	struct github_card	 gc = { 0 };
+	struct todo_deferred	*d;
+	struct session		*sp;
+	int			 deferred;
+	int64_t			 project_id;
+
+	if (!todo_selected_card(c, &card, &t, &gc, &sp, &project_id))
+		return;
+	deferred = !todo_card_deferred(&card, project_id);
+	if (deferred) {
+		d = xcalloc(1, sizeof *d);
+		d->kind = card.kind;
+		d->project_id = (card.kind == TODO_CARD_TODO) ? 0 : project_id;
+		d->number = card.id;
+		TAILQ_INSERT_TAIL(&todo_deferreds, d, entry);
+	} else if ((d = todo_deferred_find(&card, project_id)) != NULL) {
+		TAILQ_REMOVE(&todo_deferreds, d, entry);
+		free(d);
+	}
+	todo_send_deferred(&card, project_id, deferred);
+	todo_deferred_resort();
+	todo_clamp_selection(c);
+	todo_sel_save(c);
+	todo_redraw(0, 1);
 }
 
 /*

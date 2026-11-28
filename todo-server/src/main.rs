@@ -147,6 +147,42 @@ struct CardState {
     state: CardStateValue,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum DeferredKind {
+    Todo,
+    Issue,
+    Pr,
+}
+
+impl DeferredKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            DeferredKind::Todo => "todo",
+            DeferredKind::Issue => "issue",
+            DeferredKind::Pr => "pr",
+        }
+    }
+
+    fn from_db(value: &str) -> DeferredKind {
+        match value {
+            "todo" => DeferredKind::Todo,
+            "issue" => DeferredKind::Issue,
+            "pr" => DeferredKind::Pr,
+            other => panic!("unknown deferred kind in database: {other}"),
+        }
+    }
+}
+
+// A card put aside until later. A TODO has no project: its id is unique and
+// moving it to another project does not rewrite this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+struct DeferredCard {
+    kind: DeferredKind,
+    project_id: i64,
+    number: i64,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum ConversationKind {
@@ -216,6 +252,13 @@ enum Request {
         state: Option<CardStateValue>,
     },
     ListCardStates { project_id: i64 },
+    SetDeferred {
+        kind: DeferredKind,
+        project_id: i64,
+        number: i64,
+        deferred: bool,
+    },
+    ListDeferred,
     AddConversation {
         project_id: i64,
         kind: ConversationKind,
@@ -242,6 +285,10 @@ enum Change {
         kind: CardKind,
         number: i64,
         state: Option<CardStateValue>,
+    },
+    Deferred {
+        card: DeferredCard,
+        deferred: bool,
     },
     // Published with the whole record; saved as an insert that keeps an
     // existing row and only fills a title the first prompt has not set.
@@ -292,6 +339,18 @@ struct ProjectsEvent<'a> {
 struct CardStatesResponse<'a> {
     ok: bool,
     states: &'a [CardState],
+}
+
+#[derive(Serialize)]
+struct DeferredCardsResponse<'a> {
+    ok: bool,
+    cards: &'a [DeferredCard],
+}
+
+#[derive(Serialize)]
+struct DeferredEvent<'a> {
+    event: &'static str,
+    cards: Vec<&'a DeferredCard>,
 }
 
 // Serialize a project's todos directly, without copying them into a new Vec.
@@ -420,6 +479,7 @@ struct State {
     projects: BTreeMap<i64, Project>,
     next_project_id: i64,
     card_states: BTreeMap<(i64, CardKind, i64), CardState>,
+    deferred_cards: BTreeSet<DeferredCard>,
     conversations: BTreeMap<String, Conversation>,
     received_prompt: BTreeSet<i64>,
     waiting: BTreeSet<i64>,
@@ -715,6 +775,12 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
             state TEXT NOT NULL,
             PRIMARY KEY (project_id, kind, number)
         );
+        CREATE TABLE IF NOT EXISTS deferred_cards (
+            kind TEXT NOT NULL,
+            project_id INTEGER NOT NULL,
+            number INTEGER NOT NULL,
+            PRIMARY KEY (kind, project_id, number)
+        );
         CREATE TABLE IF NOT EXISTS conversations (
             session_id TEXT PRIMARY KEY,
             project_id INTEGER NOT NULL,
@@ -728,6 +794,7 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let (todos, next_todo_id) = load(&conn)?;
     let (projects, next_project_id) = load_projects(&conn)?;
     let card_states = load_card_states(&conn)?;
+    let deferred_cards = load_deferred_cards(&conn)?;
     let conversations = load_conversations(&conn)?;
 
     let (save_tx, save_rx) = mpsc::channel();
@@ -739,6 +806,7 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
         projects,
         next_project_id,
         card_states,
+        deferred_cards,
         conversations,
         received_prompt: BTreeSet::new(),
         waiting: BTreeSet::new(),
@@ -886,6 +954,23 @@ fn load_card_states(
     Ok(states)
 }
 
+fn load_deferred_cards(conn: &Connection) -> rusqlite::Result<BTreeSet<DeferredCard>> {
+    let mut cards = BTreeSet::new();
+    let mut stmt = conn.prepare("SELECT kind, project_id, number FROM deferred_cards")?;
+    let rows = stmt.query_map([], |row| {
+        let kind: String = row.get(0)?;
+        Ok(DeferredCard {
+            kind: DeferredKind::from_db(&kind),
+            project_id: row.get(1)?,
+            number: row.get(2)?,
+        })
+    })?;
+    for row in rows {
+        cards.insert(row?);
+    }
+    Ok(cards)
+}
+
 fn load_conversations(conn: &Connection) -> rusqlite::Result<BTreeMap<String, Conversation>> {
     let mut conversations = BTreeMap::new();
     let mut stmt = conn.prepare(
@@ -995,6 +1080,22 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
                     )?;
                 }
             },
+            Change::Deferred { card, deferred } => {
+                if *deferred {
+                    tx.execute(
+                        "INSERT INTO deferred_cards (kind, project_id, number)
+                         VALUES (?1, ?2, ?3)
+                         ON CONFLICT(kind, project_id, number) DO NOTHING",
+                        params![card.kind.as_str(), card.project_id, card.number],
+                    )?;
+                } else {
+                    tx.execute(
+                        "DELETE FROM deferred_cards
+                         WHERE kind = ?1 AND project_id = ?2 AND number = ?3",
+                        params![card.kind.as_str(), card.project_id, card.number],
+                    )?;
+                }
+            }
             Change::Conversation(conversation) => {
                 tx.execute(
                     "INSERT INTO conversations
@@ -1254,6 +1355,19 @@ fn handle_connection(
                     },
                 )?;
             }
+            Request::ListDeferred => {
+                let cards: Vec<DeferredCard> = {
+                    let guard = state.lock().unwrap();
+                    guard.deferred_cards.iter().copied().collect()
+                };
+                reply(
+                    &mut writer,
+                    &DeferredCardsResponse {
+                        ok: true,
+                        cards: &cards,
+                    },
+                )?;
+            }
             Request::SetStatus { id, status } => {
                 let result = {
                     let mut guard = state.lock().unwrap();
@@ -1417,6 +1531,50 @@ fn handle_connection(
                             publish(&mut guard, &change);
                             let _ = save_tx.send(Some(change));
                         }
+                        Ok(())
+                    }
+                };
+                match result {
+                    Ok(()) => reply(&mut writer, &json!({"ok": true}))?,
+                    Err(error) => reply(
+                        &mut writer,
+                        &ErrorResponse {
+                            ok: false,
+                            error: &error,
+                        },
+                    )?,
+                }
+            }
+            Request::SetDeferred {
+                kind,
+                project_id,
+                number,
+                deferred,
+            } => {
+                let result = {
+                    let mut guard = state.lock().unwrap();
+                    // A TODO changes projects, so it is kept by its id alone.
+                    let project_id = if kind == DeferredKind::Todo {
+                        0
+                    } else {
+                        project_id
+                    };
+                    if kind != DeferredKind::Todo && project_id < 1 {
+                        Err(format!("project_id {project_id} is out of range"))
+                    } else {
+                        let card = DeferredCard {
+                            kind,
+                            project_id,
+                            number,
+                        };
+                        if deferred {
+                            guard.deferred_cards.insert(card);
+                        } else {
+                            guard.deferred_cards.remove(&card);
+                        }
+                        let change = Change::Deferred { card, deferred };
+                        publish(&mut guard, &change);
+                        let _ = save_tx.send(Some(change));
                         Ok(())
                     }
                 };
@@ -1604,17 +1762,34 @@ fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) {
     let (tx, rx) = mpsc::channel::<Change>();
     // Keep a snapshot in the subscriber thread so publishing a change only clones
     // the changed item instead of the whole list on the request thread.
-    let (mut local, mut local_projects, mut local_card_states, mut local_conversations, found, usage) = {
+    let (
+        mut local,
+        mut local_projects,
+        mut local_card_states,
+        mut local_conversations,
+        mut local_deferred,
+        found,
+        usage,
+    ) = {
         let mut guard = state.lock().unwrap();
         let local = guard.todos.clone();
         let local_projects = guard.projects.clone();
         let local_card_states = guard.card_states.clone();
         let local_conversations = guard.conversations.clone();
+        let local_deferred = guard.deferred_cards.clone();
         let found = guard.candidates.clone();
         let usage = Arc::clone(&guard.usage);
         guard.subscribers.push(tx);
         guard.subscribed += 1;
-        (local, local_projects, local_card_states, local_conversations, found, usage)
+        (
+            local,
+            local_projects,
+            local_card_states,
+            local_conversations,
+            local_deferred,
+            found,
+            usage,
+        )
     };
 
     thread::spawn(move || {
@@ -1653,6 +1828,9 @@ fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) {
             }
         }
         if !usage.is_empty() && send_usage(&mut stream, &usage).is_err() {
+            return;
+        }
+        if !local_deferred.is_empty() && send_deferred(&mut stream, &local_deferred).is_err() {
             return;
         }
         while let Ok(change) = rx.recv() {
@@ -1718,6 +1896,16 @@ fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) {
                         }
                     }
                     if send_card_states(&mut stream, &local_card_states, project_id).is_err() {
+                        break;
+                    }
+                }
+                Change::Deferred { card, deferred } => {
+                    if deferred {
+                        local_deferred.insert(card);
+                    } else {
+                        local_deferred.remove(&card);
+                    }
+                    if send_deferred(&mut stream, &local_deferred).is_err() {
                         break;
                     }
                 }
@@ -1788,6 +1976,17 @@ fn send_card_states(
         event: "card_states",
         project_id,
         states: ProjectCardStates { states, project_id },
+    };
+    send_json(stream, &event)
+}
+
+fn send_deferred(
+    stream: &mut UnixStream,
+    cards: &BTreeSet<DeferredCard>,
+) -> io::Result<()> {
+    let event = DeferredEvent {
+        event: "deferred",
+        cards: cards.iter().collect(),
     };
     send_json(stream, &event)
 }

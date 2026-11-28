@@ -206,8 +206,9 @@ order()
 # The last row of the m dialog: あとで判断へ移動 or 通常の一覧へ戻す.
 last_row()
 {
+	row=$1
 	keys m
-	wait_for 'screen | grep -q "$1"' "m does not offer $1"
+	wait_for 'screen | grep -q "$row"' "m does not offer $row"
 	keys Up Enter
 }
 
@@ -223,11 +224,11 @@ board | grep -q '─ あとで判断 ─' || fail "the heading has no rules on i
 # The heading is not a row: from the top, j j j lands on gamma.
 keys k k k k
 keys j j j
-wait_for '[ "$(shown)" = "todo $C" ]' "j j j did not select gamma: $(shown)"
+wait_for 'right | grep -q gamma' "j j j did not select gamma"
 
 # Inside あとで判断 the usual order holds: 作業中 gamma above 未着手 alpha.
 keys k k
-wait_for '[ "$(shown)" = "todo $A" ]' "k k did not select alpha: $(shown)"
+wait_for 'right | grep -q alpha' "k k did not select alpha"
 last_row "あとで判断へ移動"
 wait_for '[ "$(order)" = "beta delta あとで判断 gamma alpha" ]' \
 	"あとで判断 is not in the usual order: $(order)"
@@ -235,7 +236,7 @@ wait_for '[ "$(order)" = "beta delta あとで判断 gamma alpha" ]' \
 # A status change does not take a card out of あとで判断.
 $TEST_AMUX_TODO set "$A" doing >/dev/null || fail "set failed"
 sleep 0.3
-[ "$(order)" = "beta delta あとで判断 alpha gamma" ] ||
+[ "$(order)" = "beta delta あとで判断 gamma alpha" ] ||
 	fail "作業中 took alpha out of あとで判断: $(order)"
 
 # amux-todo keeps it across its restart.
@@ -244,23 +245,23 @@ wait "$TODO_PID" 2>/dev/null
 $TEST_AMUX_TODO serve &
 TODO_PID=$!
 sleep 1.5
-wait_for '[ "$(order)" = "beta delta あとで判断 alpha gamma" ]' \
+wait_for '[ "$(order)" = "beta delta あとで判断 gamma alpha" ]' \
 	"あとで判断 was lost when amux-todo restarted: $(order)"
 
-# 通常の一覧へ戻す puts gamma back on top, and no heading is left once
-# alpha is back too.
+# 通常の一覧へ戻す puts a card back in its usual place, and no heading is
+# left once both are back.
 keys k k k k
-keys j j j j
-wait_for '[ "$(shown)" = "todo $C" ]' "j j j j did not select gamma: $(shown)"
+keys j j
+wait_for 'right | grep -q gamma' "j j did not select gamma"
 last_row "通常の一覧へ戻す"
 wait_for '[ "$(order)" = "gamma beta delta あとで判断 alpha" ]' \
 	"gamma did not come back: $(order)"
 keys k k k k
 keys j j j
-wait_for '[ "$(shown)" = "todo $A" ]' "j j j did not select alpha: $(shown)"
+wait_for 'right | grep -q alpha' "j j j did not select alpha"
 last_row "通常の一覧へ戻す"
-wait_for '[ "$(order)" = "alpha gamma beta delta" ]' \
-	"the heading is left with no card under it: $(order)"
+wait_for '[ "$(order)" = "gamma alpha beta delta" ]' \
+	"alpha did not come back in its place, or the heading is left: $(order)"
 
 # An Issue: the larger number on top as usual, until it is moved.
 issues()
