@@ -2035,9 +2035,10 @@ window_ai_notify(struct session *s, struct window *w, const char *state)
 {
 	struct winlink	*wl;
 	struct evbuffer	*evb;
+	struct todo_card	 card;
 	const char	*event;
 
-	if (w == NULL || options_get_only(w->options, "@card_kind") == NULL)
+	if (w == NULL || !todo_window_card(w, &card))
 		return;
 	if (options_get_only(w->options, "@schedule_run") != NULL)
 		return;
