@@ -1,0 +1,167 @@
+#!/bin/sh
+
+# A restarted amux server opens again the Claude Code conversations that were
+# open when it stopped, with claude --resume. A conversation that was working
+# is asked to go on; one that was waiting is only opened; one that was closed
+# stays closed. Another amux server on the same HOME keeps its own list.
+
+PATH=/bin:/usr/bin
+TERM=screen
+LC_ALL=C.UTF-8
+SHELL=/bin/sh
+export PATH TERM LC_ALL SHELL
+
+[ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
+if [ -z "$TEST_AMUX_TODO" ]; then
+	for b in release debug; do
+		f=$(readlink -f ../todo-server/target/$b/amux-todo)
+		[ -x "$f" ] && TEST_AMUX_TODO=$f && break
+	done
+fi
+[ -x "$TEST_AMUX_TODO" ] || {
+	echo "no amux-todo: build it with cargo build in todo-server" >&2
+	exit 1
+}
+PATH=$(dirname "$TEST_AMUX_TODO"):$PATH
+command -v python3 >/dev/null || PATH=$PATH:/usr/local/bin:/opt/homebrew/bin
+
+DIR=$(mktemp -d) || exit 1
+TMUX_TMPDIR=$DIR
+HOME=$DIR/home
+AMUX_GITHUB_SOCKET=$DIR/github.sock
+export TMUX_TMPDIR HOME AMUX_GITHUB_SOCKET
+mkdir -p "$HOME/.config/amux" "$HOME/proj" "$DIR/bin"
+SOCKET=$DIR/amux-$(id -u)/todo.sock
+AMUX="$TEST_TMUX -Lrestore -f/dev/null"
+OTHER="$TEST_TMUX -Lrestore-other -f/dev/null"
+
+cat >"$DIR/bin/claude" <<EOF
+#!/bin/sh
+printf '%s\n' "\$@" >"$HOME/args-\$\$"
+stty -echo -icanon min 1
+exec cat >>"$HOME/in-\$\$"
+EOF
+chmod +x "$DIR/bin/claude"
+PATH=$DIR/bin:$PATH
+export PATH
+
+fail()
+{
+	echo "$*" >&2
+	echo "--- windows ---" >&2
+	$AMUX list-windows -t proj -F '#{window_id} #{@card_kind} #{@card_id} #{@conversation} #{@ai_state}' >&2
+	for f in "$HOME"/args-*; do
+		[ -f "$f" ] && { echo "--- $f ---"; cat "$f"; } >&2
+	done
+	exit 1
+}
+
+cleanup()
+{
+	$OTHER kill-server 2>/dev/null
+	$AMUX kill-server 2>/dev/null
+	rm -rf "$DIR"
+}
+trap cleanup 0 1 15
+
+wait_for()
+{
+	i=0
+	while [ "$i" -lt 100 ]; do
+		eval "$1" && return 0
+		sleep 0.05
+		i=$((i + 1))
+	done
+	fail "timed out: $2"
+}
+
+todo_running()
+{
+	[ -S "$SOCKET" ] && amux-todo list 1 >/dev/null 2>&1
+}
+
+json()
+{
+	python3 -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1"
+}
+
+todo_id()
+{
+	$AMUX todo list --json | python3 -c '
+import json, sys
+print([t["id"] for t in json.load(sys.stdin)["items"] if t["title"] == sys.argv[1]][0])
+' "$1"
+}
+
+start()
+{
+	printf -- "$2\n" | $AMUX session start --project proj --about "todo:$1" \
+	    --message-stdin --json | json id
+}
+
+card_windows()
+{
+	$1 list-windows -t proj -F '#{@card_kind}' 2>/dev/null | grep -c todo
+}
+
+# The arguments Claude Code got for a conversation since the last restart.
+args_for()
+{
+	grep -l -x -- "$1" "$HOME"/args-* 2>/dev/null | head -1
+}
+
+restart()
+{
+	$AMUX kill-server
+	wait_for '! todo_running' "amux-todo did not stop with the amux server"
+	rm -f "$HOME"/args-*
+	$AMUX new-session -d -s main "exec sleep 100" || exit 1
+}
+
+$AMUX new-session -d -s main "exec sleep 100" || exit 1
+$AMUX project add "$HOME/proj" || fail "project add failed"
+wait_for '$AMUX has-session -t proj 2>/dev/null' "no proj session"
+for t in working waiting closed; do
+	amux-todo add 1 "$t" >/dev/null || fail "adding $t failed"
+done
+wait_for '$AMUX todo list --json | grep -q closed' "the todos did not arrive"
+
+W=$(start "$(todo_id working)" "build it") || fail "starting working failed"
+A=$(start "$(todo_id waiting)" "ask me") || fail "starting waiting failed"
+C=$(start "$(todo_id closed)" "drop it") || fail "starting closed failed"
+$AMUX set -w -t "$W" @ai_state working
+$AMUX set -w -t "$A" @ai_state waiting
+CW=$($AMUX display -p -t "$W" '#{@conversation}')
+CA=$($AMUX display -p -t "$A" '#{@conversation}')
+CC=$($AMUX display -p -t "$C" '#{@conversation}')
+[ -n "$CW" ] && [ -n "$CA" ] && [ -n "$CC" ] || fail "a conversation has no id"
+$AMUX kill-window -t "$C"
+sleep 2
+
+restart
+wait_for '[ "$(card_windows "$AMUX")" -eq 2 ]' "the open conversations were not reopened"
+wait_for '[ -n "$(args_for "$CW")" ] && [ -n "$(args_for "$CA")" ]' \
+    "Claude Code did not start in the reopened windows"
+f=$(args_for "$CW")
+grep -q -x -- --resume "$f" || fail "the working conversation was not started with --resume"
+grep -q 続きから "$f" || fail "the working conversation was not asked to go on"
+f=$(args_for "$CA")
+grep -q -x -- --resume "$f" || fail "the waiting conversation was not started with --resume"
+grep -q 続きから "$f" && fail "the waiting conversation was asked to go on"
+[ -z "$(args_for "$CC")" ] || fail "the closed conversation was reopened"
+$AMUX list-windows -t proj -F '#{@conversation}' | grep -q -x -- "$CW" ||
+	fail "the reopened window does not hold its conversation"
+
+$OTHER new-session -d -s main "exec sleep 100" || exit 1
+wait_for '$OTHER has-session -t proj 2>/dev/null' "the other server has no proj session"
+sleep 2
+[ "$(card_windows "$OTHER")" -eq 0 ] || fail "the other server opened this server's conversations"
+$OTHER kill-server
+
+sleep 2
+restart
+wait_for '[ "$(card_windows "$AMUX")" -eq 2 ]' "a second restart did not reopen the conversations"
+wait_for '[ -n "$(args_for "$CW")" ] && [ -n "$(args_for "$CA")" ]' \
+    "a second restart lost a conversation"
+
+exit 0
