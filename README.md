@@ -1,3 +1,5 @@
+<p align="center"><img src="logo/amux-logomark.svg" width="128" alt="amux のアイコン"></p>
+
 # amux
 
 amux は、TODO・GitHub の Issue・PR と、それを進める AI エージェントの会話を1つの端末にまとめるターミナルマルチプレクサです。
