@@ -705,7 +705,7 @@ todo_snippet_dialog(struct client *c)
 	struct github_card		 gc = { 0 };
 	struct session			*sp;
 	const char			*text;
-	char				**items = NULL, *title, *item;
+	char				**items = NULL, *title, *item, *label;
 	int64_t				 project_id;
 	u_int				 n = 0, i;
 
@@ -721,10 +721,12 @@ todo_snippet_dialog(struct client *c)
 	for (i = 0; i < todo_settings.nsnippets; i++) {
 		text = todo_settings.snippets[i];
 		/* A row starting with - could not be chosen. */
-		if (*text == '-')
-			xasprintf(&item, " %s", text);
-		else
-			item = xstrdup(text);
+		label = todo_snippet_label(text);
+		if (*label == '-') {
+			xasprintf(&item, " %s", label);
+			free(label);
+		} else
+			item = label;
 		todo_dialog_add_row(&items, &rows, &n, item,
 		    TODO_DIALOG_SNIPPET);
 		rows[n - 1].text = xstrdup(text);
