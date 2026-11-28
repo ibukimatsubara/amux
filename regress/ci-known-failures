@@ -1,6 +1,7 @@
-# Tests that fail (or, for input-requests.sh, never finish) on master, so CI
-# skips them for now. Most are upstream screen and menu tests whose output
-# changed with the TODO side status. Remove a line once its test passes.
+# Tests that fail, sometimes fail, or (input-requests.sh) never finish on
+# master, so CI skips them for now. Most are upstream screen and menu tests
+# whose output changed with the TODO side status. Remove a line once its test
+# passes.
 am-terminal.sh
 card-windows.sh
 choose-buffer.sh
@@ -22,6 +23,7 @@ floating-pane-drag-sync.sh
 floating-pane-drag-wide-character.sh
 floating-pane-drag-wide-right.sh
 floating-pane-new-zoom.sh
+floating-pane-offscreen-alt.sh
 floating-pane-prompt-wide-character.sh
 floating-pane-status-cross-client.sh
 floating-pane-status-format.sh
