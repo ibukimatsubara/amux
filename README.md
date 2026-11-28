@@ -28,7 +28,7 @@ Linux と macOS で動かしています。
 
 - C のビルド: C コンパイラ・make・autoconf・automake・pkg-config・bison（または yacc）・libevent 2.x・ncurses
   - macOS（Homebrew）: `brew install autoconf automake pkg-config bison libevent ncurses utf8proc`
-- Rust（`cargo`）: TODO を持つ `amux-todo` と、GitHub を取り込む `amux-github` のビルドに使います。
+- Rust（`cargo`）: TODO を持つ `amux-todo`、GitHub を取り込む `amux-github`、判断キューの `amux-decide` のビルドに使います。
 - `gh`: GitHub にログインしておきます（`gh auth status` で確かめられます）。
 - エージェントを1つ以上: `claude`（Claude Code）・`codex`・`pi`・`dsh-tui`・`agy` のどれか。
 

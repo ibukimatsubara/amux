@@ -60,6 +60,7 @@ jobs:
           ./tmux -V
           cargo build --release --locked --manifest-path todo-server/Cargo.toml
           cargo build --release --locked --manifest-path github-server/Cargo.toml
+          cargo build --release --locked --manifest-path decide-server/Cargo.toml
 
       - name: create release
         env:

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds amux, amux-todo and amux-github from a release and installs them.
+# Builds amux, amux-todo, amux-github and amux-decide from a release and installs them.
 #
 #   sh install.sh [latest|stable|vX.Y.Z]
 #
@@ -29,8 +29,10 @@ fi
 make -j"$(getconf _NPROCESSORS_ONLN)"
 (cd todo-server && cargo build --release --locked)
 (cd github-server && cargo build --release --locked)
+(cd decide-server && cargo build --release --locked)
 
 make install
 install -m 755 todo-server/target/release/amux-todo \
-    github-server/target/release/amux-github "$prefix/bin/"
+    github-server/target/release/amux-github \
+    decide-server/target/release/amux-decide "$prefix/bin/"
 "$prefix/bin/amux" -V
