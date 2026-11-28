@@ -356,7 +356,7 @@ screen | awk '/夜の点検/ { a = 1 } a && /朝の点検/ { exit } a && /──
     END { exit !found }' ||
 	fail "no line between the two schedules"
 use_editor edit-prompt
-keys l j j j j Enter
+keys l j j j j j Enter
 WANT=$(printf '直した\n二行目')
 wait_for '[ "$(jq_ "$CONF/schedules.json" "j[\"schedules\"][0][\"prompt\"]+\"|\"")" = "$WANT|" ]' \
 	"Enter on 依頼文 did not save the edited prompt without the trailing newline"
