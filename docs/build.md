@@ -46,7 +46,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ### macOS（Homebrew）
 
 ```sh
-brew install autoconf automake pkg-config bison libevent ncurses
+brew install autoconf automake pkg-config bison libevent ncurses utf8proc
 ```
 
 Rust は Linux と同じく rustup で入れます。
@@ -97,7 +97,7 @@ install -m 755 todo-server/target/release/amux-todo \
 
 | コマンド | 呼ぶもの | 無いとき |
 |---|---|---|
-| `gh`（`gh auth login` 済み） | `amux-github` | GitHub の列に Issue・PR が出ない |
+| `gh` 2.81 以上（`gh auth login` 済み） | `amux-github` | GitHub の列に Issue・PR が出ない。2.81 より古いと、エラーを出さずに列が空になる（Ubuntu 24.04 の apt の gh は 2.45 系） |
 | `git` | `amux-github` | プロジェクトの GitHub のリポジトリが分からない |
 | `claude`・`codex`・`pi`・`dsh-tui`・`agy` | `amux` | カードから、そのエージェントの会話を開けない。使うものだけあればよい |
 
