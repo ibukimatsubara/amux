@@ -293,6 +293,15 @@ wait_for '[ "$(jq_ "$CONF/schedules.json" "j[\"schedules\"][0].get(\"effort\")")
 wait_for 'screen | grep -Eq "effort +high"' "the effort row does not show the chosen effort"
 keys k
 
+# A model that does not take the chosen effort drops it: Codex Model A has
+# only low and medium.
+keys Enter
+wait_for 'screen | grep -q "Codex Model A"' "the model list does not open again"
+keys "Codex Model A" Enter
+wait_for '[ "$(jq_ "$CONF/schedules.json" "\"effort\" in j[\"schedules\"][0]")" = False ]' \
+	"a model without the chosen effort kept it"
+wait_for 'screen | grep -Eq "effort +既定"' "the effort row does not go back to 既定"
+
 # Enter on エージェント lists the agents, agy and dsh-tui among them; another
 # agent drops the old model and effort.
 keys k Enter
