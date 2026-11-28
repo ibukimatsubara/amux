@@ -10,10 +10,14 @@ LC_ALL=C.UTF-8
 export PATH TERM LC_ALL
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
-for b in release debug; do
-	d=$(readlink -f ../todo-server/target/$b)
-	[ -x "$d/amux-todo" ] && PATH=$d:$PATH && break
-done
+if [ -n "$TEST_AMUX_TODO" ]; then
+	PATH=$(dirname "$TEST_AMUX_TODO"):$PATH
+else
+	for b in release debug; do
+		d=$(readlink -f ../todo-server/target/$b)
+		[ -x "$d/amux-todo" ] && PATH=$d:$PATH && break
+	done
+fi
 export PATH
 command -v amux-todo >/dev/null || {
 	echo "no amux-todo: build it with cargo build in todo-server" >&2

@@ -1,1 +1,5 @@
 blank_issues_enabled: false
+contact_links:
+  - name: Problems in plain tmux
+    url: https://github.com/tmux/tmux/issues
+    about: If the problem also happens in tmux and is unrelated to the amux additions, please report it to tmux.

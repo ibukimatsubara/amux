@@ -7,7 +7,7 @@
 # chosen row is the one on screen; a candidate whose folder has gone is not
 # registered.
 
-PATH=/bin:/usr/bin
+PATH=/bin:/usr/bin:/usr/sbin
 TERM=screen
 LC_ALL=C.UTF-8
 export PATH TERM LC_ALL
@@ -138,7 +138,7 @@ wait_for '[ "$(client_session)" = "$(session_at "$HOME/Code/alpha")" ]' \
 # A registration that is answered late must not pull the client back from a
 # project it chose in the meantime.
 $INNER switch-client -t main || exit 1
-STOPPED=$(/usr/sbin/lsof -t "$DIR/amux-$(id -u)/todo.sock" 2>/dev/null | head -1)
+STOPPED=$(lsof -t "$DIR/amux-$(id -u)/todo.sock" 2>/dev/null | head -1)
 [ -n "$STOPPED" ] || fail "no amux-todo to pause"
 kill -STOP "$STOPPED"
 pick repo05
