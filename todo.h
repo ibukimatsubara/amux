@@ -177,8 +177,47 @@ extern const char *todo_agent_names[TODO_AGENT_COUNT];
 
 extern const char *todo_agent_display_names[TODO_AGENT_COUNT];
 
+/* One model an agent can be started with. */
+struct todo_model {
+	const char	*id;		/* what the agent is started with */
+	const char	*name;		/* what the screen shows */
+	const char	*description;	/* what the screen shows; may be NULL */
+};
+
+/*
+ * What differs between the agents: how a model and an effort are passed, the
+ * effort levels, and the models. One entry per agent, so the launcher, the
+ * settings screen and the API all read the same table.
+ */
+struct todo_agent_info {
+	const char	*model_option;	/* NULL when it takes no model */
+	const char	*effort_option;	/* NULL when it takes no effort */
+	const char	*effort_prefix;	/* before the effort value */
+	const char	*effort_suffix;	/* after the effort value */
+	const struct todo_model *named;	/* the models it names itself */
+	u_int		 nnamed;
+	u_int		(*listed)(const struct todo_model **);
+	u_int		(*efforts)(const char *, const char ***);
+};
+
+extern const struct todo_agent_info todo_agents[TODO_AGENT_COUNT];
+
+/*
+ * The models the agent offers, in a new array of its own; the strings stay
+ * with the agent. Free with todo_agent_models_free. Count 0 and NULL when it
+ * offers none.
+ */
+u_int	todo_agent_models(enum todo_agent, struct todo_model **);
+
+void	todo_agent_models_free(struct todo_model *);
+
+const char *todo_agent_model_name(enum todo_agent, const char *);
+
+/* The effort levels for the model; NULL when the agent takes no effort. */
+u_int	todo_agent_efforts(enum todo_agent, const char *, const char ***);
+
 /* The agents a schedule can use, shared by loading, settings and the API. */
-#define SCHEDULE_AGENT_COUNT 3
+#define SCHEDULE_AGENT_COUNT 5
 
 extern const enum todo_agent schedule_agents[SCHEDULE_AGENT_COUNT];
 
@@ -186,13 +225,21 @@ enum todo_agent	schedule_agent(u_int);
 
 const char	*schedule_model(u_int);
 
+const char	*schedule_effort(u_int);
+
 void		schedule_set_agent(u_int, enum todo_agent);
 
 void		schedule_set_model(u_int, const char *);
 
-u_int		schedule_pi_model_names(const char ***);
+void		schedule_set_effort(u_int, const char *);
 
-u_int		schedule_codex_model_names(const char ***);
+u_int		schedule_pi_models(const struct todo_model **);
+
+u_int		schedule_codex_models(const struct todo_model **);
+
+u_int		schedule_agy_models(const struct todo_model **);
+
+u_int		schedule_codex_efforts(const char *, const char ***);
 
 /* TODO settings from settings.json. */
 struct todo_settings {
@@ -205,6 +252,9 @@ struct todo_settings {
 	u_int		done_limit;	/* 0: show every done TODO */
 	char		**snippets;	/* what Enter can send to a card */
 	u_int		nsnippets;
+	struct todo_model *claude_models;	/* what claude_command adds */
+	u_int		nclaude_models;
+	char		*claude_command;	/* NULL is claude */
 };
 
 extern struct todo_projects	 todo_projects;
@@ -451,7 +501,8 @@ void	todo_enter_card(struct client *, struct session *, struct winlink *);
 
 struct winlink *todo_spawn_card_common(struct session *,
 		    struct client *, struct cmdq_item *, struct todo_card *, int,
-		    enum todo_agent, const char *, const char *, const char *, int);
+		    enum todo_agent, const char *, const char *, const char *,
+		    const char *, int);
 
 struct winlink *todo_spawn_card(struct session *, struct client *,
 		    struct cmdq_item *, struct todo_card *, int);

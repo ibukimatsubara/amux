@@ -405,7 +405,7 @@ todo_dialog_conversation(struct client *c, struct cmdq_item *item,
 		}
 	}
 	wl = todo_spawn_card_common(sp, c, item, card, 0, TODO_AGENT_CLAUDE,
-	    NULL, NULL, row->session_id, sp != c->session);
+	    NULL, NULL, NULL, row->session_id, sp != c->session);
 	if (wl != NULL)
 		todo_enter_card(c, sp, wl);
 }
@@ -447,7 +447,7 @@ todo_dialog_snippet(struct client *c, struct cmdq_item *item,
 		return;
 	}
 	todo_spawn_card_common(sp, c, item, card, 0,
-	    todo_settings.agent, text, NULL, NULL, sp != c->session);
+	    todo_settings.agent, text, NULL, NULL, NULL, sp != c->session);
 }
 
 /*
