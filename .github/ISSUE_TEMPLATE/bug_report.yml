@@ -1,0 +1,44 @@
+name: Bug report
+description: Report behaviour that is different from what you expected
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please search existing issues first, and check whether the problem also happens in plain tmux.
+        See [CONTRIBUTING.md](https://github.com/ibukimatsubara/amux/blob/master/.github/CONTRIBUTING.md).
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Paste the output of the command below, and name your terminal and the agent involved (Claude Code, Codex, Pi, ...) if any.
+      placeholder: |
+        uname -sp && amux -V && echo $TERM
+        git rev-parse --short HEAD   # if built from source
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and screenshots
+      description: |
+        Optional. Run `amux -vv` to write server and client logs to the current directory, and attach them here.
+        Remove any tokens or private paths before attaching.

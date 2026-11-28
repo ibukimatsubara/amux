@@ -1,84 +1,78 @@
-## What should I do before opening an issue?
+# Contributing to amux
 
-Before opening an issue, please ensure that:
+Thanks for your interest in amux.
+amux is a fork of [tmux](https://github.com/tmux/tmux) that adds a board of
+TODOs, GitHub Issues and pull requests, and opens coding agents (Claude Code,
+Codex, Pi, and others) from those cards.
 
-- Your problem is a specific problem or question or suggestion, not a general
-  complaint.
+Bug reports, ideas, and pull requests are all welcome.
 
-- `$TERM` inside tmux is screen, screen-256color, tmux or tmux-256color. Check
-  by running `echo $TERM` inside tmux.
+## Before opening an issue
 
-- You can reproduce the problem with the latest tmux release, or a build from
-  Git master.
+- Search [existing issues](https://github.com/ibukimatsubara/amux/issues),
+  including closed ones.
+- Check whether the problem also happens in plain tmux.
+  If it does, and it is not related to the amux additions (the board, cards,
+  agents, `amux-todo`, `amux-github`), please report it to
+  [tmux](https://github.com/tmux/tmux/issues) instead.
+- Try a build from the latest `master`.
 
-- Your question or issue is not covered [in the
-  manual](https://man.openbsd.org/tmux.1) (run `man tmux`).
+Use the issue forms ("Bug report" or "Feature request").
+They ask for the information we need to reproduce the problem.
 
-- Your problem is not mentioned in [the CHANGES
-  file](https://raw.githubusercontent.com/tmux/tmux/master/CHANGES).
+## Building
 
-- Nobody else has opened the same issue recently.
+You need a C toolchain (autoconf, automake, pkg-config, bison or yacc,
+libevent, ncurses) and Rust (`cargo`).
 
-## What should I include in an issue?
+```sh
+sh autogen.sh && ./configure && make
+(cd todo-server && cargo build --release)
+(cd github-server && cargo build --release)
+```
 
-Please include the output of:
+See [docs/poc.md](../docs/poc.md) for macOS notes, installation, and usage.
 
-~~~bash
-uname -sp && tmux -V && echo $TERM
-~~~
+## Running tests
 
-Also include:
+- C side (regression tests): `cd regress && make`.
+  To run a single test: `cd regress && sh <name>.sh`.
+- Rust side: `cargo test` in `todo-server/` and `github-server/`.
 
-- Your platform (Linux, macOS, or whatever).
+Run the tests related to your change.
+Some upstream regression tests are known to fail on `master`; if a test fails,
+check whether it also fails without your change and mention it in the PR.
 
-- A brief description of the problem with steps to reproduce.
+## Making changes
 
-- A minimal tmux config, if you can't reproduce without a config.
+- Behaviour changes should come with a test, written first so it fails before
+  the fix.
+- Keep each pull request focused on one change.
+  Do not mix in unrelated refactors.
+- Follow the style of the surrounding code.
+  C code follows the tmux / OpenBSD style
+  ([style(9)](https://man.openbsd.org/style.9)).
+- Read [AGENTS.md](../AGENTS.md) for the design principles.
+  In short: every user action must respond immediately, and saving or syncing
+  happens asynchronously afterwards.
+  Do not add checks, settings, retries, fallbacks, or abstractions that the
+  current requirements do not need.
 
-- Your terminal, and `$TERM` inside and outside of tmux.
+## Commits and pull requests
 
-- Logs from tmux (see below). Please attach logs to the issue directly rather
-  than using a download site or pastebin. Put in a zip file if necessary.
+- Branch names: `<type>/<issue number>-<short-description>`,
+  for example `fix/115-board-line-junctions`.
+- Commit messages and PR titles follow
+  [Conventional Commits](https://www.conventionalcommits.org/):
+  `type(scope): summary`, where `type` is one of `feat`, `fix`, `docs`,
+  `test`, `refactor`, `perf`, `build`, `ci`, `chore`.
+  Summaries may be written in English or Japanese.
+- Link the issue in the PR description with `Closes #<number>`.
+- Fill in the pull request template, including how you tested the change.
+  Screenshots help for anything that changes the screen.
 
-- At most one or two screenshots, if helpful.
+## What a closed issue means
 
-## How do I test without a .tmux.conf?
-
-Run a separate tmux server with `-f/dev/null` to skip loading `.tmux.conf`:
-
-~~~bash
-tmux -Ltest kill-server
-tmux -Ltest -f/dev/null new
-~~~
-
-## How do I get logs from tmux?
-
-Add `-vv` to tmux to create three log files in the current directory. If you can
-reproduce without a configuration file:
-
-~~~bash
-tmux -Ltest kill-server
-tmux -vv -Ltest -f/dev/null new
-~~~
-
-Or if you need your configuration:
-
-~~~bash
-tmux kill-server
-tmux -vv new
-~~~
-
-The log files are:
-
-- `tmux-server*.log`: server log file.
-
-- `tmux-client*.log`: client log file.
-
-- `tmux-out*.log`: output log file.
-
-Please attach the log files to your issue.
-
-## What does it mean if an issue is closed?
-
-All it means is that work on the issue is not planned for the near future. See
-the issue's comments to find out if contributions would be welcome.
+A closed issue means the work is not planned for the near future.
+See the comments on the issue to find out whether a contribution would still
+be welcome.
