@@ -375,8 +375,8 @@ fn restart_keeps_cards_and_delivers_only_what_was_not_delivered() {
     assert_eq!(env.calls().matches("send-keys -t %12 -l").count(), sent, "not delivered twice");
 }
 
-#[test]
-fn a_new_card_is_posted_to_the_hooks() {
+// A hook URL that takes one POST and hands its body over.
+fn hook_receiver() -> (String, mpsc::Receiver<String>) {
     let hook = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://127.0.0.1:{}/hook", hook.local_addr().unwrap().port());
     let (tx, rx) = mpsc::channel();
@@ -399,13 +399,37 @@ fn a_new_card_is_posted_to_the_hooks() {
         (&s).write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").unwrap();
         tx.send(String::from_utf8(body).unwrap()).unwrap();
     });
+    (url, rx)
+}
+
+#[test]
+fn a_new_card_is_posted_to_the_hooks() {
+    let (url, rx) = hook_receiver();
     let env = Env::new("hook", &[url]);
     let _server = env.start();
     let id = env.ask_id("%12", CARD);
     let body: Value = serde_json::from_str(&rx.recv_timeout(Duration::from_secs(5)).expect("hook called")).unwrap();
+    assert_eq!(body["event"], "decision");
     assert_eq!(body["id"], id);
     assert_eq!(body["question"], "どちらの案で進める？");
     assert_eq!(body["url"], format!("http://127.0.0.1:{}/api/decisions/{id}", env.port));
+}
+
+#[test]
+fn a_notify_from_amux_is_posted_to_the_hooks_as_it_is() {
+    let (url, rx) = hook_receiver();
+    let env = Env::new("notify", &[url]);
+    let _server = env.start();
+    let event = json!({
+        "event": "session_needs_confirmation",
+        "session": {"id": "@3", "ai": {"state": "needs_confirmation", "session_id": "@3"}}
+    });
+    let mut s = UnixStream::connect(env.socket()).unwrap();
+    writeln!(s, "{}", json!({"op": "notify", "body": event})).unwrap();
+    drop(s);
+    let body: Value = serde_json::from_str(&rx.recv_timeout(Duration::from_secs(5)).expect("hook called")).unwrap();
+    assert_eq!(body, event);
+    assert!(env.decisions().is_empty(), "a notify does not make a card");
 }
 
 #[test]
