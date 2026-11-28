@@ -241,6 +241,21 @@ fn an_option_not_on_the_card_is_refused() {
 }
 
 #[test]
+fn an_answerer_other_than_human_muse_or_grok_is_refused() {
+    let env = Env::new("badby", &[]);
+    let _server = env.start();
+    let id = env.ask_id("%12", CARD);
+    let (status, _) = env.http("POST", &format!("/api/decisions/{id}/answer"), Some(&json!({"option": "A案", "by": "someone"})));
+    assert_eq!(status, 400);
+    assert_eq!(env.decision(id)["state"], "ai");
+    for by in ["human", "muse", "grok"] {
+        let id = env.ask_id("%12", CARD);
+        let (status, _) = env.http("POST", &format!("/api/decisions/{id}/answer"), Some(&json!({"option": "A案", "by": by})));
+        assert_eq!(status, 200, "{by} is one of the answerers");
+    }
+}
+
+#[test]
 fn muse_hands_a_card_to_the_human_and_it_lists_first() {
     let env = Env::new("human", &[]);
     let _server = env.start();
