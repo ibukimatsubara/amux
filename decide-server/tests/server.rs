@@ -1,0 +1,361 @@
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::process::{Child, Command, Output};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+const BIN: &str = env!("CARGO_BIN_EXE_amux-decide");
+
+const FAKE_AMUX: &str = r#"#!/bin/sh
+dir="$(dirname "$0")"
+printf '%s\n' "$*" >> "$dir/calls.log"
+if [ "$1" = "display" ]; then
+    for p in $(cat "$dir/panes" 2>/dev/null); do
+        if [ "$p" = "$4" ]; then echo "$p"; exit 0; fi
+    done
+    exit 1
+fi
+exit 0
+"#;
+
+struct Env {
+    root: PathBuf,
+    home: PathBuf,
+    tmpdir: PathBuf,
+    bin: PathBuf,
+    port: u16,
+}
+
+impl Env {
+    fn new(name: &str, hooks: &[String]) -> Env {
+        let root = PathBuf::from(format!("/tmp/ad-{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let tmpdir = root.join("t");
+        let bin = root.join("bin");
+        for d in [&home, &tmpdir, &bin] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let amux = bin.join("amux");
+        std::fs::write(&amux, FAKE_AMUX).unwrap();
+        std::fs::set_permissions(&amux, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let config = home.join(".config/amux");
+        std::fs::create_dir_all(&config).unwrap();
+        let settings = json!({"decide": {"listen": format!("127.0.0.1:{port}"), "hooks": hooks}});
+        std::fs::write(config.join("settings.json"), settings.to_string()).unwrap();
+        Env { root, home, tmpdir, bin, port }
+    }
+
+    fn set_panes(&self, panes: &[&str]) {
+        std::fs::write(self.bin.join("panes"), panes.join("\n")).unwrap();
+    }
+
+    fn calls(&self) -> String {
+        std::fs::read_to_string(self.bin.join("calls.log")).unwrap_or_default()
+    }
+
+    fn socket(&self) -> PathBuf {
+        let uid = unsafe { libc::getuid() };
+        self.tmpdir.join(format!("amux-{uid}")).join("decide.sock")
+    }
+
+    fn db(&self) -> PathBuf {
+        self.home.join(".local/state/amux/decide.db")
+    }
+
+    fn command(&self) -> Command {
+        let path = format!("{}:{}", self.bin.display(), std::env::var("PATH").unwrap());
+        let mut c = Command::new(BIN);
+        c.env("HOME", &self.home)
+            .env("TMUX_TMPDIR", &self.tmpdir)
+            .env("PATH", path)
+            .env_remove("TMUX_PANE");
+        c
+    }
+
+    fn start(&self) -> Server {
+        let child = self.command().arg("serve").spawn().expect("spawn amux-decide serve");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while UnixStream::connect(self.socket()).is_err()
+            || TcpStream::connect(("127.0.0.1", self.port)).is_err()
+        {
+            assert!(Instant::now() < deadline, "server did not listen");
+            thread::sleep(Duration::from_millis(10));
+        }
+        Server { child }
+    }
+
+    fn ask(&self, pane: &str, args: &[&str]) -> Output {
+        let mut c = self.command();
+        c.env("TMUX_PANE", pane).arg("ask").args(args);
+        c.output().unwrap()
+    }
+
+    fn ask_id(&self, pane: &str, args: &[&str]) -> i64 {
+        let out = self.ask(pane, args);
+        assert!(out.status.success(), "ask failed: {}", String::from_utf8_lossy(&out.stderr));
+        let v: Value = serde_json::from_slice(&out.stdout).expect("ask prints JSON");
+        v["id"].as_i64().expect("ask prints an id")
+    }
+
+    fn http(&self, method: &str, path: &str, body: Option<&Value>) -> (u16, String) {
+        let host = format!("127.0.0.1:{}", self.port);
+        self.http_raw(method, path, &host, body.map(|b| ("application/json", b.to_string())))
+    }
+
+    fn http_raw(&self, method: &str, path: &str, host: &str, body: Option<(&str, String)>) -> (u16, String) {
+        let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
+        match body {
+            Some((ct, b)) => req.push_str(&format!("Content-Type: {ct}\r\nContent-Length: {}\r\n\r\n{b}", b.len())),
+            None => req.push_str("\r\n"),
+        }
+        s.write_all(req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).unwrap();
+        let status = resp.split(' ').nth(1).unwrap().parse().unwrap();
+        let body = resp.split_once("\r\n\r\n").map(|x| x.1.to_string()).unwrap_or_default();
+        (status, body)
+    }
+
+    fn decisions(&self) -> Vec<Value> {
+        let (status, body) = self.http("GET", "/api/decisions", None);
+        assert_eq!(status, 200);
+        let v: Value = serde_json::from_str(&body).unwrap();
+        v.as_array().expect("decisions is an array").clone()
+    }
+
+    fn decision(&self, id: i64) -> Value {
+        self.decisions().into_iter().find(|d| d["id"] == id).expect("decision listed")
+    }
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+struct Server {
+    child: Child,
+}
+
+impl Server {
+    fn stop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn wait_until(what: &str, mut f: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !f() {
+        assert!(Instant::now() < deadline, "timed out waiting: {what}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+const CARD: &[&str] = &[
+    "--question", "どちらの案で進める？",
+    "--context", "Issue #12 の実装中。DB の置き場で迷っている",
+    "--option", "A案",
+    "--option", "B案",
+    "--recommended", "B案",
+];
+
+#[test]
+fn ask_returns_an_id_and_the_card_waits_for_ai() {
+    let env = Env::new("ask", &[]);
+    let _server = env.start();
+    let id = env.ask_id("%12", CARD);
+    let d = env.decision(id);
+    assert_eq!(d["state"], "ai");
+    assert_eq!(d["pane"], "%12");
+    assert_eq!(d["question"], "どちらの案で進める？");
+    assert_eq!(d["options"], json!(["A案", "B案"]));
+    assert_eq!(d["recommended"], "B案");
+}
+
+#[test]
+fn ask_without_a_pane_is_refused() {
+    let env = Env::new("nopane", &[]);
+    let _server = env.start();
+    let out = env.command().arg("ask").args(CARD).output().unwrap();
+    assert!(!out.status.success(), "ask outside a pane must fail");
+    assert!(env.decisions().is_empty());
+}
+
+#[test]
+fn first_answer_wins_and_later_ones_get_409() {
+    let env = Env::new("first", &[]);
+    env.set_panes(&["%12"]);
+    let _server = env.start();
+    let id = env.ask_id("%12", CARD);
+    let path = format!("/api/decisions/{id}/answer");
+    let (status, _) = env.http("POST", &path, Some(&json!({"option": "B案", "comment": "DB は分ける", "by": "muse"})));
+    assert_eq!(status, 200);
+    let (status, _) = env.http("POST", &path, Some(&json!({"option": "A案", "by": "human"})));
+    assert_eq!(status, 409);
+    let d = env.decision(id);
+    assert_eq!(d["state"], "answered");
+    assert_eq!(d["answer"], "B案");
+    assert_eq!(d["answered_by"], "muse");
+}
+
+#[test]
+fn an_option_not_on_the_card_is_refused() {
+    let env = Env::new("badopt", &[]);
+    let _server = env.start();
+    let id = env.ask_id("%12", CARD);
+    let (status, _) = env.http("POST", &format!("/api/decisions/{id}/answer"), Some(&json!({"option": "C案", "by": "human"})));
+    assert_eq!(status, 400);
+    assert_eq!(env.decision(id)["state"], "ai");
+}
+
+#[test]
+fn muse_hands_a_card_to_the_human_and_it_lists_first() {
+    let env = Env::new("human", &[]);
+    let _server = env.start();
+    let first = env.ask_id("%12", CARD);
+    let second = env.ask_id("%13", CARD);
+    let (status, _) = env.http("POST", &format!("/api/decisions/{second}/human"), Some(&json!({})));
+    assert_eq!(status, 200);
+    let list = env.decisions();
+    assert_eq!(list[0]["id"], second);
+    assert_eq!(list[0]["state"], "human");
+    assert_eq!(list[1]["id"], first);
+    assert_eq!(list[1]["state"], "ai");
+}
+
+#[test]
+fn the_answer_is_typed_into_the_pane_that_asked() {
+    let env = Env::new("deliver", &[]);
+    env.set_panes(&["%12"]);
+    let _server = env.start();
+    let id = env.ask_id("%12", CARD);
+    env.http("POST", &format!("/api/decisions/{id}/answer"), Some(&json!({"option": "B案", "comment": "DB は分ける", "by": "human"})));
+    wait_until("delivered_at is set", || !env.decision(id)["delivered_at"].is_null());
+    let calls = env.calls();
+    assert!(
+        calls.contains(&format!("send-keys -t %12 -l 判断 #{id}: B案（human）。コメント: DB は分ける")),
+        "answer text sent literally: {calls}"
+    );
+    assert!(calls.contains("send-keys -t %12 Enter"), "Enter sent separately: {calls}");
+}
+
+#[test]
+fn an_answer_for_a_closed_pane_is_kept_undelivered() {
+    let env = Env::new("closed", &[]);
+    env.set_panes(&[]);
+    let _server = env.start();
+    let id = env.ask_id("%12", CARD);
+    env.http("POST", &format!("/api/decisions/{id}/answer"), Some(&json!({"option": "A案", "by": "human"})));
+    wait_until("pane was looked up", || env.calls().contains("display"));
+    thread::sleep(Duration::from_millis(200));
+    assert!(!env.calls().contains("send-keys"), "nothing typed into a closed pane: {}", env.calls());
+    let d = env.decision(id);
+    assert_eq!(d["state"], "answered");
+    assert!(d["delivered_at"].is_null());
+}
+
+#[test]
+fn restart_keeps_cards_and_delivers_only_what_was_not_delivered() {
+    let env = Env::new("restart", &[]);
+    env.set_panes(&[]);
+    let mut server = env.start();
+    let id = env.ask_id("%12", CARD);
+    env.http("POST", &format!("/api/decisions/{id}/answer"), Some(&json!({"option": "A案", "by": "human"})));
+    wait_until("pane was looked up", || env.calls().contains("display"));
+    server.stop();
+    assert!(env.db().exists(), "decide.db is written");
+
+    env.set_panes(&["%12"]);
+    let mut server = env.start();
+    wait_until("delivered after restart", || env.calls().contains("send-keys -t %12 -l"));
+    wait_until("delivered_at is set", || !env.decision(id)["delivered_at"].is_null());
+    server.stop();
+
+    let sent = env.calls().matches("send-keys -t %12 -l").count();
+    let _server = env.start();
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(env.calls().matches("send-keys -t %12 -l").count(), sent, "not delivered twice");
+}
+
+#[test]
+fn a_new_card_is_posted_to_the_hooks() {
+    let hook = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://127.0.0.1:{}/hook", hook.local_addr().unwrap().port());
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let (s, _) = hook.accept().unwrap();
+        let mut reader = BufReader::new(s.try_clone().unwrap());
+        let mut len = 0;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                len = v.trim().parse().unwrap();
+            }
+            if line == "\r\n" {
+                break;
+            }
+        }
+        let mut body = vec![0; len];
+        reader.read_exact(&mut body).unwrap();
+        (&s).write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").unwrap();
+        tx.send(String::from_utf8(body).unwrap()).unwrap();
+    });
+    let env = Env::new("hook", &[url]);
+    let _server = env.start();
+    let id = env.ask_id("%12", CARD);
+    let body: Value = serde_json::from_str(&rx.recv_timeout(Duration::from_secs(5)).expect("hook called")).unwrap();
+    assert_eq!(body["id"], id);
+    assert_eq!(body["question"], "どちらの案で進める？");
+    assert_eq!(body["url"], format!("http://127.0.0.1:{}/api/decisions/{id}", env.port));
+}
+
+#[test]
+fn the_phone_page_is_served() {
+    let env = Env::new("page", &[]);
+    let _server = env.start();
+    let (status, body) = env.http("GET", "/", None);
+    assert_eq!(status, 200);
+    assert!(body.contains("<html"), "an HTML page: {body}");
+}
+
+#[test]
+fn a_foreign_host_is_refused() {
+    let env = Env::new("host", &[]);
+    let _server = env.start();
+    let (status, _) = env.http_raw("GET", "/api/decisions", "evil.example:8790", None);
+    assert_eq!(status, 403);
+}
+
+#[test]
+fn a_post_that_is_not_json_is_refused() {
+    let env = Env::new("form", &[]);
+    let _server = env.start();
+    let id = env.ask_id("%12", CARD);
+    let host = format!("127.0.0.1:{}", env.port);
+    let (status, _) = env.http_raw(
+        "POST",
+        &format!("/api/decisions/{id}/answer"),
+        &host,
+        Some(("text/plain", json!({"option": "A案", "by": "human"}).to_string())),
+    );
+    assert_eq!(status, 415);
+    assert_eq!(env.decision(id)["state"], "ai");
+}
