@@ -130,18 +130,18 @@ has_pair()
 
 cat >"$CONF/schedules.json" <<'EOF'
 {"schedules": [
- {"name": "既定", "enabled": true, "projects": ["proj"],
+ {"name": "既定", "projects": ["proj"],
   "trigger": {"every": "2s"}, "prompt": "p-default"},
- {"name": "opus", "enabled": true, "projects": ["proj"], "agent": "claude",
+ {"name": "opus", "projects": ["proj"], "agent": "claude",
   "model": "opus", "trigger": {"every": "2s"}, "prompt": "p-claude"},
- {"name": "codex", "enabled": true, "projects": ["proj"], "agent": "codex",
+ {"name": "codex", "projects": ["proj"], "agent": "codex",
   "model": "codex-model-a", "trigger": {"every": "2s"}, "prompt": "p-codex"},
- {"name": "pi", "enabled": true, "projects": ["proj"], "agent": "pi",
+ {"name": "pi", "projects": ["proj"], "agent": "pi",
   "model": "prov-b/pi-model-two", "trigger": {"every": "2s"},
   "prompt": "p-pi"},
- {"name": "pi 既定", "enabled": true, "projects": ["proj"], "agent": "pi",
+ {"name": "pi 既定", "projects": ["proj"], "agent": "pi",
   "trigger": {"every": "2s"}, "prompt": "p-pi-default"},
- {"name": "使えない", "enabled": true, "projects": ["proj"],
+ {"name": "使えない", "projects": ["proj"],
   "agent": "dsh-tui", "trigger": {"every": "2s"}, "prompt": "p-dsh"}
 ]}
 EOF
@@ -186,7 +186,7 @@ grep -lqx p-dsh "$HOME"/args-* 2>/dev/null && fail "a dsh-tui schedule ran"
 # this project's row. Turn the schedules off first so no more runs start.
 cat >"$CONF/schedules.json" <<'EOF'
 {"schedules": [
- {"name": "夜の点検", "enabled": false, "projects": [], "agent": "codex",
+ {"name": "夜の点検", "projects": [], "agent": "codex",
   "model": "codex-model-a", "trigger": {"daily": "08:00"}, "prompt": "x"}
 ]}
 EOF

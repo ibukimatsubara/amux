@@ -158,7 +158,6 @@ cat >"$CONF/schedules.json" <<'EOF'
   "schedules": [
     {
       "name": "夜の点検",
-      "enabled": false,
       "projects": ["other"],
       "trigger": {"daily": "08:00"},
       "prompt": "一行目\n\"引用\" と \\ を含む"
@@ -203,8 +202,10 @@ wait_for 'screen | grep -q "proj2"' "プロジェクト does not list the projec
 screen | grep -q "テーマ" && fail "the theme row is still shown on プロジェクト"
 keys j
 wait_for 'screen | grep -q "夜の点検"' "スケジュール does not list the schedules"
-screen | grep "夜の点検" | grep -q "OFF" || fail "the schedule does not show OFF"
-screen | grep -Eq "OFF +夜の点検" || fail "OFF is not at the start of the schedule row"
+screen | grep "夜の点検" | grep -Eq "ON|OFF" &&
+	fail "the schedule row still shows an ON/OFF of the whole schedule"
+screen | grep "夜の点検" | grep -q "other" ||
+	fail "the schedule row does not show the projects it is on in"
 screen | grep "夜の点検" | grep -q "08:00" || fail "the schedule does not show its trigger"
 keys j
 wait_for '! screen | grep -q "夜の点検"' "j on スケジュール does not move to スニペット"
@@ -272,27 +273,28 @@ wait_for '! $INNER has-session -t proj2 2>/dev/null' "y did not close proj2's se
 wait_for '! tabs | grep -q "proj2"' "proj2 is still on the project row"
 projects | grep -q "proj2" && fail "proj2 is still registered in amux-todo"
 
-# Enter on a schedule turns it on and keeps the rest of the file.
+# Enter on the schedule's own row changes nothing: a schedule is turned on
+# and off only per project.
 keys h j l Enter
-wait_for 'screen | grep "夜の点検" | grep -q "ON"' "Enter does not show the schedule ON"
-screen | grep -Eq "ON +夜の点検" || fail "ON is not at the start of the schedule row"
-wait_for '[ "$(jq_ "$CONF/schedules.json" "j[\"schedules\"][0][\"enabled\"]")" = True ]' \
-	"the schedule is not saved as enabled"
-[ "$(jq_ "$CONF/schedules.json" 'j["schedules"][0]["prompt"]')" = "$PROMPT" ] ||
-	fail "saving changed the schedule's prompt"
+sleep 0.5
+screen | grep "夜の点検" | grep -Eq "ON|OFF" &&
+	fail "Enter on the schedule row turned the whole schedule on or off"
+[ "$(jq_ "$CONF/schedules.json" '"enabled" in j["schedules"][0]')" = False ] ||
+	fail "Enter on the schedule row saved an enabled"
 
 # The row under the schedule is this session's project, proj: OFF while proj
 # is not in projects. Enter adds proj, Enter again takes it out; a project
-# name that is not registered stays, and so does the schedule's own ON.
+# name that is not registered stays.
 screen | grep -Eq "OFF +proj( |$)" ||
 	fail "the schedule has no OFF row for this session's project"
 keys j Enter
 wait_for 'screen | grep -Eq "ON +proj( |$)"' "Enter does not show the schedule ON for proj"
 wait_for '[ "$(schedule_projects)" = other,proj ]' \
 	"proj is not saved to the schedule's projects"
-screen | grep -Eq "ON +夜の点検" || fail "turning proj on turned the schedule off"
-[ "$(jq_ "$CONF/schedules.json" 'j["schedules"][0]["enabled"]')" = True ] ||
-	fail "turning proj on changed the schedule's enabled"
+screen | grep "夜の点検" | grep -q "other, proj" ||
+	fail "the schedule row does not show proj among its projects"
+[ "$(jq_ "$CONF/schedules.json" '"enabled" in j["schedules"][0]')" = False ] ||
+	fail "turning proj on saved an enabled"
 [ "$(jq_ "$CONF/schedules.json" 'j["schedules"][0]["prompt"]')" = "$PROMPT" ] ||
 	fail "saving proj changed the schedule's prompt"
 keys Enter
