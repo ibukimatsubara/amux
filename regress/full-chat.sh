@@ -106,16 +106,17 @@ wait_for '[ -f "$HOME/claude-input" ]' "f did not start claude"
 [ "$($INNER display -p -t proj '#{@card_kind} #{@card_id}')" = "todo $ID" ] ||
 	fail "f did not open the TODO's window"
 wait_for '[ "$(width)" -eq 120 ]' "f did not give the window the whole width ($(width))"
-$OUTER capture-pane -pt outer | grep -q "fix the bug" &&
+$OUTER capture-pane -pt outer | grep -q "承認済み" &&
 	fail "the board is still shown"
 last_line | grep -q "shell" || fail "the status row is gone: $(last_line)"
+$OUTER capture-pane -pt outer | head -1 | grep -q "amux v" || fail "the header row is gone"
 keys -l "wide"
 keys Enter
 wait_for 'grep -q wide "$HOME/claude-input"' "keys do not reach claude after f"
 
 keys C-]
 wait_for '[ "$(width)" -eq "$SPLIT" ]' "C-] did not bring the board back ($(width))"
-wait_for '$OUTER capture-pane -pt outer | grep -q "fix the bug"' "the board is not shown after C-]"
+wait_for '$OUTER capture-pane -pt outer | grep -q "承認済み"' "the board is not shown after C-]"
 
 # Enter on the same card goes into its window beside the board.
 keys Enter
