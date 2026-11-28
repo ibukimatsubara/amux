@@ -202,7 +202,6 @@ static int	todo_project_cmp(struct todo_project *, struct todo_project *);
 static void	todo_schedule_retry(void);
 static void	todo_disconnect(void);
 static void	todo_clear(void);
-static u_int	todo_column_count(struct session *, u_int);
 static void	todo_sel_save(struct client *);
 static void
 todo_sel_follow(struct client *c);
@@ -461,7 +460,7 @@ todo_ensure_home(void)
 	return (s);
 }
 
-static u_int
+u_int
 todo_column_count(struct session *s, u_int column)
 {
 	struct todo_project	*p;
@@ -485,18 +484,6 @@ todo_column_count(struct session *s, u_int column)
 	return (todo_items_count(&p->todos));
 }
 
-u_int
-todo_max_count(struct session *s)
-{
-	u_int	i, count, max = 0;
-
-	for (i = 0; i < TODO_COLUMNS; i++) {
-		count = todo_column_count(s, i);
-		if (count > max)
-			max = count;
-	}
-	return (max);
-}
 
 int
 todo_project_id(struct session *s, int64_t *project_id)
@@ -638,58 +625,61 @@ todo_follow_selection(struct client *c)
 }
 
 /*
- * Move the first visible card so that the selected card is on screen, keeping
- * the list within its bounds. The offset belongs to the client, like the
- * selection.
+ * Move the first visible card of a column so that, when follow is set, the
+ * selected card is on screen, keeping the list within its bounds. Each column
+ * scrolls on its own; the offsets belong to the client, like the selection.
  */
 void
-todo_clamp_offset(struct client *c, struct session *s, u_int count,
-    u_int visible)
+todo_clamp_offset(struct client *c, struct session *s, u_int column,
+    u_int count, u_int visible, int follow)
 {
-	u_int	height, i, used;
+	u_int	*offset = &c->todo_offset[column];
+	u_int	 height, i, used;
 
 	if (visible == 0 || count == 0) {
-		c->todo_offset = 0;
+		*offset = 0;
 		return;
 	}
-	if (c->todo_row >= count)
-		c->todo_row = count - 1;
-	if (c->todo_offset >= count)
-		c->todo_offset = count - 1;
-	if (c->todo_row < c->todo_offset)
-		c->todo_offset = c->todo_row;
-	while (c->todo_offset < c->todo_row) {
-		used = 0;
-		for (i = c->todo_offset; i <= c->todo_row; i++) {
-			used += todo_card_block_height(c, s, i);
-			if (i + 1 == count && used != 0)
-				used--;
-			if (used > visible)
+	if (*offset >= count)
+		*offset = count - 1;
+	if (follow) {
+		if (c->todo_row >= count)
+			c->todo_row = count - 1;
+		if (c->todo_row < *offset)
+			*offset = c->todo_row;
+		while (*offset < c->todo_row) {
+			used = 0;
+			for (i = *offset; i <= c->todo_row; i++) {
+				used += todo_card_height(c, s, column, i);
+				if (i + 1 == count && used != 0)
+					used--;
+				if (used > visible)
+					break;
+			}
+			if (used <= visible)
 				break;
+			(*offset)++;
 		}
-		if (used <= visible)
-			break;
-		c->todo_offset++;
 	}
 
 	/* The list got shorter; bring it back up while it all fits. */
-	if (c->todo_offset == 0)
+	if (*offset == 0)
 		return;
 	used = 0;
-	for (i = c->todo_offset; i < count; i++) {
-		used += todo_card_block_height(c, s, i);
+	for (i = *offset; i < count; i++) {
+		used += todo_card_height(c, s, column, i);
 		if (i + 1 == count && used != 0)
 			used--;
 		/* Too tall to move back; skip the rest of the tail. */
 		if (used > visible)
 			return;
 	}
-	while (c->todo_offset > 0) {
-		height = todo_card_block_height(c, s, c->todo_offset - 1);
+	while (*offset > 0) {
+		height = todo_card_height(c, s, column, *offset - 1);
 		if (used + height > visible)
 			break;
 		used += height;
-		c->todo_offset--;
+		(*offset)--;
 	}
 }
 
@@ -2097,9 +2087,10 @@ todo_move(struct client *c, int dcolumn, int drow)
 			column++;
 	} else if (dcolumn == TODO_COLUMNS)
 		column = (column + 1) % TODO_COLUMNS;
+	/* A column keeps its scroll; start from its first card on screen. */
 	if (column != c->todo_column) {
 		c->todo_column = column;
-		c->todo_row = 0;
+		c->todo_row = c->todo_offset[column];
 	}
 
 	count = todo_column_count(c->session, column);
@@ -2271,6 +2262,8 @@ todo_session_changed(__unused const char *name, struct event_payload *ep,
 	c->todo_sel_set = 0;
 	c->todo_touched = 0;
 	c->todo_quick_set = 0;
+	/* Another board: its columns start at the top. */
+	memset(c->todo_offset, 0, sizeof c->todo_offset);
 	/* Settings are not per project: taking one off keeps them open. */
 	if (c->todo_mode != TODO_MODE_SETTINGS)
 		c->todo_mode = TODO_MODE_BOARD;

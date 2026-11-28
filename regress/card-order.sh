@@ -339,7 +339,11 @@ $INNER kill-window -t "$WA" || exit 1
 $TEST_AMUX_TODO set "$E" done >/dev/null || fail "set failed"
 wait_for '[ "$(order)" = "delta alpha epsilon gamma beta" ]' \
 	"alpha did not leave the top: $(order)"
+# Wait for the old server to exit, or the new session can reach it while it
+# is shutting down and fail with "server exited unexpectedly".
+OUTER_PID=$($OUTER display-message -p '#{pid}')
 $OUTER kill-server
+wait_for '! kill -0 "$OUTER_PID" 2>/dev/null' "the outer server did not exit"
 $OUTER new-session -d -s outer -x 160 -y 30 "$INNER attach -t proj" || exit 1
 $OUTER set -g status off || exit 1
 wait_for 'screen | grep -q "承認済み"' "the board is not shown in a new terminal"

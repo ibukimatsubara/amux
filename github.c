@@ -578,6 +578,12 @@ github_update(int64_t project_id, const char *repo, const char *login,
 			c->head = json_decode_string(value);
 		if (json_find_number(node, "comments", &n, NULL) == 0)
 			c->comments = n;
+		if (c->is_pr && old != NULL &&
+		    c->state != NULL && strcmp(c->state, "decision") == 0 &&
+		    (old->state == NULL ||
+		    strcmp(old->state, "decision") != 0))
+			todo_api_notify_review_decision(project_id, c->number,
+			    c->title);
 		TAILQ_INSERT_TAIL(&cards, c, entry);
 	}
 
