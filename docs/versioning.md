@@ -45,7 +45,12 @@ Release の本文は、`CHANGELOG.md` のそのバージョンの節になる。
 - `CHANGELOG.md` にそのバージョンの節がない。
 - ビルドが通らない。
 
-失敗したら、直して master にマージし、タグを打ち直す（`git push origin :refs/tags/v0.1.0` で消してから打つ）。
+失敗したら、直して master にマージし、タグを消してから打ち直す。
+
+```sh
+git push origin :refs/tags/v0.1.0
+git tag -d v0.1.0
+```
 
 `amux -V` は `amux 0.1.0 (tmux next-3.9)` のように、amux のバージョンと元にした tmux のバージョンを出す。
 `#{version}` と `TERM_PROGRAM_VERSION` は tmux のバージョンのままにしている。

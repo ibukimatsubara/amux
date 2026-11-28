@@ -10,12 +10,14 @@ TERM=screen
 TMUX="$TEST_TMUX -Ltest$$ -f/dev/null"
 trap '$TMUX kill-server 2>/dev/null' 0
 
+amux_version=$(sed -n 's/^AMUX_VERSION=//p' ../configure.ac)
+tmux_version=$(sed -n 's/^AC_INIT(\[tmux\], *\(.*\))$/\1/p' ../configure.ac)
+
 out=$($TEST_TMUX -V)
-echo "$out" | grep -Eq '^amux [0-9]+\.[0-9]+\.[0-9]+ \(tmux [^)]+\)$' || {
+[ "$out" = "amux $amux_version (tmux $tmux_version)" ] || {
 	echo "amux -V printed: $out"
 	exit 1
 }
-tmux_version=$(echo "$out" | sed 's/.*(tmux \(.*\))$/\1/')
 
 $TMUX new-session -d || exit 1
 format=$($TMUX display-message -p '#{version}')

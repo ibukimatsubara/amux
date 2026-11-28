@@ -29,8 +29,10 @@ jobs:
       - name: release notes from CHANGELOG.md
         run: |
           awk -v head="## [$VERSION]" '
+            /^<!--/ { comment = 1 }
+            comment { if (/-->/) comment = 0; next }
             index($0, head) == 1 { found = 1; next }
-            found && (/^## \[/ || /^\[[^]]*\]: / || /^<!--/) { exit }
+            found && (/^## \[/ || /^\[[^]]*\]: /) { exit }
             found { print }
           ' CHANGELOG.md > notes.md
           if ! grep -q '[^[:space:]]' notes.md; then
