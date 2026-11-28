@@ -253,6 +253,7 @@ snippet_starts dsh-tui
 $TEST_AMUX_TODO add 1 "指示待ち" >/dev/null || fail "add failed"
 wait_for 'screen | grep -q "指示待ち"' "the TODO 指示待ち is not shown"
 keys k k k
+: >"$HOME/dsh-tui-args"
 snippet_starts dsh-tui
 tail -1 "$HOME/dsh-tui-args" | grep -q "^<--patch> <[^>]*> <--> <実装して> \$" ||
 	fail "dsh-tui lost its patch with the snippet: $(tail -1 "$HOME/dsh-tui-args")"
