@@ -1294,14 +1294,28 @@ todo_spawn_card_common(struct session *s, struct client *c,
 				    "You are a coding agent.\n\n%s", context);
 			}
 			break;
+		case TODO_AGENT_AGY:
+			todo_argv_add(&argv, &argc, xstrdup("agy"));
+			if (model != NULL) {
+				todo_argv_add(&argv, &argc, xstrdup("--model"));
+				todo_argv_add(&argv, &argc, xstrdup(model));
+			}
+			if (prompt != NULL) {
+				/* One argument, so a prompt starting with - is
+				 * not read as an option. */
+				xasprintf(&option, "--prompt-interactive=%s",
+				    prompt);
+				todo_argv_add(&argv, &argc, option);
+			}
+			break;
 		case TODO_AGENT_COUNT:
 			break;
 		}
 		/*
-		 * Every agent takes its first message after --, so a prompt
-		 * like "- do it" is not an option.
+		 * The other agents take their first message after --, so a
+		 * prompt like "- do it" is not an option.
 		 */
-		if (prompt != NULL && argc != 0) {
+		if (agent != TODO_AGENT_AGY && prompt != NULL && argc != 0) {
 			todo_argv_add(&argv, &argc, xstrdup("--"));
 			todo_argv_add(&argv, &argc, xstrdup(prompt));
 		}

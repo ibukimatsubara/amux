@@ -1816,6 +1816,7 @@ todo_settings_open_model(struct client *c, u_int index)
 			todo_settings_models_add(&models, &count, pi_models[i]);
 		break;
 	case TODO_AGENT_DSH_TUI:
+	case TODO_AGENT_AGY:
 	case TODO_AGENT_COUNT:
 		break;
 	}
