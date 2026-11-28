@@ -47,6 +47,7 @@ static uint64_t		 server_client_flags;
 static int		 server_exit;
 static struct event	 server_ev_accept;
 static struct event	 server_ev_tidy;
+static pid_t		 server_decide_pid = -1;
 
 struct cmd_find_state	 marked_pane;
 
@@ -260,6 +261,7 @@ server_start(struct tmuxproc *client, uint64_t flags, struct event_base *base,
 
 	server_add_accept(0);
 	todo_start();
+	server_decide_pid = todo_spawn_helper("amux-decide");
 	github_start();
 	schedule_start();
 	proc_loop(server_proc, server_loop);
@@ -267,6 +269,8 @@ server_start(struct tmuxproc *client, uint64_t flags, struct event_base *base,
 	job_kill_all();
 	prompt_save_history();
 	github_stop();
+	if (server_decide_pid != -1)
+		kill(server_decide_pid, SIGTERM);
 	todo_stop();
 
 	exit(0);
