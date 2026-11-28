@@ -1318,7 +1318,9 @@ fn fake_agent(env: &Env, name: &str, answer: &str) -> String {
     let script = if answer.is_empty() {
         "#!/bin/sh\nexit 1\n".to_string()
     } else {
-        format!("#!/bin/sh\nprintf '%s\\n' '{answer}'\n")
+        // Read the prompt like a real agent: exiting before the server has
+        // written it makes the write fail with EPIPE and the name is lost.
+        format!("#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{answer}'\n")
     };
     let file = bin.join(name);
     std::fs::write(&file, script).unwrap();
