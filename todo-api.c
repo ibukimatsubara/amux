@@ -135,7 +135,9 @@ todo_api_notify_review_decision(int64_t project_id, int64_t number,
 
 	if ((evb = evbuffer_new()) == NULL)
 		fatalx("out of memory");
-	evbuffer_add(evb, "{\"event\":\"review_decision\",\"project\":", 37);
+	evbuffer_add(evb, "{\"event\":\"review_decision\",\"server_socket\":", 43);
+	api_string(evb, socket_path);
+	evbuffer_add(evb, ",\"project\":", 11);
 	if ((p = todo_find_project(project_id)) != NULL)
 		todo_api_add_project(evb, p, 0);
 	else

@@ -2037,10 +2037,12 @@ window_ai_notify(struct session *s, struct window *w, const char *state)
 	struct evbuffer	*evb;
 	const char	*event;
 
-	if (options_get_only(w->options, "@card_kind") == NULL)
+	if (w == NULL || options_get_only(w->options, "@card_kind") == NULL)
 		return;
-	if (options_get_only(w->options, "@schedule_run") != NULL &&
-	    strcmp(options_get_string(w->options, "@schedule_run"), "1") == 0)
+	if (options_get_only(w->options, "@schedule_run") != NULL)
+		return;
+	if (options_get_only(w->options, "@ai_state") == NULL ||
+	    strcmp(options_get_string(w->options, "@ai_state"), state) != 0)
 		return;
 	if (strcmp(state, "waiting") == 0)
 		event = "session_needs_confirmation";
@@ -2048,14 +2050,19 @@ window_ai_notify(struct session *s, struct window *w, const char *state)
 		event = "session_done";
 	else
 		return;
-	wl = winlink_find_by_window(&s->windows, w);
+	if (s != NULL)
+		wl = winlink_find_by_window(&s->windows, w);
+	else
+		wl = NULL;
 	if (wl == NULL)
 		wl = TAILQ_FIRST(&w->winlinks);
 	if (wl == NULL)
 		return;
 	if ((evb = evbuffer_new()) == NULL)
 		return;
-	evbuffer_add_printf(evb, "{\"event\":\"%s\",\"session\":", event);
+	evbuffer_add_printf(evb, "{\"event\":\"%s\",\"server_socket\":", event);
+	api_string(evb, socket_path);
+	evbuffer_add(evb, ",\"session\":", 11);
 	todo_api_add_session(evb, wl, NULL);
 	evbuffer_add(evb, "}", 1);
 	server_decide_notify(evb);
