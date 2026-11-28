@@ -283,4 +283,28 @@ wait_for 'board | grep -q "third issue"' "the new push is not shown"
 [ "$(issues)" = "first issue あとで判断 second issue" ] ||
 	fail "a new push from GitHub took the Issue out of あとで判断: $(issues)"
 
+# Scrolled to the bottom, where every card shown is under あとで判断, the
+# heading is still on top of them.
+defer_todo()
+{
+	python3 - "$SOCKET" "$1" <<'PY'
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.connect(sys.argv[1])
+s.sendall((json.dumps({"op": "set_deferred", "kind": "todo", "project_id": 1,
+    "number": int(sys.argv[2]), "deferred": True}) + "\n").encode())
+s.recv(4096)
+PY
+}
+for n in 01 02 03 04 05 06 07 08 09 10 11 12 13 14; do
+	defer_todo "$(add "pad$n")" || fail "set_deferred failed"
+done
+wait_for 'board | grep -q pad14' "the padding TODOs are not shown"
+keys h
+keys j j j j j j j j j j j j j j j j j j j j
+wait_for 'board | grep -q pad01' "j did not scroll to the bottom"
+board | grep -q alpha && fail "the board is not scrolled past the other cards"
+board | grep -q '─ あとで判断 ─' ||
+	fail "the heading is gone when the list is scrolled into あとで判断"
+
 exit 0

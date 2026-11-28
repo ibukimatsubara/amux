@@ -1656,3 +1656,16 @@ fn subscriber_gets_deferred_cards_then_changes() {
         "{ev}"
     );
 }
+
+#[test]
+fn a_removed_waiting_todo_is_no_longer_deferred() {
+    let env = Env::new("deferredquick");
+    let server = env.start();
+    let mut c = server.connect();
+    let id = add_quick(&mut c, 1);
+    c.call(json!({"op": "set_deferred", "kind": "todo", "project_id": 1, "number": id, "deferred": true}));
+
+    c.call(json!({"op": "discard_waiting", "id": id}));
+    let l = c.call(json!({"op": "list_deferred"}));
+    assert_eq!(l["cards"], json!([]), "a TODO made later with the same id must not start deferred: {l}");
+}
