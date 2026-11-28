@@ -107,7 +107,7 @@ static const char *todo_messages[MSG_COUNT][LANG_COUNT] = {
 	[MSG_SET_COUNT]			= { "%u", "%u件" },
 	[MSG_SET_TITLE_LINES]		= { "Card title lines",
 					    "カードのタイトルの行数" },
-	[MSG_SET_LINES]			= { "%u lines", "%u行" },
+	[MSG_SET_LINES]			= { "%u", "%u行" },
 	[MSG_SET_SCHEDULE_AGENT]	= { "    Agent  %s",
 					    "    エージェント  %s" },
 	[MSG_SET_SCHEDULE_MODEL]	= { "    Model  %s", "    モデル  %s" },
