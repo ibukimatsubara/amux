@@ -30,7 +30,7 @@ Linux と macOS で動かしています。
 ### 必要なもの
 
 - C のビルド: C コンパイラ・make・autoconf・automake・pkg-config・bison（または yacc）・libevent 2.x・ncurses
-  - macOS（Homebrew）: `brew install autoconf automake pkg-config bison libevent ncurses`
+  - macOS（Homebrew）: `brew install autoconf automake pkg-config bison libevent ncurses utf8proc`
 - Rust（`cargo`）: TODO を持つ `amux-todo` と、GitHub を取り込む `amux-github` のビルドに使います。
 - `gh`: GitHub にログインしておきます（`gh auth status` で確かめられます）。
 - エージェントを1つ以上: `claude`（Claude Code）・`codex`・`pi`・`dsh-tui`・`agy` のどれか。
@@ -87,7 +87,7 @@ amux には tmux のプレフィックスキーがありません。
 | `q` | 画面を閉じる（デタッチ）。会話は動き続け、次に `amux` を起動すると戻る |
 
 会話の中から看板へ戻るときは `Ctrl+]`・`Ctrl+q`・`Alt+q` を押します。
-ダイアログ・設定画面を含むすべての操作は [docs/poc.md](docs/poc.md) にまとめています。
+ダイアログ・設定画面を含む詳しい操作は [docs/poc.md](docs/poc.md) にまとめています。
 
 ### エージェントから使う（CLI・MCP）
 
@@ -128,5 +128,7 @@ args = ["mcp"]
 
 ## ライセンス
 
-[COPYING](COPYING) を見てください。
+amux で足した部分は MIT です（[LICENSE](LICENSE)）。
+tmux から引き継いだ部分は tmux の ISC ライセンスです（[COPYING](COPYING)）。
+`compat/` など、冒頭に別の表示があるファイルはその表示に従います。
 tmux 本体の説明は [README](README) にあります。
