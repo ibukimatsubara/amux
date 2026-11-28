@@ -2,31 +2,15 @@
 
 wodker の看板（TODO・Issue・PR）と Claude Code を、amux の上で使うまでの手順です。
 
-## 要るもの
-
-- C のビルド: autoconf・automake・pkg-config・bison（または yacc）・libevent・ncurses
-  - macOS は `brew install autoconf automake pkg-config bison libevent ncurses`
-- Rust（`cargo`）
-- `gh`（GitHub にログイン済み。`gh auth status` で確かめる）
-- `claude`（Claude Code。TODO から開くときに使う）
-
 ## ビルドと配置
 
-```sh
-sh autogen.sh && ./configure && make
-# macOS（Homebrew）では次のように configure する
-# PKG_CONFIG_PATH=$(brew --prefix libevent)/lib/pkgconfig:$(brew --prefix ncurses)/lib/pkgconfig ./configure --disable-jemalloc
-(cd todo-server && cargo build --release)
-(cd github-server && cargo build --release)
-```
+必要なツールと版、ビルドと配置の手順は [build.md](build.md) にまとめています。
+`amux`・`amux-todo`・`amux-github` の3つを、`PATH` の通った同じフォルダに置きます。
 
-amux は、自分と同じフォルダか `PATH` から `amux-todo` と `amux-github` を探して起動します。
-3つを `PATH` の通った同じフォルダに置きます。
+看板を使うには、ほかに次のものが要ります。
 
-```sh
-make install                     # amux が入る
-install -m 755 todo-server/target/release/amux-todo github-server/target/release/amux-github "$(dirname "$(command -v amux)")"
-```
+- `gh`（GitHub にログイン済み。`gh auth status` で確かめる）
+- `claude`（Claude Code。TODO から開くときに使う）
 
 ## 使い方
 
