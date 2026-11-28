@@ -35,10 +35,11 @@ Linux と macOS で動かしています。
 ### ビルドと配置
 
 `install.sh` が、指定した版をソースからビルドして `~/.local/bin` に入れます。
-版は `stable`（公開から7日以上たった版）・`latest`（いちばん新しい版）・`v0.1.0` のように選べます。
+版は `latest`（いちばん新しい版）・`stable`（公開から7日以上たった版）・`v0.1.0` のように選べます。
+`stable` は、最初の Release から7日たつと選べるようになります。
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ibukimatsubara/amux/master/install.sh | sh -s -- stable
+curl -fsSL https://raw.githubusercontent.com/ibukimatsubara/amux/master/install.sh | sh -s -- latest
 ```
 
 必要なツールの版や、手でビルドする手順は [docs/build.md](docs/build.md) にあります。

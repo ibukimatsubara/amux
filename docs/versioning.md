@@ -67,7 +67,7 @@ tmux.conf やプラグインが、tmux のバージョンで分岐するため�
 | `stable` | 公開から7日以上たった、pre-release でない、いちばん新しい Release |
 
 どちらも同じ名前の git タグで、`.github/workflows/channels.yml` が付け替える。
-付け替えは、Release を公開・編集・削除したときと、毎日1回行う。
+付け替えは、release workflow が Release を作った直後と、Release を GitHub で編集・削除したときと、毎日1回行う。
 選び方は `.github/channels.sh` にある。
 
 不具合が見つかった版は、GitHub でその Release を pre-release に変える。

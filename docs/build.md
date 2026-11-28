@@ -57,9 +57,10 @@ macOS の手順は `configure` の指定（下の「ビルド」）を含めて�
 上の「必要なもの」を入れたあと、`install.sh` を使うと、ビルドと配置をまとめて行えます。
 引数には、入れる版を `latest`・`stable`・`v0.1.0` のどれかで渡します（省くと `latest`）。
 `latest` と `stable` の意味は [versioning.md](versioning.md#チャネル) にあります。
+`stable` は、最初の Release から7日たつと選べるようになります。
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ibukimatsubara/amux/master/install.sh | sh -s -- stable
+curl -fsSL https://raw.githubusercontent.com/ibukimatsubara/amux/master/install.sh | sh -s -- latest
 ```
 
 `install.sh` は、指定した版を一時フォルダに clone し、下の「ビルド」「配置」と同じ手順で3つのプログラムを `~/.local/bin` に入れます。

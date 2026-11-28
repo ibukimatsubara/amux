@@ -6,9 +6,10 @@
 
 PATH=/bin:/usr/bin
 CHANNELS=$(readlink -f ../.github/channels.sh)
-command -v jq >/dev/null || exit 0
+command -v jq >/dev/null || exit 101
 
-NOW=$(date -u -d 2026-12-20T00:00:00Z +%s)
+# 2026-12-20T00:00:00Z
+NOW=1797724800
 export NOW
 
 check() {

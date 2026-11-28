@@ -2,6 +2,7 @@ name: Channels
 
 on:
   release:
+  workflow_call:
   schedule:
     - cron: '17 0 * * *'
   workflow_dispatch:
@@ -34,7 +35,7 @@ jobs:
             if [ -n "$tag" ]; then
               git tag -f "$channel" "$tag^{commit}"
               git push origin "+refs/tags/$channel:refs/tags/$channel"
-            elif git ls-remote --exit-code --tags origin "refs/tags/$channel" >/dev/null; then
+            elif git rev-parse -q --verify "refs/tags/$channel" >/dev/null; then
               git push origin ":refs/tags/$channel"
             fi
           done < channels.txt
