@@ -6,7 +6,7 @@ amux は3つのプログラムでできています。
 |---|---|---|---|
 | `amux` | C | リポジトリのルート | 端末の画面と看板。tmux のフォーク |
 | `amux-todo` | Rust | `todo-server/` | TODO・プロジェクト・会話を `~/.local/state/amux/todo.db` に持つ |
-| `amux-github` | Rust | `github-server/` | GitHub の Issue・PR を `gh` で取り、`~/.local/state/amux/github.db` に写す |
+| `amux-github` | Rust | `github-server/` | `gh` のログイン情報で GitHub API から Issue・PR を取り、`~/.local/state/amux/github.db` に写す |
 
 `amux` は起動すると、自分と同じフォルダか `PATH` から `amux-todo` と `amux-github` を探して起動します。
 見つからないと、看板の TODO と GitHub の列が空のままになります。
@@ -100,6 +100,9 @@ install -m 755 todo-server/target/release/amux-todo \
 | `gh` 2.81 以上（`gh auth login` 済み） | `amux-github` | GitHub の列に Issue・PR が出ない。2.81 より古いと、エラーを出さずに列が空になる（Ubuntu 24.04 の apt の gh は 2.45 系） |
 | `git` | `amux-github` | プロジェクトの GitHub のリポジトリが分からない |
 | `claude`・`codex`・`pi`・`dsh-tui`・`agy` | `amux` | カードから、そのエージェントの会話を開けない。使うものだけあればよい |
+| `claude`・`codex` | `amux-todo` | 会話のタイトルが付かない。`codex` が無いと使用量も出ない |
+| `pi` | `amux` | 設定画面のモデル一覧に Pi のモデルが出ない |
+| `xdg-open`（macOS は `open`） | `amux` | カードの Issue・PR をブラウザで開けない |
 
 ## テスト
 
@@ -110,6 +113,10 @@ Rust の2つは、それぞれのフォルダで `cargo test` を実行します
 (cd todo-server && cargo test --locked)
 (cd github-server && cargo test --locked)
 ```
+
+`todo-server` のテストは、終わったあとも `amux-todo serve` のプロセスを残します。
+出力を `| grep` などのパイプにつなぐと、残ったプロセスがパイプを開いたままにするので、コマンドが終わりません。
+出力はファイルに書き出してから読んでください。
 
 `regress/` のテストは、`amux` と2つの Rust のプログラムをビルドしたあと、`regress/` で `make` を実行します。
 多くのテストが `python3` を使います。
