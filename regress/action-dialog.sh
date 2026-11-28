@@ -432,7 +432,11 @@ keys C-]
 wait_for 'board' "C-] does not go back to the board"
 
 # A card that has never opened a conversation in this server still lists its
-# past ones, kept by amux-todo.
+# past ones, kept by amux-todo. Its window is closed first, or the restarted
+# server would open it again.
+kill "$R"
+wait_for '[ "$(windows)" -eq 1 ]' "the resumed conversation did not close"
+sleep 1.5
 $OUTER kill-server
 $INNER kill-server
 wait_for '! $INNER has-session 2>/dev/null' "the server did not stop"

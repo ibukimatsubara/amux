@@ -3476,6 +3476,7 @@ int	 server_check_marked(void);
 int	 server_start(struct tmuxproc *, uint64_t, struct event_base *, int,
 	     char *);
 void	 server_update_socket(void);
+int	 server_is_exiting(void);
 void	 server_add_accept(int);
 void printflike(1, 2) server_add_message(const char *, ...);
 int	 server_create_socket(uint64_t, char **);
@@ -4574,6 +4575,8 @@ void		 todo_add(int64_t, const char *);
 void		 todo_cards_changed(int64_t, int);
 void		 todo_ai_state_changed(struct session *, struct window *,
 		     const char *);
+void		 todo_ai_state_reflect(struct session *, struct window *);
+void		 todo_open_windows_changed(void);
 struct session	*todo_project_session(int64_t);
 struct session	*todo_home_session(void);
 int		 todo_is_home(struct session *);
