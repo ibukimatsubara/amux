@@ -830,7 +830,7 @@ todo_agy_hooks(struct client *c)
 		todo_make_dir(dir);
 		root = json_parse("{}", NULL);
 	} else {
-		root = json_parse(input, NULL);
+		root = json_parse_extended(input, NULL);
 		free(input);
 		if (root == NULL)
 			goto unreadable;
