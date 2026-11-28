@@ -4,9 +4,11 @@ use serde_json::json;
 use std::io;
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 use tiny_http::{Header, Method, Request, Response, Server};
 
 const PAGE: &str = include_str!("page.html");
+const HOOK_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) fn serve(shared: Arc<Shared>, server: Server) {
     for request in server.incoming_requests() {
@@ -138,7 +140,8 @@ fn human(shared: &Arc<Shared>, request: Request, id: i64) -> io::Result<()> {
     }
 }
 
-// When a card is created, POST it once to each hook URL on its own thread.
+// Each hook gets its own thread and a deadline, so a URL that never answers does not
+// hold back the others.
 pub(crate) fn hook(shared: Arc<Shared>, id: i64) {
     if shared.hooks.is_empty() {
         return;
@@ -156,12 +159,17 @@ pub(crate) fn hook(shared: Arc<Shared>, id: i64) {
         ));
         let body = value.to_string();
         for url in &shared.hooks {
-            if let Err(err) = ureq::post(url)
-                .set("Content-Type", "application/json")
-                .send_string(&body)
-            {
-                eprintln!("amux-decide: hook {url}: {err}");
-            }
+            let url = url.clone();
+            let body = body.clone();
+            thread::spawn(move || {
+                if let Err(err) = ureq::post(&url)
+                    .timeout(HOOK_TIMEOUT)
+                    .set("Content-Type", "application/json")
+                    .send_string(&body)
+                {
+                    eprintln!("amux-decide: hook {url}: {err}");
+                }
+            });
         }
     });
 }

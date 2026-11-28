@@ -40,6 +40,7 @@ impl State {
 pub(crate) struct Decision {
     pub(crate) id: i64,
     pub(crate) pane: String,
+    pub(crate) server_pid: i64,
     pub(crate) todo_id: Option<i64>,
     pub(crate) question: String,
     pub(crate) context: String,
@@ -63,6 +64,7 @@ pub(crate) struct Shared {
 #[derive(Debug, Deserialize)]
 struct AskRequest {
     pane: String,
+    server_pid: i64,
     question: String,
     context: String,
     options: Vec<String>,
@@ -215,6 +217,7 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
         "CREATE TABLE IF NOT EXISTS decisions (
             id INTEGER PRIMARY KEY,
             pane TEXT NOT NULL,
+            server_pid INTEGER NOT NULL,
             todo_id INTEGER,
             question TEXT NOT NULL,
             context TEXT NOT NULL,
@@ -230,6 +233,10 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
         )",
     )?;
 
+    // Pick the answers to send again before HTTP starts taking requests, so that an
+    // answer arriving right after startup is not sent twice.
+    let undelivered = load_answered_undelivered(&conn)?;
+
     let http_server = tiny_http::Server::http(&config.listen)
         .map_err(|err| io::Error::other(format!("listen {}: {err}", config.listen)))?;
 
@@ -241,7 +248,7 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
 
     {
         let shared = Arc::clone(&shared);
-        thread::spawn(move || redeliver(&shared));
+        thread::spawn(move || redeliver(&shared, undelivered));
     }
     {
         let shared = Arc::clone(&shared);
@@ -297,10 +304,11 @@ fn insert_decision(conn: &Connection, request: &AskRequest) -> rusqlite::Result<
     let options = serde_json::to_string(&request.options).expect("options serialize");
     conn.execute(
         "INSERT INTO decisions
-            (pane, todo_id, question, context, options, recommended, state, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'ai', ?7)",
+            (pane, server_pid, todo_id, question, context, options, recommended, state, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'ai', ?8)",
         params![
             request.pane,
+            request.server_pid,
             request.todo_id,
             request.question,
             request.context,
@@ -313,28 +321,29 @@ fn insert_decision(conn: &Connection, request: &AskRequest) -> rusqlite::Result<
 }
 
 fn row_to_decision(row: &rusqlite::Row) -> rusqlite::Result<Decision> {
-    let options: String = row.get(5)?;
-    let state: String = row.get(7)?;
+    let options: String = row.get(6)?;
+    let state: String = row.get(8)?;
     Ok(Decision {
         id: row.get(0)?,
         pane: row.get(1)?,
-        todo_id: row.get(2)?,
-        question: row.get(3)?,
-        context: row.get(4)?,
+        server_pid: row.get(2)?,
+        todo_id: row.get(3)?,
+        question: row.get(4)?,
+        context: row.get(5)?,
         options: serde_json::from_str(&options).unwrap_or_default(),
-        recommended: row.get(6)?,
+        recommended: row.get(7)?,
         state: State::from_db(&state),
-        answer: row.get(8)?,
-        comment: row.get(9)?,
-        answered_by: row.get(10)?,
-        created_at: row.get::<_, i64>(11)? as u64,
-        answered_at: row.get::<_, Option<i64>>(12)?.map(|value| value as u64),
-        delivered_at: row.get::<_, Option<i64>>(13)?.map(|value| value as u64),
+        answer: row.get(9)?,
+        comment: row.get(10)?,
+        answered_by: row.get(11)?,
+        created_at: row.get::<_, i64>(12)? as u64,
+        answered_at: row.get::<_, Option<i64>>(13)?.map(|value| value as u64),
+        delivered_at: row.get::<_, Option<i64>>(14)?.map(|value| value as u64),
     })
 }
 
-const SELECT_COLUMNS: &str = "id, pane, todo_id, question, context, options, recommended, \
-     state, answer, comment, answered_by, created_at, answered_at, delivered_at";
+const SELECT_COLUMNS: &str = "id, pane, server_pid, todo_id, question, context, options, \
+     recommended, state, answer, comment, answered_by, created_at, answered_at, delivered_at";
 
 pub(crate) fn load_decision(conn: &Connection, id: i64) -> rusqlite::Result<Option<Decision>> {
     let sql = format!("SELECT {SELECT_COLUMNS} FROM decisions WHERE id = ?1");
@@ -366,12 +375,7 @@ fn load_answered_undelivered(conn: &Connection) -> rusqlite::Result<Vec<i64>> {
     rows.collect()
 }
 
-// On restart, redeliver answered cards that were not delivered.
-fn redeliver(shared: &Arc<Shared>) {
-    let ids = {
-        let conn = shared.conn.lock().unwrap();
-        load_answered_undelivered(&conn).unwrap_or_default()
-    };
+fn redeliver(shared: &Arc<Shared>, ids: Vec<i64>) {
     for id in ids {
         deliver(shared, id);
     }
@@ -400,7 +404,7 @@ fn deliver(shared: &Arc<Shared>, id: i64) {
 }
 
 fn deliver_to_pane(card: &Decision) -> bool {
-    if !pane_exists(&card.pane) {
+    if !pane_is_the_asker(card) {
         return false;
     }
     let mut text = format!(
@@ -411,20 +415,23 @@ fn deliver_to_pane(card: &Decision) -> bool {
     );
     if let Some(comment) = card.comment.as_deref() {
         if !comment.is_empty() {
+            let comment = comment.replace('\r', " ").replace('\n', " ");
             text.push_str(&format!("。コメント: {comment}"));
         }
     }
     send_keys(&card.pane, &["-l", text.as_str()]) && send_keys(&card.pane, &["Enter"])
 }
 
-// Check that the window still exists; if it is closed, keep the card undelivered.
-fn pane_exists(pane: &str) -> bool {
+// A restarted amux hands out pane ids again, so the pid of the server that asked has to
+// match too; otherwise the card stays undelivered for a pane that is closed.
+fn pane_is_the_asker(card: &Decision) -> bool {
     match Command::new("amux")
-        .args(["display", "-p", "-t", pane, "#{pane_id}"])
+        .args(["display", "-p", "-t", &card.pane, "#{pane_id} #{pid}"])
         .output()
     {
         Ok(output) if output.status.success() => {
-            String::from_utf8_lossy(&output.stdout).trim() == pane
+            String::from_utf8_lossy(&output.stdout).trim()
+                == format!("{} {}", card.pane, card.server_pid)
         }
         _ => false,
     }
@@ -440,13 +447,28 @@ fn send_keys(pane: &str, extra: &[&str]) -> bool {
         .unwrap_or(false)
 }
 
-fn ask(mut args: impl Iterator<Item = String>) -> i32 {
-    let pane = match env::var("TMUX_PANE") {
-        Ok(pane) if !pane.is_empty() => pane,
-        _ => {
-            eprintln!("amux-decide: TMUX_PANE is not set");
-            return 1;
+fn asker() -> Option<(String, i64)> {
+    let pane = env::var("AMUX_PANE").ok().filter(|pane| !pane.is_empty());
+    let server_pid = env::var("AMUX")
+        .ok()
+        .and_then(|value| value.split(',').nth(1).map(str::to_string))
+        .and_then(|pid| pid.parse::<i64>().ok());
+    match (pane, server_pid) {
+        (Some(pane), Some(server_pid)) => Some((pane, server_pid)),
+        (None, _) => {
+            eprintln!("amux-decide: AMUX_PANE is not set");
+            None
         }
+        (_, None) => {
+            eprintln!("amux-decide: AMUX is not set or has no server pid");
+            None
+        }
+    }
+}
+
+fn ask(mut args: impl Iterator<Item = String>) -> i32 {
+    let Some((pane, server_pid)) = asker() else {
+        return 1;
     };
 
     let mut question = None;
@@ -481,6 +503,7 @@ fn ask(mut args: impl Iterator<Item = String>) -> i32 {
 
     let request = json!({
         "pane": pane,
+        "server_pid": server_pid,
         "question": question,
         "context": context,
         "options": options,
