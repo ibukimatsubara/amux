@@ -150,4 +150,9 @@ board | grep -q pad30 && fail "the TODO column is not scrolled"
 board | grep -q iss01 || fail "scrolling the TODO column moved 実装"
 board | grep -q iss14 && fail "scrolling the TODO column moved 実装 back up"
 
+# Back to 実装: it is still scrolled to the bottom.
+keys l
+board | grep -q iss01 || fail "coming back to 実装 lost its scroll"
+board | grep -q iss14 && fail "coming back to 実装 scrolled it to the top"
+
 exit 0
