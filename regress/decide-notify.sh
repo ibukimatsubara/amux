@@ -26,6 +26,7 @@ fi
 
 unset AMUX AMUX_PANE AMUX_BIN AMUX_TODO_ID TMUX TMUX_PANE
 DIR=$(mktemp -d /tmp/amux144.XXXX) || exit 1
+DIR=$(cd "$DIR" && pwd -P)
 TMUX_TMPDIR=$DIR
 HOME=$DIR/home
 AMUX_GITHUB_SOCKET=$DIR/github.sock
@@ -249,6 +250,17 @@ sleep 0.3
 	fail "a schedule's conversation was told"
 [ "$(told session_done True)" -eq 1 ] ||
 	fail "a schedule's conversation was told"
+
+# A window that says it is a card but not which one is not told, and the
+# server stays up.
+B=$($INNER new-window -d -P -F '#{window_id}' -t proj "exec sleep 100")
+$INNER set -w -t "$B" @card_kind todo || exit 1
+$INNER set -w -t "$B" @ai_state waiting || exit 1
+sleep 0.3
+$INNER has-session -t proj 2>/dev/null ||
+	fail "a card window without @card_id stopped the server"
+[ "$(told session_needs_confirmation True)" -eq 1 ] ||
+	fail "a card window without @card_id was told"
 
 # A global @ai_state in the config, read before there is any window, does not
 # bring the server down.
