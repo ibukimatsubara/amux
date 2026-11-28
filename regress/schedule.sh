@@ -210,25 +210,25 @@ gh()
 
 cat >"$HOME/.config/amux/schedules.json" <<'EOF'
 {"max_fix_runs": 1, "schedules": [
- {"name": "PR を自動でレビュー", "enabled": true, "projects": ["proj"],
+ {"name": "PR を自動でレビュー", "projects": ["proj"],
   "trigger": {"github": "pr_review_waiting"}, "when": {"author_trusted": true},
   "marks": "reviewing", "prompt": "review it"},
- {"name": "指摘を自動で修正", "enabled": true, "projects": ["proj"],
+ {"name": "指摘を自動で修正", "projects": ["proj"],
   "trigger": {"github": "pr_fix_waiting"}, "when": {"author_trusted": true},
   "marks": "fixing", "prompt": "fix it"},
- {"name": "Issue を自動で実装", "enabled": true, "projects": ["proj"],
+ {"name": "Issue を自動で実装", "projects": ["proj"],
   "trigger": {"github": "issue_opened"}, "when": {"assignee_me": true},
   "marks": "implementing", "prompt": "build it"},
- {"name": "返答のあとに", "enabled": true, "projects": ["proj"],
+ {"name": "返答のあとに", "projects": ["proj"],
   "trigger": {"hook": "replied"}, "prompt": "after reply"},
- {"name": "落ちる", "enabled": true, "projects": ["proj"],
+ {"name": "落ちる", "projects": ["proj"],
   "trigger": {"github": "pr_review_waiting"}, "when": {"labels": ["crash"]},
   "marks": "reviewing", "prompt": "crash"},
- {"name": "コメントで", "enabled": true, "projects": ["proj"],
+ {"name": "コメントで", "projects": ["proj"],
   "trigger": {"github": "issue_commented"}, "prompt": "on comment"},
- {"name": "条件なし", "enabled": true, "projects": ["proj"],
+ {"name": "条件なし", "projects": ["proj"],
   "trigger": {"github": "pr_ci_failed"}, "prompt": "nowhen"},
- {"name": "動いていない", "enabled": false, "projects": ["proj"],
+ {"name": "動いていない", "projects": [],
   "trigger": {"github": "pr_review_waiting"}, "prompt": "never"}
 ]}
 EOF
@@ -253,7 +253,7 @@ wait_for 'prompts | grep -q "^review it$"' "the review schedule did not start Cl
 prompts | grep -q "PR #11" || fail "the prompt does not say which PR it is for"
 [ "$(card_windows pr 11)" -eq 1 ] || fail "the review did not open a conversation on the PR"
 wait_for 'below "#11" 2 | grep -q "○レビュー中"' "the PR does not show レビュー中"
-prompts | grep -q "^never$" && fail "a disabled schedule ran"
+prompts | grep -q "^never$" && fail "a schedule with no projects ran"
 
 # A PR by an untrusted author does not start it.
 cards "$(gh 10 pr "Old pr" review review_waiting me true ""),$(gh 11 pr "New pr" review review_waiting me true ""),$(gh 12 pr "Outside pr" review review_waiting stranger false "" | sed 's/"assignees"/"ci":"failure","assignees"/')"
@@ -326,7 +326,7 @@ wait_for 'below "#40" 2 | grep -q "!レビュー失敗"' "a review without a ver
 # A time schedule makes a TODO card for each run and opens it there.
 cat >"$HOME/.config/amux/schedules.json" <<'EOF'
 {"schedules": [
- {"name": "毎回の点検", "enabled": true, "projects": ["proj"],
+ {"name": "毎回の点検", "projects": ["proj"],
   "trigger": {"every": "2s"}, "prompt": "\u30c1\u30a7\u30c3\u30af\nnow"}
 ]}
 EOF
@@ -335,16 +335,17 @@ wait_for 'screen | grep -q "毎回の点検"' "the time schedule did not make a 
 wait_for 'prompts | grep -q "^チェック$"' "the time schedule did not decode \\u in its prompt"
 prompts | grep -q "^now$" || fail "the time schedule did not decode \\n in its prompt"
 
-# With no schedules.json, amux writes the six default schedules, all off.
+# With no schedules.json, amux writes the six default schedules, on in no
+# project and with no ON/OFF of their own.
 $INNER kill-server
 rm -f "$HOME/.config/amux/schedules.json"
 $INNER new-session -d -s main -x 170 -y 30 "exec sleep 100" || exit 1
 wait_for '[ -f "$HOME/.config/amux/schedules.json" ]' "the default schedules.json was not written"
-python3 - "$HOME/.config/amux/schedules.json" <<'EOF' || fail "the default schedules are not six and all off"
+python3 - "$HOME/.config/amux/schedules.json" <<'EOF' || fail "the default schedules are not six, in no project, with no enabled"
 import json, sys
 s = json.load(open(sys.argv[1]))["schedules"]
 assert len(s) == 6, len(s)
-assert all(x["enabled"] is False for x in s), s
+assert all(x["projects"] == [] and "enabled" not in x for x in s), s
 EOF
 
 exit 0

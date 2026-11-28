@@ -110,9 +110,11 @@ static const char *todo_messages[MSG_COUNT][LANG_COUNT] = {
 	[MSG_SET_LINES]			= { "%u lines", "%u行" },
 	[MSG_SET_SCHEDULE_AGENT]	= { "    Agent  %s",
 					    "    エージェント  %s" },
-	[MSG_SET_SCHEDULE_MODEL_DEFAULT] = { "    Model  default",
-					    "    モデル  既定" },
 	[MSG_SET_SCHEDULE_MODEL]	= { "    Model  %s", "    モデル  %s" },
+	[MSG_SET_SCHEDULE_PROMPT]	= { "    Prompt  %s",
+					    "    依頼文  %s" },
+	[MSG_SET_SCHEDULE_AGENT_SET]	= { "Set by dsh-tui",
+					    "dsh-tui の設定どおり" },
 	[MSG_SET_REMOVE_PROMPT]		= { "%s: remove from the list? Its "
 					    "conversations close too (y/n) ",
 					    "%s を一覧から外す？ 会話も"

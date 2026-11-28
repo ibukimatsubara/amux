@@ -41,6 +41,9 @@ todo_codex_hook_found(struct json_node *event, const char *marker);
 static void
 todo_codex_hook_add(struct json_node *event, const char *command);
 static void	todo_codex_hooks(struct client *);
+static void	todo_agy_hooks(struct client *);
+static char	*todo_agy_session_start(const char *);
+static void	todo_agy_hook_add(struct json_node *);
 static char	*todo_pi_extension(void);
 static char	*todo_dsh_tui_patch(void);
 static int	todo_write_if_changed(const char *, const char *);
@@ -52,6 +55,169 @@ static void
 todo_codex_option(char **option, const char *escaped);
 static char	*todo_helper_path(const char *);
 static void	todo_login_shell_argv(const char *, u_int *, char ***);
+static u_int	todo_claude_listed_models(const struct todo_model **);
+static u_int	todo_claude_efforts(const char *, const char ***);
+static u_int	todo_pi_efforts(const char *, const char ***);
+static u_int	todo_agy_efforts(const char *, const char ***);
+static void	todo_agent_options(char ***, u_int *, enum todo_agent,
+		    const char *, const char *);
+
+/* The models Claude Code's /model screen names, in its order. */
+static const struct todo_model todo_claude_named_models[] = {
+	{ "opus", "Opus",
+	  "Opus 5.5 · Best for everyday, complex tasks" },
+	{ "fable", "Fable",
+	  "Fable 5.2 · Most capable for your hardest and longest-running "
+	  "tasks" },
+	{ "sonnet", "Sonnet", "Sonnet 5.5 · Efficient for routine tasks" },
+	{ "haiku", "Haiku", "Haiku 5.5 · Fastest for quick answers" }
+};
+
+static const char *todo_claude_effort_names[] =
+    { "low", "medium", "high", "xhigh", "max" };
+
+static const char *todo_pi_effort_names[] =
+    { "off", "minimal", "low", "medium", "high", "xhigh", "max" };
+
+static const char *todo_agy_effort_names[] =
+    { "low", "medium", "high", "xhigh", "max" };
+
+const struct todo_agent_info todo_agents[TODO_AGENT_COUNT] = {
+	{
+		.model_option = "--model",
+		.effort_option = "--effort",
+		.effort_prefix = "",
+		.effort_suffix = "",
+		.named = todo_claude_named_models,
+		.nnamed = nitems(todo_claude_named_models),
+		.listed = todo_claude_listed_models,
+		.efforts = todo_claude_efforts
+	},
+	{
+		.model_option = "-m",
+		.effort_option = "-c",
+		.effort_prefix = "model_reasoning_effort=\"",
+		.effort_suffix = "\"",
+		.listed = schedule_codex_models,
+		.efforts = schedule_codex_efforts
+	},
+	{
+		.model_option = "--model",
+		.effort_option = "--thinking",
+		.effort_prefix = "",
+		.effort_suffix = "",
+		.listed = schedule_pi_models,
+		.efforts = todo_pi_efforts
+	},
+	{
+		.listed = NULL,
+		.efforts = NULL
+	},
+	{
+		.model_option = "--model",
+		.effort_option = "--effort",
+		.effort_prefix = "",
+		.effort_suffix = "",
+		.listed = schedule_agy_models,
+		.efforts = todo_agy_efforts
+	}
+};
+
+/* The custom models settings.json adds to Claude Code's own. */
+static u_int
+todo_claude_listed_models(const struct todo_model **listp)
+{
+	*listp = todo_settings.claude_models;
+	return (todo_settings.nclaude_models);
+}
+
+static u_int
+todo_claude_efforts(__unused const char *model, const char ***listp)
+{
+	*listp = todo_claude_effort_names;
+	return (nitems(todo_claude_effort_names));
+}
+
+static u_int
+todo_pi_efforts(__unused const char *model, const char ***listp)
+{
+	*listp = todo_pi_effort_names;
+	return (nitems(todo_pi_effort_names));
+}
+
+static u_int
+todo_agy_efforts(__unused const char *model, const char ***listp)
+{
+	*listp = todo_agy_effort_names;
+	return (nitems(todo_agy_effort_names));
+}
+
+void
+todo_agent_models_free(struct todo_model *models)
+{
+	free(models);
+}
+
+u_int
+todo_agent_models(enum todo_agent agent, struct todo_model **listp)
+{
+	const struct todo_agent_info	*info = &todo_agents[agent];
+	const struct todo_model		*listed;
+	struct todo_model		*models = NULL;
+	u_int				 n = 0, count, i;
+
+	if (info->nnamed != 0) {
+		models = xreallocarray(models, n + info->nnamed,
+		    sizeof *models);
+		for (i = 0; i < info->nnamed; i++)
+			models[n++] = info->named[i];
+	}
+	if (info->listed != NULL) {
+		count = info->listed(&listed);
+		if (count != 0) {
+			models = xreallocarray(models, n + count,
+			    sizeof *models);
+			for (i = 0; i < count; i++)
+				models[n++] = listed[i];
+		}
+	}
+	*listp = models;
+	return (n);
+}
+
+const char *
+todo_agent_model_name(enum todo_agent agent, const char *id)
+{
+	const struct todo_agent_info	*info = &todo_agents[agent];
+	const struct todo_model		*models;
+	u_int				 n, i;
+
+	if (info->named != NULL) {
+		for (i = 0; i < info->nnamed; i++) {
+			if (strcmp(info->named[i].id, id) == 0)
+				return (info->named[i].name);
+		}
+	}
+	if (info->listed != NULL) {
+		n = info->listed(&models);
+		for (i = 0; i < n; i++) {
+			if (strcmp(models[i].id, id) == 0)
+				return (models[i].name);
+		}
+	}
+	return (NULL);
+}
+
+u_int
+todo_agent_efforts(enum todo_agent agent, const char *model,
+    const char ***listp)
+{
+	if (todo_agents[agent].efforts == NULL) {
+		*listp = NULL;
+		return (0);
+	}
+	return (todo_agents[agent].efforts(model, listp));
+}
 
 int
 todo_window_card(struct window *w, struct todo_card *card)
@@ -768,6 +934,109 @@ todo_write_if_changed(const char *path, const char *data)
 	return (error);
 }
 
+/* The SessionStart output that tells agy which card the conversation is for. */
+static char *
+todo_agy_session_start(const char *context)
+{
+	struct json_node	*root, *steps, *step, *message;
+	char			*out;
+
+	root = json_parse("{}", NULL);
+	steps = json_add_array(root, "injectSteps");
+	step = json_add_object(steps, NULL);
+	message = json_add_object(step, "systemMessage");
+	json_add_string(message, "systemMessage", context);
+	out = json_to_string(root);
+	json_destroy_node(root);
+	return (out);
+}
+
+static void
+todo_agy_hook_add(struct json_node *parent)
+{
+	struct json_node	*amux, *events, *hook;
+
+	amux = json_add_object(parent, "amux");
+	events = json_add_array(amux, "SessionStart");
+	hook = json_add_object(events, NULL);
+	json_add_string(hook, "type", "command");
+	/* Read agy's payload, so agy does not fail writing to a hook that
+	 * has already exited. */
+	json_add_string(hook, "command",
+	    "cat >/dev/null 2>&1; if [ -n \"${AMUX_AGY_SESSION_START-}\" ]; "
+	    "then printf '%s\\n' \"$AMUX_AGY_SESSION_START\"; "
+	    "else printf '{}\\n'; fi");
+	json_set_number(hook, "timeout", 10);
+}
+
+/*
+ * Add amux's SessionStart hook to ~/.gemini/config/hooks.json, keeping the
+ * user's own. A file that cannot be read as JSON is left alone and reported.
+ */
+static void
+todo_agy_hooks(struct client *c)
+{
+	const char		*home = find_home();
+	struct json_node	*root, *object, *existing, *wanted;
+	char			*dir, *path, *input, *output;
+	char			*before, *after;
+	int			 changed = 1;
+
+	if (home == NULL)
+		return;
+	xasprintf(&dir, "%s/.gemini/config", home);
+	xasprintf(&path, "%s/hooks.json", dir);
+	input = todo_read_file(path);
+	if (input == NULL) {
+		if (access(path, F_OK) == 0)
+			goto unreadable;
+		todo_make_dir(dir);
+		root = json_parse("{}", NULL);
+	} else {
+		root = json_parse_extended(input, NULL);
+		free(input);
+		if (root == NULL)
+			goto unreadable;
+	}
+	if (json_get_object(root, &object) != 0)
+		goto unreadable_root;
+	existing = json_find(object, "amux");
+	if (existing != NULL) {
+		if (json_get_object(existing, &existing) != 0)
+			goto unreadable_root;
+		wanted = json_parse("{}", NULL);
+		todo_agy_hook_add(wanted);
+		before = json_to_string(existing);
+		after = json_to_string(wanted);
+		changed = (strcmp(before, after) != 0);
+		free(before);
+		free(after);
+		json_destroy_node(wanted);
+	}
+	if (changed) {
+		if (existing != NULL)
+			json_remove(existing);
+		todo_agy_hook_add(object);
+		output = json_to_string_pretty(object);
+		if (todo_write_if_changed(path, output) != 0)
+			log_debug("could not write %s", path);
+		free(output);
+	}
+	json_destroy_node(root);
+	goto out;
+
+unreadable_root:
+	json_destroy_node(root);
+unreadable:
+	if (c != NULL) {
+		status_message_set(c, -1, 1, 0, 0,
+		    "agy hooks not readable: %s", path);
+	}
+out:
+	free(path);
+	free(dir);
+}
+
 /* The Pi extension that reports the agent's state as OSC 7501 and asks Pi's
  * own model to name a TODO made with A. */
 static char *
@@ -1181,6 +1450,26 @@ todo_argv_add(char ***argv, u_int *argc, char *arg)
 	(*argv)[*argc] = NULL;
 }
 
+/* Add the model and effort the agent takes, in the way the registry says. */
+static void
+todo_agent_options(char ***argv, u_int *argc, enum todo_agent agent,
+    const char *model, const char *effort)
+{
+	const struct todo_agent_info	*info = &todo_agents[agent];
+	char				*value;
+
+	if (model != NULL && info->model_option != NULL) {
+		todo_argv_add(argv, argc, xstrdup(info->model_option));
+		todo_argv_add(argv, argc, xstrdup(model));
+	}
+	if (effort != NULL && info->effort_option != NULL) {
+		xasprintf(&value, "%s%s%s", info->effort_prefix, effort,
+		    info->effort_suffix);
+		todo_argv_add(argv, argc, xstrdup(info->effort_option));
+		todo_argv_add(argv, argc, value);
+	}
+}
+
 /*
  * A new window for a card: an agent, or a shell when told to. Claude Code
  * starts a new conversation with a session id of its own, or resumes the one
@@ -1190,7 +1479,7 @@ struct winlink *
 todo_spawn_card_common(struct session *s, struct client *c,
     struct cmdq_item *item, struct todo_card *card, int shell,
     enum todo_agent agent, const char *prompt, const char *model,
-    const char *resume, int detached)
+    const char *effort, const char *resume, int detached)
 {
 	struct spawn_context		 sc = { 0 };
 	struct todo_project		*p;
@@ -1228,7 +1517,9 @@ todo_spawn_card_common(struct session *s, struct client *c,
 				conversation = xstrdup(resume);
 			else
 				conversation = todo_uuid();
-			todo_argv_add(&argv, &argc, xstrdup("claude"));
+			todo_argv_add(&argv, &argc, xstrdup(
+			    todo_settings.claude_command != NULL ?
+			    todo_settings.claude_command : "claude"));
 			todo_argv_add(&argv, &argc, xstrdup(resume != NULL ?
 			    "--resume" : "--session-id"));
 			todo_argv_add(&argv, &argc, xstrdup(conversation));
@@ -1238,10 +1529,6 @@ todo_spawn_card_common(struct session *s, struct client *c,
 				todo_argv_add(&argv, &argc,
 				    xstrdup("--append-system-prompt"));
 				todo_argv_add(&argv, &argc, xstrdup(context));
-			}
-			if (model != NULL) {
-				todo_argv_add(&argv, &argc, xstrdup("--model"));
-				todo_argv_add(&argv, &argc, xstrdup(model));
 			}
 			break;
 		case TODO_AGENT_CODEX:
@@ -1254,10 +1541,6 @@ todo_spawn_card_common(struct session *s, struct client *c,
 				todo_argv_add(&argv, &argc, xstrdup("-c"));
 				todo_argv_add(&argv, &argc, option);
 			}
-			if (model != NULL) {
-				todo_argv_add(&argv, &argc, xstrdup("-m"));
-				todo_argv_add(&argv, &argc, xstrdup(model));
-			}
 			break;
 		case TODO_AGENT_PI:
 			todo_argv_add(&argv, &argc, xstrdup("pi"));
@@ -1269,10 +1552,6 @@ todo_spawn_card_common(struct session *s, struct client *c,
 				todo_argv_add(&argv, &argc,
 				    xstrdup("--append-system-prompt"));
 				todo_argv_add(&argv, &argc, xstrdup(context));
-			}
-			if (model != NULL) {
-				todo_argv_add(&argv, &argc, xstrdup("--model"));
-				todo_argv_add(&argv, &argc, xstrdup(model));
 			}
 			break;
 		case TODO_AGENT_DSH_TUI:
@@ -1288,11 +1567,14 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			}
 			break;
 		case TODO_AGENT_AGY:
-			todo_argv_add(&argv, &argc, xstrdup("agy"));
-			if (model != NULL) {
-				todo_argv_add(&argv, &argc, xstrdup("--model"));
-				todo_argv_add(&argv, &argc, xstrdup(model));
+			todo_agy_hooks(c);
+			if (context != NULL) {
+				escaped = todo_agy_session_start(context);
+				environ_set(env, "AMUX_AGY_SESSION_START", 0,
+				    "%s", escaped);
+				free(escaped);
 			}
+			todo_argv_add(&argv, &argc, xstrdup("agy"));
 			if (prompt != NULL) {
 				/* One argument, so a prompt starting with - is
 				 * not read as an option. */
@@ -1304,6 +1586,7 @@ todo_spawn_card_common(struct session *s, struct client *c,
 		case TODO_AGENT_COUNT:
 			break;
 		}
+		todo_agent_options(&argv, &argc, agent, model, effort);
 		/*
 		 * The other agents take their first message after --, so a
 		 * prompt like "- do it" is not an option.
@@ -1385,7 +1668,7 @@ todo_spawn_card(struct session *sp, struct client *c, struct cmdq_item *item,
     struct todo_card *card, int shell)
 {
 	return (todo_spawn_card_common(sp, c, item, card, shell,
-	    todo_settings.agent, NULL, NULL, NULL, sp != c->session));
+	    todo_settings.agent, NULL, NULL, NULL, NULL, sp != c->session));
 }
 
 struct winlink *
@@ -1393,14 +1676,14 @@ todo_spawn_card_agent(struct session *sp, struct client *c,
     struct cmdq_item *item, struct todo_card *card, enum todo_agent agent)
 {
 	return (todo_spawn_card_common(sp, c, item, card, 0, agent,
-	    NULL, NULL, NULL, sp != c->session));
+	    NULL, NULL, NULL, NULL, sp != c->session));
 }
 
 /* Start a schedule's conversation on a card without switching to it. */
 int
 todo_schedule_run(int64_t project_id, int kind, int64_t id,
-    const char *prompt, int agent, const char *model, int hook,
-    u_int *window_id)
+    const char *prompt, int agent, const char *model, const char *effort,
+    int hook, u_int *window_id)
 {
 	struct session	*s;
 	struct todo_card	 card;
@@ -1411,7 +1694,7 @@ todo_schedule_run(int64_t project_id, int kind, int64_t id,
 	card.kind = (enum todo_card_kind)kind;
 	card.id = id;
 	wl = todo_spawn_card_common(s, NULL, NULL, &card, 0,
-	    (enum todo_agent)agent, prompt, model, NULL, 1);
+	    (enum todo_agent)agent, prompt, model, effort, NULL, 1);
 	if (wl == NULL)
 		return (0);
 	options_set_string(wl->window->options, "@schedule_run", 0, "%d",
