@@ -28,6 +28,7 @@ HOME=$DIR/home
 AMUX_GITHUB_SOCKET=$DIR/github.sock
 export TMUX_TMPDIR HOME AMUX_GITHUB_SOCKET
 mkdir -p "$HOME/.config/amux" "$HOME/proj" "$DIR/bin"
+printf '{"language":"ja"}\n' >"$HOME/.config/amux/settings.json"
 PROJ=$(cd "$HOME/proj" && pwd -P)
 SOCKET=$DIR/amux-$(id -u)/todo.sock
 INNER="$TEST_TMUX -Ltheme-inner -f/dev/null"
@@ -246,7 +247,7 @@ for t in github-dark:31,42,58 tokyo-night:40,52,87 catppuccin-mocha:69,71,90 \
     solarized-dark:7,54,66 rose-pine:42,39,56 kanagawa:45,79,103; do
 	name=${t%%:*}
 	rgb=$(printf '%s' "${t#*:}" | sed 's/,/;/g')
-	printf '{"theme": "%s"}\n' "$name" >"$HOME/.config/amux/settings.json"
+	printf '{"language": "ja", "theme": "%s"}\n' "$name" >"$HOME/.config/amux/settings.json"
 	$INNER reload-settings || fail "reload-settings failed"
 	wait_for 'esc_line "fix the bug" | grep -q "48;2;$rgb"' \
 		"the built-in theme $name is not used"
@@ -256,14 +257,14 @@ done
 # A theme file with a built-in theme's name overrides only the roles it names.
 mkdir -p "$HOME/.config/amux/themes"
 printf '{"colors": {"selection_bg": "#00ff00"}}\n' >"$HOME/.config/amux/themes/nord.json"
-printf '{"theme": "nord"}\n' >"$HOME/.config/amux/settings.json"
+printf '{"language": "ja", "theme": "nord"}\n' >"$HOME/.config/amux/settings.json"
 $INNER reload-settings || fail "reload-settings failed"
 wait_for 'esc_line "fix the bug" | grep -q "48;2;0;255;0"' \
 	"a theme file does not override the built-in theme of its name"
 esc_line "fix the bug" | grep -q "38;2;236;239;244" ||
 	fail "the roles a theme file leaves out do not keep the built-in theme's"
 rm "$HOME/.config/amux/themes/nord.json"
-printf '{"theme": "terminal"}\n' >"$HOME/.config/amux/settings.json"
+printf '{"language": "ja", "theme": "terminal"}\n' >"$HOME/.config/amux/settings.json"
 $INNER reload-settings || fail "reload-settings failed"
 wait_for '! esc_line "fix the bug" | grep -q "48;2;"' \
 	"terminal still uses colours of its own"
@@ -273,13 +274,13 @@ mkdir -p "$HOME/.config/amux/themes"
 cat >"$HOME/.config/amux/themes/mine.json" <<'EOF'
 {"colors": {"selection_bg": "#ff0000"}}
 EOF
-printf '{"theme": "mine"}\n' >"$HOME/.config/amux/settings.json"
+printf '{"language": "ja", "theme": "mine"}\n' >"$HOME/.config/amux/settings.json"
 $INNER reload-settings || fail "reload-settings failed"
 wait_for 'esc_line "fix the bug" | grep -q "48;2;255;0;0"' \
 	"the theme's selection_bg is not used after reload-settings"
 
 # A theme that does not exist falls back to the default and says so once.
-printf '{"theme": "nothere"}\n' >"$HOME/.config/amux/settings.json"
+printf '{"language": "ja", "theme": "nothere"}\n' >"$HOME/.config/amux/settings.json"
 $INNER reload-settings || fail "reload-settings failed"
 wait_for '! esc_line "fix the bug" | grep -q "48;2;255;0;0"' \
 	"a missing theme does not fall back to the default"
@@ -356,13 +357,13 @@ dialog_colours()
 	keys Escape
 	wait_for '! screen | grep -q "新しい会話を始める"' "Escape did not close the dialog"
 }
-printf '{"theme": "github-dark"}\n' >"$HOME/.config/amux/settings.json"
+printf '{"language": "ja", "theme": "github-dark"}\n' >"$HOME/.config/amux/settings.json"
 $INNER reload-settings || fail "reload-settings failed"
 dialog_colours "38;2;230;237;243" "48;2;31;42;58" "38;2;47;129;247"
-printf '{"theme": "nord"}\n' >"$HOME/.config/amux/settings.json"
+printf '{"language": "ja", "theme": "nord"}\n' >"$HOME/.config/amux/settings.json"
 $INNER reload-settings || fail "reload-settings failed"
 dialog_colours "38;2;236;239;244" "48;2;59;66;82" "38;2;136;192;208"
-printf '{"theme": "terminal"}\n' >"$HOME/.config/amux/settings.json"
+printf '{"language": "ja", "theme": "terminal"}\n' >"$HOME/.config/amux/settings.json"
 $INNER reload-settings || fail "reload-settings failed"
 dialog_colours default 100 36
 

@@ -30,6 +30,7 @@ AMUX_GITHUB_SOCKET=$DIR/github.sock
 export TMUX_TMPDIR HOME AMUX_GITHUB_SOCKET
 CONF=$HOME/.config/amux
 mkdir -p "$CONF/themes" "$HOME/proj" "$HOME/proj2" "$DIR/bin"
+printf '{"language":"ja"}\n' >"$CONF/settings.json"
 SOCKET=$DIR/amux-$(id -u)/todo.sock
 INNER="$TEST_TMUX -Lsettings-inner -f/dev/null"
 OUTER="$TEST_TMUX -Lsettings-outer -f/dev/null"
@@ -149,7 +150,7 @@ while True:
 EOF
 
 # Settings the screen must keep when it saves: another key and an unknown key.
-printf '{"keys": {"add": "A"}, "extra": 1}\n' >"$CONF/settings.json"
+printf '{"language": "ja", "keys": {"add": "A"}, "extra": 1}\n' >"$CONF/settings.json"
 printf '{"colors": {"selection_bg": "#ff0000"}}\n' >"$CONF/themes/dark.json"
 printf '{"colors": {"selection_bg": "#00ff00"}}\n' >"$CONF/themes/mine.json"
 # A prompt with a newline, quotes and a backslash must survive the save.

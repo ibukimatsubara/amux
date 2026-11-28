@@ -29,6 +29,7 @@ AMUX_GITHUB_SOCKET=$DIR/github.sock
 export TMUX_TMPDIR HOME AMUX_GITHUB_SOCKET
 CONF=$HOME/.config/amux
 mkdir -p "$CONF" "$HOME/proj" "$DIR/bin"
+printf '{"language":"ja"}\n' >"$CONF/settings.json"
 PROJ=$(cd "$HOME/proj" && pwd -P)
 SOCKET=$DIR/amux-$(id -u)/todo.sock
 DB=$HOME/.local/state/amux/todo.db
@@ -207,7 +208,7 @@ add_done()
 	id=$($TEST_AMUX_TODO add 1 "$1" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
 	$TEST_AMUX_TODO set "$id" done >/dev/null || fail "set $1 done failed"
 }
-printf '{"todo_done_hours": 12, "todo_done_limit": 0}\n' >"$CONF/settings.json"
+printf '{"language": "ja", "todo_done_hours": 12, "todo_done_limit": 0}\n' >"$CONF/settings.json"
 $INNER reload-settings || fail "reload-settings failed"
 for n in $(seq -w 1 20); do
 	add_done "bulk$n"
@@ -215,7 +216,7 @@ done
 wait_for 'shown bulk20' "the new 完了 TODOs are not on the board"
 keys j j j j j j j j j j j j j j j j j j j j j j j j j j j j j j
 wait_for '! shown opentask' "j did not scroll the TODO column down"
-printf '{"todo_done_hours": 12, "todo_done_limit": 2}\n' >"$CONF/settings.json"
+printf '{"language": "ja", "todo_done_hours": 12, "todo_done_limit": 2}\n' >"$CONF/settings.json"
 $INNER reload-settings || fail "reload-settings failed"
 wait_for '! shown freshtask' \
 	"reload-settings did not hide the 完了 TODOs over the limit of 2"

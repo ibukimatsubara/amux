@@ -28,6 +28,7 @@ TMUX_TMPDIR=$DIR
 HOME=$DIR/home
 export TMUX_TMPDIR HOME
 mkdir -p "$HOME/.config/amux"
+printf '{"language":"ja"}\n' >"$HOME/.config/amux/settings.json"
 SOCKET=$DIR/amux-$(id -u)/todo.sock
 INNER="$TEST_TMUX -Ltodo-inner -f/dev/null"
 OUTER="$TEST_TMUX -Ltodo-outer -f/dev/null"
@@ -173,7 +174,7 @@ wait_list 1 "typed task"
 wait_screen "typed task"
 
 cat >"$HOME/.config/amux/settings.json" <<EOF
-{"keys": {"add": "n"}, "todo_width_percent": 50}
+{"language": "ja", "keys": {"add": "n"}, "todo_width_percent": 50}
 EOF
 $INNER reload-settings || fail "reload-settings failed"
 wait_width renamed 60
