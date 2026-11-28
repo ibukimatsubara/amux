@@ -1,4 +1,9 @@
 /*
+ * Copyright (c) 2026 MIBUKI
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
  * GitHub cards for the side status line, from the amux-github server.
  */
 
@@ -578,6 +583,12 @@ github_update(int64_t project_id, const char *repo, const char *login,
 			c->head = json_decode_string(value);
 		if (json_find_number(node, "comments", &n, NULL) == 0)
 			c->comments = n;
+		if (c->is_pr && old != NULL &&
+		    c->state != NULL && strcmp(c->state, "decision") == 0 &&
+		    (old->state == NULL ||
+		    strcmp(old->state, "decision") != 0))
+			todo_api_notify_review_decision(project_id, c->number,
+			    c->title);
 		TAILQ_INSERT_TAIL(&cards, c, entry);
 	}
 
@@ -840,6 +851,16 @@ github_action(int64_t project_id, int64_t number, const char *action)
 	    (long long)number, action);
 }
 
+/* Tell amux-github the language its banners and reasons should be in. */
+void
+github_language_changed(void)
+{
+	if (github_event == NULL)
+		return;
+	github_send("{\"op\":\"set_language\",\"language\":\"%s\"}\n",
+	    todo_settings.language == LANG_JA ? "ja" : "en");
+}
+
 static void
 github_connect(void)
 {
@@ -875,7 +896,8 @@ github_connect(void)
 	}
 	bufferevent_enable(github_event, EV_READ|EV_WRITE);
 	github_helper_pid = -1;
-	github_send("{\"op\":\"subscribe\"}\n");
+	github_send("{\"op\":\"subscribe\",\"language\":\"%s\"}\n",
+	    todo_settings.language == LANG_JA ? "ja" : "en");
 	github_projects_changed();
 
 	free(path);

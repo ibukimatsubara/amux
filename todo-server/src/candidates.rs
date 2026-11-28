@@ -1,3 +1,6 @@
+// Copyright (c) 2026 MIBUKI
+// SPDX-License-Identifier: MIT
+
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File};

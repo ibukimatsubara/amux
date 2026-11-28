@@ -1,4 +1,9 @@
 /*
+ * Copyright (c) 2026 MIBUKI
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
  * The settings.json file, the themes, and the settings screen.
  */
 
@@ -83,12 +88,12 @@ static const struct {
 
 static char *todo_role_colour[TODO_ROLE_COUNT];
 
-static const char *todo_settings_categories[TODO_SETTINGS_COUNT] = {
-	"表示",
-	"プロジェクト",
-	"スケジュール",
-	"スニペット",
-	"ショートカットキー"
+static const enum todo_message todo_settings_categories[TODO_SETTINGS_COUNT] = {
+	MSG_CAT_DISPLAY,
+	MSG_CAT_PROJECTS,
+	MSG_CAT_SCHEDULES,
+	MSG_CAT_SNIPPETS,
+	MSG_CAT_KEYS
 };
 
 #define TODO_SETTINGS_LEFT 20
@@ -101,6 +106,7 @@ enum todo_settings_kind {
 	TODO_SETTINGS_DONE_HOURS,
 	TODO_SETTINGS_DONE_LIMIT,
 	TODO_SETTINGS_TITLE_LINES,
+	TODO_SETTINGS_LANGUAGE,
 	TODO_SETTINGS_PROJECT,
 	TODO_SETTINGS_SCHEDULE,
 	TODO_SETTINGS_SCHEDULE_PROJECT,
@@ -138,48 +144,48 @@ struct todo_settings_choice {
  * operation with the keys of its action or a fixed key.
  */
 static const struct todo_key_row {
-	const char		*text;
+	enum todo_message	 text;
 	enum todo_action	 action;
 	const char		*key;
 } todo_key_rows[] = {
-	{ "看板", TODO_ACTION_COUNT, NULL },
-	{ "開く", TODO_ACTION_OPEN, NULL },
-	{ "全画面で開く", TODO_ACTION_FULL, NULL },
-	{ "ブラウザで開く", TODO_ACTION_BROWSE, NULL },
-	{ "操作画面を開く", TODO_ACTION_MENU, NULL },
-	{ "TODO を足す", TODO_ACTION_ADD, NULL },
-	{ "指示を出して始める", TODO_ACTION_QUICK, NULL },
-	{ "設定を開く", TODO_ACTION_SETTINGS, NULL },
-	{ "GitHub を読み込み直す", TODO_ACTION_REFRESH, NULL },
-	{ "プロジェクトを開く", TODO_ACTION_PROJECT, NULL },
-	{ "前のプロジェクト", TODO_ACTION_PROJECT_PREVIOUS, NULL },
-	{ "次のプロジェクト", TODO_ACTION_PROJECT_NEXT, NULL },
-	{ "状態を進める", TODO_ACTION_CYCLE, NULL },
-	{ "下へ", TODO_ACTION_DOWN, NULL },
-	{ "上へ", TODO_ACTION_UP, NULL },
-	{ "左の列へ", TODO_ACTION_LEFT, NULL },
-	{ "右の列へ", TODO_ACTION_RIGHT, NULL },
-	{ "次の列へ", TODO_ACTION_NEXT, NULL },
-	{ "抜ける", TODO_ACTION_QUIT, NULL },
-	{ "操作画面", TODO_ACTION_COUNT, NULL },
-	{ "下へ", TODO_ACTION_DOWN, NULL },
-	{ "上へ", TODO_ACTION_UP, NULL },
-	{ "開く", TODO_ACTION_OPEN, NULL },
-	{ "看板へ戻る", TODO_ACTION_COUNT, "Escape" },
-	{ "設定画面", TODO_ACTION_COUNT, NULL },
-	{ "下へ", TODO_ACTION_DOWN, NULL },
-	{ "上へ", TODO_ACTION_UP, NULL },
-	{ "左の列へ", TODO_ACTION_LEFT, NULL },
-	{ "右の列へ", TODO_ACTION_RIGHT, NULL },
-	{ "開く", TODO_ACTION_OPEN, NULL },
-	{ "看板へ戻る", TODO_ACTION_COUNT, "Escape" },
-	{ "スケジュールを編集", TODO_ACTION_COUNT, "e" },
-	{ "スケジュールを追加", TODO_ACTION_COUNT, "a" },
-	{ "スニペットを追加", TODO_ACTION_COUNT, "a" },
-	{ "スニペットを直す", TODO_ACTION_OPEN, NULL },
-	{ "スニペットを消す", TODO_ACTION_COUNT, "d" },
-	{ "会話", TODO_ACTION_COUNT, NULL },
-	{ "看板へ戻る", TODO_ACTION_BACK, NULL }
+	{ MSG_KEY_BOARD, TODO_ACTION_COUNT, NULL },
+	{ MSG_KEY_OPEN, TODO_ACTION_OPEN, NULL },
+	{ MSG_KEY_FULL, TODO_ACTION_FULL, NULL },
+	{ MSG_KEY_BROWSE, TODO_ACTION_BROWSE, NULL },
+	{ MSG_KEY_MENU, TODO_ACTION_MENU, NULL },
+	{ MSG_KEY_ADD, TODO_ACTION_ADD, NULL },
+	{ MSG_KEY_QUICK, TODO_ACTION_QUICK, NULL },
+	{ MSG_KEY_SETTINGS, TODO_ACTION_SETTINGS, NULL },
+	{ MSG_KEY_REFRESH, TODO_ACTION_REFRESH, NULL },
+	{ MSG_KEY_PROJECT, TODO_ACTION_PROJECT, NULL },
+	{ MSG_KEY_PREV_PROJECT, TODO_ACTION_PROJECT_PREVIOUS, NULL },
+	{ MSG_KEY_NEXT_PROJECT, TODO_ACTION_PROJECT_NEXT, NULL },
+	{ MSG_KEY_CYCLE, TODO_ACTION_CYCLE, NULL },
+	{ MSG_KEY_DOWN, TODO_ACTION_DOWN, NULL },
+	{ MSG_KEY_UP, TODO_ACTION_UP, NULL },
+	{ MSG_KEY_LEFT, TODO_ACTION_LEFT, NULL },
+	{ MSG_KEY_RIGHT, TODO_ACTION_RIGHT, NULL },
+	{ MSG_KEY_NEXT, TODO_ACTION_NEXT, NULL },
+	{ MSG_KEY_QUIT, TODO_ACTION_QUIT, NULL },
+	{ MSG_KEY_ACTIONS, TODO_ACTION_COUNT, NULL },
+	{ MSG_KEY_DOWN, TODO_ACTION_DOWN, NULL },
+	{ MSG_KEY_UP, TODO_ACTION_UP, NULL },
+	{ MSG_KEY_OPEN, TODO_ACTION_OPEN, NULL },
+	{ MSG_KEY_BACK, TODO_ACTION_COUNT, "Escape" },
+	{ MSG_KEY_SETTINGS_SCREEN, TODO_ACTION_COUNT, NULL },
+	{ MSG_KEY_DOWN, TODO_ACTION_DOWN, NULL },
+	{ MSG_KEY_UP, TODO_ACTION_UP, NULL },
+	{ MSG_KEY_LEFT, TODO_ACTION_LEFT, NULL },
+	{ MSG_KEY_RIGHT, TODO_ACTION_RIGHT, NULL },
+	{ MSG_KEY_OPEN, TODO_ACTION_OPEN, NULL },
+	{ MSG_KEY_BACK, TODO_ACTION_COUNT, "Escape" },
+	{ MSG_KEY_EDIT_SCHEDULE, TODO_ACTION_COUNT, "e" },
+	{ MSG_KEY_ADD_SCHEDULE, TODO_ACTION_COUNT, "a" },
+	{ MSG_KEY_ADD_SNIPPET, TODO_ACTION_COUNT, "a" },
+	{ MSG_KEY_EDIT_SNIPPET, TODO_ACTION_OPEN, NULL },
+	{ MSG_KEY_DELETE_SNIPPET, TODO_ACTION_COUNT, "d" },
+	{ MSG_KEY_CONVERSATIONS, TODO_ACTION_COUNT, NULL },
+	{ MSG_KEY_BACK, TODO_ACTION_BACK, NULL }
 };
 
 static const u_int todo_width_presets[] = { 50, 60, 67, 75, 85 };
@@ -202,6 +208,8 @@ static const u_int todo_done_limit_presets[] = { 5, 10, 20, 50, 0 };
 #define TODO_SAVE_SNIPPETS 0x20
 
 #define TODO_SAVE_TITLE_LINES 0x40
+
+#define TODO_SAVE_LANGUAGE 0x80
 
 /* The snippet a prompt adds, or the place of the one it edits. */
 struct todo_snippet_edit {
@@ -234,13 +242,22 @@ struct todo_schedule_edit {
 };
 
 /* The JSON of the skeleton added schedules start from. */
-static const char todo_schedule_template[] =
+static const char *todo_schedule_templates[LANG_COUNT] = {
+	[LANG_EN] =
+"{\n"
+"  \"name\": \"New schedule\",\n"
+"  \"projects\": [],\n"
+"  \"trigger\": {\"daily\": \"09:00\"},\n"
+"  \"prompt\": \"\"\n"
+"}\n",
+	[LANG_JA] =
 "{\n"
 "  \"name\": \"新しいスケジュール\",\n"
 "  \"projects\": [],\n"
 "  \"trigger\": {\"daily\": \"09:00\"},\n"
 "  \"prompt\": \"\"\n"
-"}\n";
+"}\n"
+};
 
 static void	todo_settings_defaults(void);
 static void	todo_settings_parse(struct json_node *);
@@ -293,6 +310,8 @@ static void
 todo_settings_next_done_limit(void);
 static void
 todo_settings_next_title_lines(void);
+static void
+todo_settings_next_language(void);
 static char *
 todo_schedule_temp(const char *text);
 static void
@@ -335,6 +354,26 @@ todo_settings_choice_free(struct todo_settings_choice *);
 static char *
 todo_settings_schedule_name(u_int);
 
+/*
+ * The language with no setting: the first of LC_ALL, LC_MESSAGES and LANG
+ * that is not empty, Japanese when it starts with "ja", English otherwise.
+ */
+static enum todo_language
+todo_settings_locale_language(void)
+{
+	static const char	*names[] = { "LC_ALL", "LC_MESSAGES", "LANG" };
+	const char		*value;
+	u_int			 i;
+
+	for (i = 0; i < nitems(names); i++) {
+		value = getenv(names[i]);
+		if (value == NULL || *value == '\0')
+			continue;
+		return (strncmp(value, "ja", 2) == 0 ? LANG_JA : LANG_EN);
+	}
+	return (LANG_EN);
+}
+
 static void
 todo_settings_defaults(void)
 {
@@ -353,6 +392,7 @@ todo_settings_defaults(void)
 	todo_settings.width_percent = TODO_WIDTH_DEFAULT;
 	todo_settings.title_lines = 1;
 	todo_settings.agent = TODO_AGENT_CLAUDE;
+	todo_settings.language = todo_settings_locale_language();
 	todo_settings.done_hours = 6;
 	todo_settings.done_limit = 10;
 	free(todo_settings.theme);
@@ -431,6 +471,12 @@ todo_settings_parse(struct json_node *root)
 				break;
 			}
 		}
+	}
+	if (json_find_string(root, "language", &value, NULL) == 0) {
+		if (strcmp(value, "ja") == 0)
+			todo_settings.language = LANG_JA;
+		else if (strcmp(value, "en") == 0)
+			todo_settings.language = LANG_EN;
 	}
 	if (json_find_array(root, "snippets", &snippets, NULL) == 0) {
 		for (member = json_array_first(snippets); member != NULL;
@@ -803,6 +849,7 @@ todo_reload_settings(struct client *c)
 	todo_theme_load(c);
 	todo_bind_keys();
 	todo_sort_all();
+	github_language_changed();
 }
 
 static void
@@ -879,28 +926,33 @@ todo_settings_rows(u_int category, struct client *c,
 	switch (category) {
 	case TODO_SETTINGS_DISPLAY:
 		todo_settings_add(&rows, &n, TODO_SETTINGS_THEME,
-		    xstrdup("テーマ"), xstrdup(todo_theme_current()), 0);
+		    xstrdup(tr(MSG_SET_THEME)),
+		    xstrdup(todo_theme_current()), 0);
 		xasprintf(&value, "%u%%", todo_settings.width_percent);
 		todo_settings_add(&rows, &n, TODO_SETTINGS_WIDTH,
-		    xstrdup("TODO 欄の幅"), value, 0);
+		    xstrdup(tr(MSG_SET_WIDTH)), value, 0);
 		todo_settings_add(&rows, &n, TODO_SETTINGS_AGENT,
-		    xstrdup("既定のエージェント"),
+		    xstrdup(tr(MSG_SET_AGENT)),
 		    xstrdup(todo_agent_display_names[todo_settings.agent]), 0);
 		if (todo_settings.done_hours == 0)
-			value = xstrdup("隠さない");
+			value = xstrdup(tr(MSG_SET_NEVER));
 		else
-			xasprintf(&value, "%u時間", todo_settings.done_hours);
+			xasprintf(&value, tr(MSG_SET_HOURS),
+			    todo_settings.done_hours);
 		todo_settings_add(&rows, &n, TODO_SETTINGS_DONE_HOURS,
-		    xstrdup("完了を隠すまで"), value, 0);
+		    xstrdup(tr(MSG_SET_DONE_HOURS)), value, 0);
 		if (todo_settings.done_limit == 0)
-			value = xstrdup("すべて");
+			value = xstrdup(tr(MSG_SET_ALL));
 		else
-			xasprintf(&value, "%u件", todo_settings.done_limit);
+			xasprintf(&value, tr(MSG_SET_COUNT),
+			    todo_settings.done_limit);
 		todo_settings_add(&rows, &n, TODO_SETTINGS_DONE_LIMIT,
-		    xstrdup("完了を出す数"), value, 0);
-		xasprintf(&value, "%u行", todo_settings.title_lines);
+		    xstrdup(tr(MSG_SET_DONE_LIMIT)), value, 0);
+		xasprintf(&value, tr(MSG_SET_LINES), todo_settings.title_lines);
 		todo_settings_add(&rows, &n, TODO_SETTINGS_TITLE_LINES,
-		    xstrdup("カードのタイトルの行数"), value, 0);
+		    xstrdup(tr(MSG_SET_TITLE_LINES)), value, 0);
+		todo_settings_add(&rows, &n, TODO_SETTINGS_LANGUAGE,
+		    xstrdup(tr(MSG_SET_LANGUAGE)), xstrdup(tr(MSG_LANG_NAME)), 0);
 		break;
 	case TODO_SETTINGS_PROJECTS:
 		count = todo_ordered_projects(&list);
@@ -940,12 +992,12 @@ todo_settings_rows(u_int category, struct client *c,
 				    TODO_SETTINGS_SCHEDULE_PROJECT, label, NULL,
 				    i);
 			}
-			xasprintf(&label, "    エージェント  %s",
+			xasprintf(&label, tr(MSG_SET_SCHEDULE_AGENT),
 			    todo_agent_display_names[schedule_agent(i)]);
 			todo_settings_add(&rows, &n,
 			    TODO_SETTINGS_SCHEDULE_AGENT, label, NULL, i);
 			value = todo_settings_model_label(i);
-			xasprintf(&label, "    モデル  %s", value);
+			xasprintf(&label, tr(MSG_SET_SCHEDULE_MODEL), value);
 			free(value);
 			todo_settings_add(&rows, &n,
 			    TODO_SETTINGS_SCHEDULE_MODEL, label, NULL, i);
@@ -956,7 +1008,7 @@ todo_settings_rows(u_int category, struct client *c,
 			    TODO_SETTINGS_SCHEDULE_EFFORT, label, NULL, i);
 			prompt = schedule_get_prompt(i);
 			text = todo_snippet_label(prompt == NULL ? "" : prompt);
-			xasprintf(&label, "    依頼文  %s", text);
+			xasprintf(&label, tr(MSG_SET_SCHEDULE_PROMPT), text);
 			free(text);
 			free(prompt);
 			todo_settings_add(&rows, &n,
@@ -976,16 +1028,16 @@ todo_settings_rows(u_int category, struct client *c,
 			if (kr->action == TODO_ACTION_COUNT &&
 			    kr->key == NULL) {
 				todo_settings_add(&rows, &n,
-				    TODO_SETTINGS_HEADING, xstrdup(kr->text),
-				    NULL, i);
+				    TODO_SETTINGS_HEADING,
+				    xstrdup(tr(kr->text)), NULL, i);
 				continue;
 			}
 			if (kr->key != NULL)
 				value = xstrdup(kr->key);
 			else
 				value = todo_action_keys(kr->action);
-			xasprintf(&label, "  %s%*s%s", kr->text,
-			    (int)(20 - utf8_cstrwidth(kr->text)), "", value);
+			xasprintf(&label, "  %s%*s%s", tr(kr->text),
+			    (int)(20 - utf8_cstrwidth(tr(kr->text))), "", value);
 			free(value);
 			todo_settings_add(&rows, &n, TODO_SETTINGS_KEY, label,
 			    NULL, i);
@@ -1068,7 +1120,7 @@ todo_add_settings(struct evbuffer *buffer, struct client *c, u_int width)
 			todo_add_fg(line, selected ? TODO_ROLE_ACCENT :
 			    TODO_ROLE_TEXT);
 			evbuffer_add_printf(line, " %s",
-			    todo_settings_categories[i]);
+			    tr(todo_settings_categories[i]));
 		}
 		todo_add_formatted(buffer, line, left);
 		evbuffer_drain(line, EVBUFFER_LENGTH(line));
@@ -1213,6 +1265,10 @@ todo_save_callback(__unused int fd, __unused short events,
 	if (todo_save_flags & TODO_SAVE_TITLE_LINES) {
 		json_set_number(root, "card_title_lines",
 		    todo_settings.title_lines);
+	}
+	if (todo_save_flags & TODO_SAVE_LANGUAGE) {
+		json_set_string(root, "language",
+		    todo_settings.language == LANG_JA ? "ja" : "en");
 	}
 	if (todo_save_flags & TODO_SAVE_SNIPPETS) {
 		if ((node = json_find(root, "snippets")) != NULL)
@@ -1402,6 +1458,16 @@ todo_settings_next_title_lines(void)
 	todo_redraw_clients();
 }
 
+/* Use the other language at once, on the board and in the helper too. */
+static void
+todo_settings_next_language(void)
+{
+	todo_settings.language = (todo_settings.language + 1) % LANG_COUNT;
+	todo_save_soon(TODO_SAVE_LANGUAGE);
+	github_language_changed();
+	todo_redraw_clients();
+}
+
 /*
  * Editors end the file with a newline; the prompt keeps none of the line
  * endings an editor added, including \r\n.
@@ -1547,7 +1613,7 @@ todo_schedule_edit_start(__unused struct cmdq_item *item, void *data)
 		return (CMD_RETURN_NORMAL);
 	}
 	if (ed->add)
-		ed->text = xstrdup(todo_schedule_template);
+		ed->text = xstrdup(todo_schedule_templates[todo_settings.language]);
 	else if (ed->prompt)
 		ed->text = schedule_get_prompt(ed->index);
 	else
@@ -1725,7 +1791,7 @@ todo_settings_remove(struct client *c)
 	if (c->todo_settings_row < n) {
 		project_id = xmalloc(sizeof *project_id);
 		*project_id = list[c->todo_settings_row]->project_id;
-		xasprintf(&prompt, "%s を一覧から外す？ 会話も閉じます (y/n) ",
+		xasprintf(&prompt, tr(MSG_SET_REMOVE_PROMPT),
 		    list[c->todo_settings_row]->name);
 		status_prompt_set(c, NULL, prompt, NULL,
 		    todo_settings_remove_callback, free, project_id,
@@ -1771,7 +1837,7 @@ todo_settings_snippet_prompt(struct client *c, u_int index, int add)
 	ed->index = index;
 	ed->add = add;
 	/* The snippet is text, not a format to expand. */
-	status_prompt_set(c, NULL, "スニペット: ", input,
+	status_prompt_set(c, NULL, tr(MSG_SET_SNIPPET_PROMPT), input,
 	    todo_settings_snippet_callback, free, ed, PROMPT_NOFORMAT,
 	    PROMPT_TYPE_COMMAND);
 }
@@ -1801,9 +1867,9 @@ todo_settings_model_label(u_int index)
 	const char	*name;
 
 	if (todo_agents[agent].model_option == NULL)
-		return (xstrdup("dsh-tui の設定どおり"));
+		return (xstrdup(tr(MSG_SET_SCHEDULE_AGENT_SET)));
 	if (model == NULL)
-		return (xstrdup("既定"));
+		return (xstrdup(tr(MSG_SET_MODEL_DEFAULT)));
 	name = todo_agent_model_name(agent, model);
 	return (xstrdup(name != NULL ? name : model));
 }
@@ -1816,9 +1882,9 @@ todo_settings_effort_label(u_int index)
 	const char	*effort = schedule_effort(index);
 
 	if (todo_agents[agent].effort_option == NULL)
-		return (xstrdup("dsh-tui の設定どおり"));
+		return (xstrdup(tr(MSG_SET_SCHEDULE_AGENT_SET)));
 	if (effort == NULL)
-		return (xstrdup("既定"));
+		return (xstrdup(tr(MSG_SET_MODEL_DEFAULT)));
 	return (xstrdup(effort));
 }
 
@@ -1927,7 +1993,7 @@ todo_settings_open_agent(struct client *c, u_int index)
 	ch->name = todo_settings_schedule_name(index);
 	ch->values = values;
 	ch->n = n;
-	amux_dialog_open(c, "エージェント", items, n, MENU_FILTER, 0,
+	amux_dialog_open(c, tr(MSG_SET_AGENT_DIALOG), items, n, MENU_FILTER, 0,
 	    todo_settings_choice_callback, ch);
 	for (i = 0; i < n; i++)
 		free(items[i]);
@@ -1952,7 +2018,7 @@ todo_settings_open_model(struct client *c, u_int index)
 	n = count + 1;
 	items = xcalloc(n, sizeof *items);
 	values = xcalloc(n, sizeof *values);
-	items[0] = xstrdup("既定");
+	items[0] = xstrdup(tr(MSG_SET_MODEL_DEFAULT));
 	for (i = 0; i < count; i++) {
 		if (models[i].description != NULL) {
 			xasprintf(&items[i + 1], "%s  %s", models[i].name,
@@ -1979,7 +2045,7 @@ todo_settings_open_model(struct client *c, u_int index)
 	ch->agent = agent;
 	ch->values = values;
 	ch->n = n;
-	amux_dialog_open(c, "モデル", items, n, MENU_FILTER, 0,
+	amux_dialog_open(c, tr(MSG_SET_MODEL_DIALOG), items, n, MENU_FILTER, 0,
 	    todo_settings_choice_callback, ch);
 	for (i = 0; i < n; i++)
 		free(items[i]);
@@ -2004,7 +2070,7 @@ todo_settings_open_effort(struct client *c, u_int index)
 	n = count + 1;
 	items = xcalloc(n, sizeof *items);
 	values = xcalloc(n, sizeof *values);
-	items[0] = xstrdup("既定");
+	items[0] = xstrdup(tr(MSG_SET_MODEL_DEFAULT));
 	for (i = 0; i < count; i++) {
 		items[i + 1] = xstrdup(levels[i]);
 		values[i + 1] = xstrdup(levels[i]);
@@ -2057,6 +2123,9 @@ todo_settings_change(struct client *c, struct todo_settings_row *row)
 		break;
 	case TODO_SETTINGS_TITLE_LINES:
 		todo_settings_next_title_lines();
+		break;
+	case TODO_SETTINGS_LANGUAGE:
+		todo_settings_next_language();
 		break;
 	case TODO_SETTINGS_SCHEDULE:
 		break;

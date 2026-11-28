@@ -1,3 +1,6 @@
+// Copyright (c) 2026 MIBUKI
+// SPDX-License-Identifier: MIT
+
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -1267,7 +1270,7 @@ fn subscriber_gets_both_lists_when_a_todo_moves() {
     assert_eq!(lists.get(&0), Some(&Vec::<String>::new()), "{lists:?}");
 }
 
-// Muse and the hooks of a no-project TODO's conversation use the CLI with 0.
+// Outside agents and the hooks of a no-project TODO's conversation use the CLI with 0.
 #[test]
 fn cli_takes_project_id_0_for_no_project() {
     let env = Env::new("cli-noproject");
@@ -1318,7 +1321,9 @@ fn fake_agent(env: &Env, name: &str, answer: &str) -> String {
     let script = if answer.is_empty() {
         "#!/bin/sh\nexit 1\n".to_string()
     } else {
-        format!("#!/bin/sh\nprintf '%s\\n' '{answer}'\n")
+        // Read the prompt like a real agent: exiting before the server has
+        // written it makes the write fail with EPIPE and the name is lost.
+        format!("#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{answer}'\n")
     };
     let file = bin.join(name);
     std::fs::write(&file, script).unwrap();

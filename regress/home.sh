@@ -39,6 +39,7 @@ AMUX_GITHUB_SOCKET=$DIR/github.sock
 PATH=$DIR/bin:$TODO_BIN:$PATH
 export TMUX_TMPDIR HOME AMUX_GITHUB_SOCKET PATH
 mkdir -p "$HOME/.config/amux" "$HOME/Code/alpha" "$HOME/Code/beta" "$DIR/bin"
+printf '{"language":"ja"}\n' >"$HOME/.config/amux/settings.json"
 INNER="$TEST_TMUX -Lhome-inner -f/dev/null"
 SOCKET=$DIR/amux-$(id -u)/todo.sock
 OUTER="$TEST_TMUX -Lhome-outer -f/dev/null"
@@ -451,7 +452,7 @@ keys C-]
 
 # With snippets, Enter on a gathered card offers its conversation in the
 # project, and a snippet is typed into it.
-printf '{"snippets": ["スニペットを送る"]}\n' >"$HOME/.config/amux/settings.json"
+printf '{"language": "ja", "snippets": ["スニペットを送る"]}\n' >"$HOME/.config/amux/settings.json"
 $INNER reload-settings || fail "reload-settings failed"
 keys l
 in_column "fix login" 1
@@ -463,7 +464,7 @@ wait_for 'grep -q "スニペットを送る" "$HOME/claude-input" 2>/dev/null' \
 	"the snippet was not typed into fix login's conversation"
 [ -n "$(card_window alpha todo 1)" ] ||
 	fail "the snippet took fix login's conversation out of alpha"
-printf '{}\n' >"$HOME/.config/amux/settings.json"
+printf '{"language": "ja"}\n' >"$HOME/.config/amux/settings.json"
 $INNER reload-settings || fail "reload-settings failed"
 keys h
 
@@ -480,10 +481,10 @@ wait_for '[ -n "$(card_window alpha todo $LONG)" ]' "no conversation for the lon
 ai "$(card_window alpha todo $LONG)" waiting
 in_column "a long title" 1
 [ "$(column_of WRAPPED)" = none ] || fail "one title line showed WRAPPED"
-printf '{"card_title_lines": 2}\n' >"$HOME/.config/amux/settings.json"
+printf '{"language": "ja", "card_title_lines": 2}\n' >"$HOME/.config/amux/settings.json"
 $INNER reload-settings || fail "reload-settings failed"
 in_column WRAPPED 1
-printf '{}\n' >"$HOME/.config/amux/settings.json"
+printf '{"language": "ja"}\n' >"$HOME/.config/amux/settings.json"
 $INNER reload-settings || fail "reload-settings failed"
 
 # Starting again opens the home again.

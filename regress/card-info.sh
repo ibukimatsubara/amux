@@ -1,6 +1,6 @@
 #!/bin/sh
 
-# Cards are laid out like wodker's: a TODO card is its state mark and title, an
+# Cards are laid out as follows: a TODO card is its state mark and title, an
 # Issue or PR card is its numbers and labels, its title, its task state and the
 # line of its column (conflict, CI and people). m on an Issue or PR card also
 # sets the task state by hand; amux-todo keeps it until the card leaves the
@@ -29,6 +29,7 @@ HOME=$DIR/home
 AMUX_GITHUB_SOCKET=$DIR/github.sock
 export TMUX_TMPDIR HOME AMUX_GITHUB_SOCKET
 mkdir -p "$HOME/.config/amux" "$HOME/proj"
+printf '{"language":"ja"}\n' >"$HOME/.config/amux/settings.json"
 SOCKET=$DIR/amux-$(id -u)/todo.sock
 INNER="$TEST_TMUX -Lci-inner -f/dev/null"
 OUTER="$TEST_TMUX -Lci-outer -f/dev/null"

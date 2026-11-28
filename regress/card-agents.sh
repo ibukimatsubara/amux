@@ -27,6 +27,7 @@ TMUX_TMPDIR=$DIR
 HOME=$DIR/home
 export TMUX_TMPDIR HOME
 mkdir -p "$HOME/.config/amux" "$HOME/proj" "$DIR/bin"
+printf '{"language":"ja"}\n' >"$HOME/.config/amux/settings.json"
 SOCKET=$DIR/amux-$(id -u)/todo.sock
 INNER="$TEST_TMUX -Lagents-inner -f/dev/null"
 OUTER="$TEST_TMUX -Lagents-outer -f/dev/null"
@@ -135,7 +136,7 @@ type_line()
 	keys Enter
 }
 
-printf '{"agent": "codex"}\n' >"$HOME/.config/amux/settings.json"
+printf '{"language": "ja", "agent": "codex"}\n' >"$HOME/.config/amux/settings.json"
 
 $TEST_AMUX_TODO serve &
 TODO_PID=$!
@@ -201,7 +202,7 @@ for event in ("UserPromptSubmit", "PermissionRequest", "Stop"):
 # agent, which settings.json picks.
 agent()
 {
-	printf '{"agent": "%s"}\n' "$1" >"$HOME/.config/amux/settings.json"
+	printf '{"language": "ja", "agent": "%s"}\n' "$1" >"$HOME/.config/amux/settings.json"
 	$INNER reload-settings || fail "reload-settings failed"
 }
 keys C-]
@@ -384,7 +385,7 @@ keys C-]
 wait_for 'screen | grep -q "board  Enter"' "C-] did not leave agy for the board"
 
 # A snippet starts agy with it as the first message.
-printf '{"agent": "agy", "snippets": ["- 実装して"]}\n' \
+printf '{"language": "ja", "agent": "agy", "snippets": ["- 実装して"]}\n' \
 	>"$HOME/.config/amux/settings.json"
 $INNER reload-settings || fail "reload-settings failed"
 $INNER list-windows -t proj -F '#{window_id} #{@card_kind}' |

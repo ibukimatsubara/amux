@@ -1,4 +1,9 @@
 /*
+ * Copyright (c) 2026 MIBUKI
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
  * Card windows and the agents started in them: Claude, Codex and Pi.
  */
 
@@ -41,6 +46,9 @@ todo_codex_hook_found(struct json_node *event, const char *marker);
 static void
 todo_codex_hook_add(struct json_node *event, const char *command);
 static void	todo_codex_hooks(struct client *);
+static void	todo_agy_hooks(struct client *);
+static char	*todo_agy_session_start(const char *);
+static void	todo_agy_hook_add(struct json_node *);
 static char	*todo_pi_extension(void);
 static char	*todo_dsh_tui_patch(void);
 static int	todo_write_if_changed(const char *, const char *);
@@ -931,6 +939,109 @@ todo_write_if_changed(const char *path, const char *data)
 	return (error);
 }
 
+/* The SessionStart output that tells agy which card the conversation is for. */
+static char *
+todo_agy_session_start(const char *context)
+{
+	struct json_node	*root, *steps, *step, *message;
+	char			*out;
+
+	root = json_parse("{}", NULL);
+	steps = json_add_array(root, "injectSteps");
+	step = json_add_object(steps, NULL);
+	message = json_add_object(step, "systemMessage");
+	json_add_string(message, "systemMessage", context);
+	out = json_to_string(root);
+	json_destroy_node(root);
+	return (out);
+}
+
+static void
+todo_agy_hook_add(struct json_node *parent)
+{
+	struct json_node	*amux, *events, *hook;
+
+	amux = json_add_object(parent, "amux");
+	events = json_add_array(amux, "SessionStart");
+	hook = json_add_object(events, NULL);
+	json_add_string(hook, "type", "command");
+	/* Read agy's payload, so agy does not fail writing to a hook that
+	 * has already exited. */
+	json_add_string(hook, "command",
+	    "cat >/dev/null 2>&1; if [ -n \"${AMUX_AGY_SESSION_START-}\" ]; "
+	    "then printf '%s\\n' \"$AMUX_AGY_SESSION_START\"; "
+	    "else printf '{}\\n'; fi");
+	json_set_number(hook, "timeout", 10);
+}
+
+/*
+ * Add amux's SessionStart hook to ~/.gemini/config/hooks.json, keeping the
+ * user's own. A file that cannot be read as JSON is left alone and reported.
+ */
+static void
+todo_agy_hooks(struct client *c)
+{
+	const char		*home = find_home();
+	struct json_node	*root, *object, *existing, *wanted;
+	char			*dir, *path, *input, *output;
+	char			*before, *after;
+	int			 changed = 1;
+
+	if (home == NULL)
+		return;
+	xasprintf(&dir, "%s/.gemini/config", home);
+	xasprintf(&path, "%s/hooks.json", dir);
+	input = todo_read_file(path);
+	if (input == NULL) {
+		if (access(path, F_OK) == 0)
+			goto unreadable;
+		todo_make_dir(dir);
+		root = json_parse("{}", NULL);
+	} else {
+		root = json_parse_extended(input, NULL);
+		free(input);
+		if (root == NULL)
+			goto unreadable;
+	}
+	if (json_get_object(root, &object) != 0)
+		goto unreadable_root;
+	existing = json_find(object, "amux");
+	if (existing != NULL) {
+		if (json_get_object(existing, &existing) != 0)
+			goto unreadable_root;
+		wanted = json_parse("{}", NULL);
+		todo_agy_hook_add(wanted);
+		before = json_to_string(existing);
+		after = json_to_string(wanted);
+		changed = (strcmp(before, after) != 0);
+		free(before);
+		free(after);
+		json_destroy_node(wanted);
+	}
+	if (changed) {
+		if (existing != NULL)
+			json_remove(existing);
+		todo_agy_hook_add(object);
+		output = json_to_string_pretty(object);
+		if (todo_write_if_changed(path, output) != 0)
+			log_debug("could not write %s", path);
+		free(output);
+	}
+	json_destroy_node(root);
+	goto out;
+
+unreadable_root:
+	json_destroy_node(root);
+unreadable:
+	if (c != NULL) {
+		status_message_set(c, -1, 1, 0, 0,
+		    "agy hooks not readable: %s", path);
+	}
+out:
+	free(path);
+	free(dir);
+}
+
 /* The Pi extension that reports the agent's state as OSC 7501 and asks Pi's
  * own model to name a TODO made with A. */
 static char *
@@ -1210,8 +1321,8 @@ todo_card_context(struct session *s, struct todo_card *card)
 	if (card->kind == TODO_CARD_TODO) {
 		title = todo_todo_title(project_id, card->id);
 		if (title != NULL) {
-			xasprintf(&out, "対象: TODO「%s」\n"
-			    "プロジェクトのフォルダ: %s", title, dir);
+			xasprintf(&out, tr(MSG_AGENT_CONTEXT_TODO),
+			    todo_display_title(title), dir);
 		}
 	} else if ((repo = github_repo(project_id)) != NULL) {
 		if (card->kind == TODO_CARD_PR) {
@@ -1223,19 +1334,11 @@ todo_card_context(struct session *s, struct todo_card *card)
 		}
 		if (found && gc.title != NULL) {
 			if (card->kind == TODO_CARD_PR) {
-				xasprintf(&out, "対象: %s の PR #%lld\n"
-				    "タイトル: %s\n"
-				    "URL: https://github.com/%s/pull/%lld\n"
-				    "プロジェクトのフォルダ: %s\n"
-				    "PRのブランチで作業を行う", repo,
+				xasprintf(&out, tr(MSG_AGENT_CONTEXT_PR), repo,
 				    (long long)card->id, gc.title, repo,
 				    (long long)card->id, dir);
 			} else {
-				xasprintf(&out, "対象: %s の Issue #%lld\n"
-				    "タイトル: %s\n"
-				    "URL: https://github.com/%s/issues/%lld\n"
-				    "プロジェクトのフォルダ: %s\n"
-				    "worktreeを切って実装を行う", repo,
+				xasprintf(&out, tr(MSG_AGENT_CONTEXT_ISSUE), repo,
 				    (long long)card->id, gc.title, repo,
 				    (long long)card->id, dir);
 			}
@@ -1469,6 +1572,13 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			}
 			break;
 		case TODO_AGENT_AGY:
+			todo_agy_hooks(c);
+			if (context != NULL) {
+				escaped = todo_agy_session_start(context);
+				environ_set(env, "AMUX_AGY_SESSION_START", 0,
+				    "%s", escaped);
+				free(escaped);
+			}
 			todo_argv_add(&argv, &argc, xstrdup("agy"));
 			if (prompt != NULL) {
 				/* One argument, so a prompt starting with - is

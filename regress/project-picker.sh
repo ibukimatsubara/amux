@@ -39,6 +39,8 @@ for r in alpha beta gamma a-repository-with-a-name-longer-than-the-window; do
 	mkdir -p "$HOME/Code/$r/.git"
 done
 mkdir -p "$HOME/.claude/projects/-x"
+mkdir -p "$HOME/.config/amux"
+printf '{"language":"ja"}\n' >"$HOME/.config/amux/settings.json"
 printf '{"type":"user","cwd":"%s"}\n' "$HOME/Code/beta" \
 	>"$HOME/.claude/projects/-x/1.jsonl"
 INNER="$TEST_TMUX -Lpicker-inner -f/dev/null"

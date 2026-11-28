@@ -1,4 +1,9 @@
 /*
+ * Copyright (c) 2026 MIBUKI
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
  * The first-run screens: welcome, agents, import and result.
  */
 
@@ -259,28 +264,28 @@ todo_onboarding_build_agents(struct todo_onboarding_lines *lines)
 	char	*path;
 	u_int	 i, n;
 
-	todo_onboarding_add(lines, TODO_ROLE_ACCENT, "1. エージェントの確認");
+	todo_onboarding_add(lines, TODO_ROLE_ACCENT, tr(MSG_ONBOARD_AGENTS));
 	todo_onboarding_add(lines, TODO_ROLE_TEXT, " ");
 	for (i = 0; i < 3; i++) {
 		if ((path = todo_path_search(todo_agent_names[i])) != NULL) {
 			todo_onboarding_add(lines, TODO_ROLE_OK,
-			    "✓ %s  インストール済み",
+			    tr(MSG_ONBOARD_INSTALLED),
 			    todo_agent_display_names[i]);
 			free(path);
 			todo_onboarding_in_list(lines);
 		} else {
 			todo_onboarding_add(lines, TODO_ROLE_TEXT,
-			    "– %s  未検出", todo_agent_display_names[i]);
+			    tr(MSG_ONBOARD_MISSING), todo_agent_display_names[i]);
 			todo_onboarding_in_list(lines);
 		}
 	}
 	n = todo_onboarding_history_count();
 	todo_onboarding_add(lines, TODO_ROLE_TEXT, " ");
 	todo_onboarding_add(lines, TODO_ROLE_TEXT,
-	    "履歴から %u 件のプロジェクト候補を見つけました。", n);
+	    tr(MSG_ONBOARD_FOUND), n);
 	todo_onboarding_add(lines, TODO_ROLE_TEXT, " ");
 	todo_onboarding_add(lines, TODO_ROLE_TEXT_DIM,
-	    "enter プロジェクトの取り込みへ   q 終了");
+	    tr(MSG_ONBOARD_AGENTS_KEYS));
 }
 
 static void
@@ -293,14 +298,13 @@ todo_onboarding_build_import(struct todo_onboarding_data *data,
 
 	fixed = 6 + (data->message != NULL ? 1 : 0);
 	todo_onboarding_add(lines, TODO_ROLE_ACCENT,
-	    "2. プロジェクトの取り込み");
+	    tr(MSG_ONBOARD_IMPORT));
 	todo_onboarding_add(lines, TODO_ROLE_TEXT,
-	    "Claude Code・Codex の履歴にあるフォルダを選んで登録します。");
+	    tr(MSG_ONBOARD_IMPORT_DESC));
 	todo_onboarding_add(lines, TODO_ROLE_TEXT, " ");
 	if (data->nrows == 0) {
 		todo_onboarding_add(lines, TODO_ROLE_TEXT,
-		    "履歴に取り込めるプロジェクトがありません。"
-		    "a で手で足せます。");
+		    tr(MSG_ONBOARD_NONE));
 	} else {
 		avail = sy > fixed ? sy - fixed : 1;
 		if (data->cursor >= data->nrows)
@@ -329,8 +333,7 @@ todo_onboarding_build_import(struct todo_onboarding_data *data,
 	todo_onboarding_add(lines, TODO_ROLE_TEXT, " ");
 	checked = todo_onboarding_checked(data);
 	todo_onboarding_add(lines, TODO_ROLE_TEXT_DIM,
-	    "選択: %u件   space 選択   enter 取り込み   a 手で足す   q 終了",
-	    checked);
+	    tr(MSG_ONBOARD_SELECT), checked);
 	if (data->message != NULL)
 		todo_onboarding_add(lines, TODO_ROLE_TEXT, "%s", data->message);
 }
@@ -359,9 +362,9 @@ todo_onboarding_build_result(struct todo_onboarding_data *data,
 	}
 
 	todo_onboarding_add(lines, TODO_ROLE_ACCENT,
-	    "プロジェクトの取り込み結果");
+	    tr(MSG_ONBOARD_RESULT));
 	todo_onboarding_add(lines, TODO_ROLE_TEXT,
-	    "新規 %u件 / 登録済み %u件 / 失敗 %u件", created, existing, failed);
+	    tr(MSG_ONBOARD_COUNTS), created, existing, failed);
 	todo_onboarding_add(lines, TODO_ROLE_TEXT, " ");
 
 	/* Keep the heading, the counts and the keys when the rows overflow. */
@@ -375,19 +378,19 @@ todo_onboarding_build_result(struct todo_onboarding_data *data,
 		switch (r->status) {
 		case TODO_ONBOARDING_CREATED:
 			todo_onboarding_add(lines, TODO_ROLE_OK,
-			    "✓ 登録しました: %s", r->name);
+			    tr(MSG_ONBOARD_CREATED), r->name);
 			todo_onboarding_add(lines, TODO_ROLE_TEXT_DIM,
 			    "%s", dir);
 			break;
 		case TODO_ONBOARDING_EXISTING:
 			todo_onboarding_add(lines, TODO_ROLE_TEXT,
-			    "• 登録済み: %s", r->name);
+			    tr(MSG_ONBOARD_EXISTING), r->name);
 			todo_onboarding_add(lines, TODO_ROLE_TEXT_DIM,
 			    "%s", dir);
 			break;
 		case TODO_ONBOARDING_FAILED:
 			todo_onboarding_add(lines, TODO_ROLE_ERROR,
-			    "✗ 登録できません: %s", r->name);
+			    tr(MSG_ONBOARD_FAILED), r->name);
 			if (r->reason != NULL)
 				todo_onboarding_add(lines, TODO_ROLE_TEXT_DIM,
 				    "%s  (%s)", dir, r->reason);
@@ -400,14 +403,14 @@ todo_onboarding_build_result(struct todo_onboarding_data *data,
 	}
 	if (shown < data->nresults)
 		todo_onboarding_add(lines, TODO_ROLE_TEXT_DIM,
-		    "…ほか %u 件", data->nresults - shown);
+		    tr(MSG_ONBOARD_MORE), data->nresults - shown);
 	todo_onboarding_add(lines, TODO_ROLE_TEXT, " ");
 	if (todo_onboarding_done(data)) {
 		todo_onboarding_add(lines, TODO_ROLE_TEXT_DIM,
-		    "enter 続ける   a 手で足す   q 終了");
+		    tr(MSG_ONBOARD_CONTINUE));
 	} else {
 		todo_onboarding_add(lines, TODO_ROLE_TEXT_DIM,
-		    "enter 選択に戻る   a 手で足す   q 終了");
+		    tr(MSG_ONBOARD_BACK));
 	}
 }
 
@@ -604,7 +607,7 @@ todo_onboarding_import(struct window_mode_entry *wme, struct client *c)
 		path = todo_project_path(c, row->dir);
 		if (path == NULL) {
 			todo_onboarding_result_add(data, row->dir, row->name,
-			    TODO_ONBOARDING_FAILED, "フォルダがありません");
+			    TODO_ONBOARDING_FAILED, tr(MSG_ONBOARD_NO_FOLDER));
 			continue;
 		}
 		status = todo_onboarding_register(path);
@@ -624,7 +627,7 @@ todo_onboarding_prompt(struct window_mode_entry *wme, struct client *c)
 		return;
 	prompt = xmalloc(sizeof *prompt);
 	prompt->wp_id = wme->wp->id;
-	status_prompt_set(c, NULL, "フォルダ: ", NULL,
+	status_prompt_set(c, NULL, tr(MSG_ONBOARD_FOLDER_PROMPT), NULL,
 	    todo_onboarding_prompt_callback, free, prompt, 0,
 	    PROMPT_TYPE_COMMAND);
 }
@@ -734,7 +737,7 @@ todo_onboarding_key(struct window_mode_entry *wme, struct client *c,
 		else if (key == '\r') {
 			if (todo_onboarding_checked(data) == 0) {
 				todo_onboarding_message_set(data,
-				    "取り込むプロジェクトを space で選んでください");
+				    tr(MSG_ONBOARD_PICK));
 				break;
 			}
 			todo_onboarding_import(wme, c);

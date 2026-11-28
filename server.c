@@ -47,6 +47,8 @@ static uint64_t		 server_client_flags;
 static int		 server_exit;
 static struct event	 server_ev_accept;
 static struct event	 server_ev_tidy;
+static struct event	 server_ev_decide;
+static pid_t		 server_decide_pid = -1;
 
 struct cmd_find_state	 marked_pane;
 
@@ -172,6 +174,100 @@ server_tidy_event(__unused int fd, __unused short events, __unused void *data)
     evtimer_add(&server_ev_tidy, &tv);
 }
 
+static char *
+server_decide_path(void)
+{
+	const char	*slash;
+	char		*path;
+
+	if (socket_path == NULL ||
+	    (slash = strrchr(socket_path, '/')) == NULL)
+		return (NULL);
+	xasprintf(&path, "%.*s/decide.sock", (int)(slash - socket_path),
+	    socket_path);
+	return (path);
+}
+
+static int
+server_decide_connectable(void)
+{
+	struct sockaddr_un	sa;
+	char			*path;
+	int			 fd, ok = 0;
+
+	if ((path = server_decide_path()) == NULL)
+		return (0);
+
+	memset(&sa, 0, sizeof sa);
+	sa.sun_family = AF_UNIX;
+	if (strlcpy(sa.sun_path, path, sizeof sa.sun_path) >=
+	    sizeof sa.sun_path)
+		goto out;
+	if ((fd = socket(AF_UNIX, SOCK_STREAM, 0)) == -1)
+		goto out;
+	setblocking(fd, 0);
+	if (connect(fd, (struct sockaddr *)&sa, sizeof sa) == 0 ||
+	    errno == EINPROGRESS)
+		ok = 1;
+	close(fd);
+
+out:
+	free(path);
+	return (ok);
+}
+
+/* A failed notify is dropped: it is a hint, not a job to retry. */
+void
+server_decide_notify(struct evbuffer *body)
+{
+	struct sockaddr_un	sa;
+	struct evbuffer		*line;
+	unsigned char		*data;
+	char			*path;
+	int			 fd;
+
+	if ((path = server_decide_path()) == NULL)
+		return;
+	memset(&sa, 0, sizeof sa);
+	sa.sun_family = AF_UNIX;
+	if (strlcpy(sa.sun_path, path, sizeof sa.sun_path) >=
+	    sizeof sa.sun_path)
+		goto out;
+	if ((fd = socket(AF_UNIX, SOCK_STREAM, 0)) == -1)
+		goto out;
+	setblocking(fd, 0);
+	if (connect(fd, (struct sockaddr *)&sa, sizeof sa) != 0 &&
+	    errno != EINPROGRESS)
+		goto close;
+	if ((line = evbuffer_new()) == NULL)
+		goto close;
+	evbuffer_add(line, "{\"op\":\"notify\",\"body\":", 22);
+	evbuffer_add_buffer(line, body);
+	evbuffer_add(line, "}\n", 2);
+	if ((data = evbuffer_pullup(line, -1)) != NULL)
+		(void)write(fd, data, EVBUFFER_LENGTH(line));
+	evbuffer_free(line);
+
+close:
+	close(fd);
+out:
+	free(path);
+}
+
+/* Keep checking even when connected: another server may stop amux-decide. */
+static void
+server_decide_retry(__unused int fd, __unused short events,
+    __unused void *data)
+{
+	struct timeval	tv = { .tv_sec = 1 };
+
+	if (server_decide_pid != -1 && kill(server_decide_pid, 0) != 0)
+		server_decide_pid = -1;
+	if (!server_decide_connectable() && server_decide_pid == -1)
+		server_decide_pid = todo_spawn_helper("amux-decide");
+	evtimer_add(&server_ev_decide, &tv);
+}
+
 /* Fork new server. */
 int
 server_start(struct tmuxproc *client, uint64_t flags, struct event_base *base,
@@ -260,6 +356,8 @@ server_start(struct tmuxproc *client, uint64_t flags, struct event_base *base,
 
 	server_add_accept(0);
 	todo_start();
+	evtimer_set(&server_ev_decide, server_decide_retry, NULL);
+	server_decide_retry(-1, 0, NULL);
 	github_start();
 	schedule_start();
 	proc_loop(server_proc, server_loop);
@@ -267,6 +365,8 @@ server_start(struct tmuxproc *client, uint64_t flags, struct event_base *base,
 	job_kill_all();
 	prompt_save_history();
 	github_stop();
+	if (server_decide_pid != -1)
+		kill(server_decide_pid, SIGTERM);
 	todo_stop();
 
 	exit(0);

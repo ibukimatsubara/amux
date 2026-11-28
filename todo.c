@@ -1,4 +1,9 @@
 /*
+ * Copyright (c) 2026 MIBUKI
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
  * TODO list for the side status line, from the amux-todo server.
  */
 
@@ -95,11 +100,11 @@ const char *todo_agent_display_names[TODO_AGENT_COUNT] = {
 
 struct todo_projects	 todo_projects = RB_INITIALIZER(&todo_projects);
 
-const char *todo_home_headings[TODO_COLUMNS] = {
-	"TODO（プロジェクトなし）",
-	"TODO",
-	"Issue",
-	"レビュー"
+enum todo_message todo_home_headings[TODO_COLUMNS] = {
+	MSG_HOME_NONE,
+	MSG_COL_TODO,
+	MSG_HOME_ISSUE,
+	MSG_COL_REVIEW
 };
 
 /* Cards gathered from every project, by home column and newest AI state. */
@@ -169,22 +174,22 @@ static int			 todo_fd = -1;
 static pid_t			 todo_helper_pid = -1;
 
 const struct todo_state_info todo_states[] = {
-	{ "todo",		"未着手",		TODO_ROLE_IDLE },
-	{ "implementing",	"○実装中",		TODO_ROLE_ACTIVE },
-	{ "done",		"✓完了",		TODO_ROLE_OK },
-	{ "review_waiting",	"レビュー待ち",		TODO_ROLE_IDLE },
-	{ "reviewing",		"○レビュー中",		TODO_ROLE_ACTIVE },
-	{ "fix_waiting",	"?修正待ち",		TODO_ROLE_ATTENTION },
-	{ "fixing",		"○修正中",		TODO_ROLE_ACTIVE },
-	{ "decision",		"!判断待ち",		TODO_ROLE_ERROR },
-	{ "merge_waiting",	"✓マージ待ち",		TODO_ROLE_OK },
-	{ "action_needed",	"?対応が必要",		TODO_ROLE_ATTENTION }
+	{ "todo",		MSG_STATE_TODO,		TODO_ROLE_IDLE },
+	{ "implementing",	MSG_STATE_IMPLEMENTING,	TODO_ROLE_ACTIVE },
+	{ "done",		MSG_STATE_DONE,		TODO_ROLE_OK },
+	{ "review_waiting",	MSG_STATE_REVIEW_WAITING,	TODO_ROLE_IDLE },
+	{ "reviewing",		MSG_STATE_REVIEWING,	TODO_ROLE_ACTIVE },
+	{ "fix_waiting",		MSG_STATE_FIX_WAITING,	TODO_ROLE_ATTENTION },
+	{ "fixing",		MSG_STATE_FIXING,		TODO_ROLE_ACTIVE },
+	{ "decision",		MSG_STATE_DECISION,	TODO_ROLE_ERROR },
+	{ "merge_waiting",	MSG_STATE_MERGE_WAITING,	TODO_ROLE_OK },
+	{ "action_needed",	MSG_STATE_ACTION_NEEDED,	TODO_ROLE_ATTENTION }
 };
 
 const struct todo_action_info todo_actions[] = {
-	{ "merge",	"マージ中",	"!マージ失敗" },
-	{ "close",	"クローズ中",	"!クローズ失敗" },
-	{ "approve",	"Approve中",	"!Approve失敗" }
+	{ "merge",	MSG_ACTION_MERGE,	MSG_ACTION_MERGE_FAILED },
+	{ "close",	MSG_ACTION_CLOSE,	MSG_ACTION_CLOSE_FAILED },
+	{ "approve",	MSG_ACTION_APPROVE,	MSG_ACTION_APPROVE_FAILED }
 };
 
 /* The states the card state menu offers in each column, by number key. */
@@ -229,7 +234,6 @@ static int	todo_project_cmp(struct todo_project *, struct todo_project *);
 static void	todo_schedule_retry(void);
 static void	todo_disconnect(void);
 static void	todo_clear(void);
-static u_int	todo_column_count(struct session *, u_int);
 static void	todo_sel_save(struct client *);
 static void
 todo_sel_follow(struct client *c);
@@ -502,7 +506,7 @@ todo_ensure_home(void)
 	return (s);
 }
 
-static u_int
+u_int
 todo_column_count(struct session *s, u_int column)
 {
 	struct todo_project	*p;
@@ -526,18 +530,6 @@ todo_column_count(struct session *s, u_int column)
 	return (todo_items_count(&p->todos));
 }
 
-u_int
-todo_max_count(struct session *s)
-{
-	u_int	i, count, max = 0;
-
-	for (i = 0; i < TODO_COLUMNS; i++) {
-		count = todo_column_count(s, i);
-		if (count > max)
-			max = count;
-	}
-	return (max);
-}
 
 int
 todo_project_id(struct session *s, int64_t *project_id)
@@ -679,58 +671,61 @@ todo_follow_selection(struct client *c)
 }
 
 /*
- * Move the first visible card so that the selected card is on screen, keeping
- * the list within its bounds. The offset belongs to the client, like the
- * selection.
+ * Move the first visible card of a column so that, when follow is set, the
+ * selected card is on screen, keeping the list within its bounds. Each column
+ * scrolls on its own; the offsets belong to the client, like the selection.
  */
 void
-todo_clamp_offset(struct client *c, struct session *s, u_int count,
-    u_int visible)
+todo_clamp_offset(struct client *c, struct session *s, u_int column,
+    u_int count, u_int visible, int follow)
 {
-	u_int	height, i, used;
+	u_int	*offset = &c->todo_offset[column];
+	u_int	 height, i, used;
 
 	if (visible == 0 || count == 0) {
-		c->todo_offset = 0;
+		*offset = 0;
 		return;
 	}
-	if (c->todo_row >= count)
-		c->todo_row = count - 1;
-	if (c->todo_offset >= count)
-		c->todo_offset = count - 1;
-	if (c->todo_row < c->todo_offset)
-		c->todo_offset = c->todo_row;
-	while (c->todo_offset < c->todo_row) {
-		used = 0;
-		for (i = c->todo_offset; i <= c->todo_row; i++) {
-			used += todo_card_block_height(c, s, i);
-			if (i + 1 == count && used != 0)
-				used--;
-			if (used > visible)
+	if (*offset >= count)
+		*offset = count - 1;
+	if (follow) {
+		if (c->todo_row >= count)
+			c->todo_row = count - 1;
+		if (c->todo_row < *offset)
+			*offset = c->todo_row;
+		while (*offset < c->todo_row) {
+			used = 0;
+			for (i = *offset; i <= c->todo_row; i++) {
+				used += todo_card_height(c, s, column, i);
+				if (i + 1 == count && used != 0)
+					used--;
+				if (used > visible)
+					break;
+			}
+			if (used <= visible)
 				break;
+			(*offset)++;
 		}
-		if (used <= visible)
-			break;
-		c->todo_offset++;
 	}
 
 	/* The list got shorter; bring it back up while it all fits. */
-	if (c->todo_offset == 0)
+	if (*offset == 0)
 		return;
 	used = 0;
-	for (i = c->todo_offset; i < count; i++) {
-		used += todo_card_block_height(c, s, i);
+	for (i = *offset; i < count; i++) {
+		used += todo_card_height(c, s, column, i);
 		if (i + 1 == count && used != 0)
 			used--;
 		/* Too tall to move back; skip the rest of the tail. */
 		if (used > visible)
 			return;
 	}
-	while (c->todo_offset > 0) {
-		height = todo_card_block_height(c, s, c->todo_offset - 1);
+	while (*offset > 0) {
+		height = todo_card_height(c, s, column, *offset - 1);
 		if (used + height > visible)
 			break;
 		used += height;
-		c->todo_offset--;
+		(*offset)--;
 	}
 }
 
@@ -2392,9 +2387,10 @@ todo_move(struct client *c, int dcolumn, int drow)
 			column++;
 	} else if (dcolumn == TODO_COLUMNS)
 		column = (column + 1) % TODO_COLUMNS;
+	/* A column keeps its scroll; start from its first card on screen. */
 	if (column != c->todo_column) {
 		c->todo_column = column;
-		c->todo_row = 0;
+		c->todo_row = c->todo_offset[column];
 	}
 
 	count = todo_column_count(c->session, column);
@@ -2566,6 +2562,8 @@ todo_session_changed(__unused const char *name, struct event_payload *ep,
 	c->todo_sel_set = 0;
 	c->todo_touched = 0;
 	c->todo_quick_set = 0;
+	/* Another board: its columns start at the top. */
+	memset(c->todo_offset, 0, sizeof c->todo_offset);
 	/* Settings are not per project: taking one off keeps them open. */
 	if (c->todo_mode != TODO_MODE_SETTINGS)
 		c->todo_mode = TODO_MODE_BOARD;

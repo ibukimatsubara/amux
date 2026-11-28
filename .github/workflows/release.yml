@@ -1,0 +1,74 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: tag matches configure.ac
+        run: |
+          version=$(sed -n 's/^AMUX_VERSION=//p' configure.ac)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match AMUX_VERSION=$version in configure.ac"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: release notes from CHANGELOG.md
+        run: |
+          awk -v head="## [$VERSION]" '
+            /^<!--/ { comment = 1 }
+            comment { if (/-->/) comment = 0; next }
+            index($0, head) == 1 { found = 1; next }
+            found && (/^## \[/ || /^\[[^]]*\]: /) { exit }
+            found { print }
+          ' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "::error::CHANGELOG.md has no section for [$VERSION]"
+            exit 1
+          fi
+
+      - name: dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            autoconf \
+            automake \
+            bison \
+            build-essential \
+            libevent-dev \
+            libncurses-dev \
+            pkg-config
+
+      - name: build
+        run: |
+          sh autogen.sh
+          ./configure
+          make -j"$(getconf _NPROCESSORS_ONLN)"
+          ./tmux -V
+          cargo build --release --locked --manifest-path todo-server/Cargo.toml
+          cargo build --release --locked --manifest-path github-server/Cargo.toml
+          cargo build --release --locked --manifest-path decide-server/Cargo.toml
+
+      - name: create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "amux $VERSION" --notes-file notes.md
+
+  channels:
+    needs: release
+    uses: ./.github/workflows/channels.yml

@@ -11,6 +11,7 @@ dist_EXTRA_tmux_SOURCES = compat/*.[ch]
 # Preprocessor flags.
 AM_CPPFLAGS += @XOPEN_DEFINES@ \
 	-DTMUX_VERSION='"@VERSION@"' \
+	-DAMUX_VERSION='"@AMUX_VERSION@"' \
 	-DTMUX_CONF='"$(sysconfdir)/amux.conf:~/.amux.conf:$$XDG_CONFIG_HOME/amux/amux.conf:~/.config/amux/amux.conf"' \
 	-DTMUX_LOCK_CMD='"@DEFAULT_LOCK_CMD@"' \
 	-DTMUX_TERM='"@DEFAULT_TERM@"' \
@@ -222,6 +223,7 @@ dist_tmux_SOURCES = \
 	todo-api.c \
 	todo-dialog.c \
 	todo-draw.c \
+	todo-i18n.c \
 	todo-onboarding.c \
 	todo-project.c \
 	todo-settings.c \

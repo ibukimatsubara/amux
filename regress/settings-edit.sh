@@ -31,6 +31,7 @@ AMUX_GITHUB_SOCKET=$DIR/github.sock
 export TMUX_TMPDIR HOME AMUX_GITHUB_SOCKET
 CONF=$HOME/.config/amux
 mkdir -p "$CONF/themes" "$HOME/proj" "$HOME/proj2" "$DIR/bin"
+printf '{"language":"ja"}\n' >"$CONF/settings.json"
 SOCKET=$DIR/amux-$(id -u)/todo.sock
 INNER="$TEST_TMUX -Lsedit-inner -f/dev/null"
 OUTER="$TEST_TMUX -Lsedit-outer -f/dev/null"

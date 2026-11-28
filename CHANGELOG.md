@@ -6,13 +6,24 @@ tmux 本家の変更は [CHANGES](CHANGES) にある。
 
 ## [未リリース]
 
+## [0.1.0] - 2026-11-28
+
+元にした tmux: master の 4d437007（tmux 2026-11-23 時点）
+
+最初の公開版。
+
 ### 追加
 
-### 変更
-
-### 修正
-
-### 削除
+- 看板: プロジェクトごとに TODO・GitHub の Issue・PR を、TODO・実装・レビュー・承認済みの列に並べる。
+- ホーム: 全プロジェクトの、返事を待っている会話のカードと、プロジェクトに入っていない TODO を1画面に集める。
+- カードの会話: Claude Code・Codex・Pi・dsh-tui・Antigravity CLI（`agy`）を、カードごとに開いて続けられる。
+- スニペット: よく送る指示を登録し、カードの会話へ送る。
+- スケジュール: 時刻・一定間隔・GitHub のできごと・会話の返答をきっかけに、決めた指示でエージェントを動かす。
+- PR のカードに CI・競合・レビューの状態を出し、看板から Approve・マージ・クローズする。
+- 判断キュー `amux-decide`: エージェントの判断待ちをカードにし、スマホや外のエージェントから答える。
+- webhook: 判断待ちと確認待ちを、外のエージェントへ知らせる。
+- CLI と MCP サーバー（`amux mcp`）: ほかのエージェントから会話・TODO・スケジュールを扱う。
+- `install.sh`: `latest`・`stable`・版の番号を選んでソースから入れる。
 
 <!--
 リリースするときは、上の「未リリース」を次の形に書き換え、空の小見出しは消す。
@@ -26,4 +37,5 @@ tmux 本家の変更は [CHANGES](CHANGES) にある。
 - 〜できるようにした（#番号）
 -->
 
-[未リリース]: https://github.com/ibukimatsubara/amux/commits/master
+[未リリース]: https://github.com/ibukimatsubara/amux/compare/v0.1.0...master
+[0.1.0]: https://github.com/ibukimatsubara/amux/releases/tag/v0.1.0

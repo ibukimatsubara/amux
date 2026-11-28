@@ -1,4 +1,9 @@
 /*
+ * Copyright (c) 2026 MIBUKI
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
  * Drawing the TODO side status: the board, its tabs, the card lines,
  * the agent header and the status line.
  */
@@ -265,8 +270,10 @@ todo_add_separator(struct evbuffer *line, int accent)
 static void
 todo_add_state(struct evbuffer *line, const struct todo_state_info *info)
 {
+	const char	*text = tr(info->text);
+
 	todo_add_fg(line, info->role);
-	evbuffer_add(line, info->text, strlen(info->text));
+	evbuffer_add(line, text, strlen(text));
 	todo_add_fg(line, TODO_ROLE_TEXT);
 }
 
@@ -286,18 +293,21 @@ todo_add_spinner(struct evbuffer *line)
 static void
 todo_add_ai_state(struct evbuffer *line, const char *state)
 {
+	const char	*text;
+
 	if (strcmp(state, "working") == 0) {
 		todo_add_spinner(line);
 		todo_add_fg(line, TODO_ROLE_ACTIVE);
-		evbuffer_add(line, "作業中", strlen("作業中"));
+		text = tr(MSG_AI_WORKING);
 	} else if (strcmp(state, "waiting") == 0) {
 		todo_add_fg(line, TODO_ROLE_ATTENTION);
-		evbuffer_add(line, "?確認待ち", strlen("?確認待ち"));
+		text = tr(MSG_AI_WAITING);
 	} else if (strcmp(state, "replied") == 0) {
 		todo_add_fg(line, TODO_ROLE_OK);
-		evbuffer_add(line, "✓返答済み", strlen("✓返答済み"));
+		text = tr(MSG_AI_REPLIED);
 	} else
 		return;
+	evbuffer_add(line, text, strlen(text));
 	todo_add_fg(line, TODO_ROLE_TEXT);
 }
 
@@ -315,20 +325,21 @@ todo_add_people(struct evbuffer *line, char **people, u_int count)
 static void
 todo_add_conflict(struct evbuffer *line, struct github_card *card)
 {
+	const char	*text;
+
 	if (card->conflict != NULL && strcmp(card->conflict, "none") == 0) {
 		todo_add_fg(line, TODO_ROLE_OK);
-		evbuffer_add(line, "✓競合", strlen("✓競合"));
-		todo_add_fg(line, TODO_ROLE_TEXT);
+		text = tr(MSG_CONFLICT_OK);
 	} else if (card->conflict != NULL &&
 	    strcmp(card->conflict, "conflict") == 0) {
 		todo_add_fg(line, TODO_ROLE_ERROR);
-		evbuffer_add(line, "!競合", strlen("!競合"));
-		todo_add_fg(line, TODO_ROLE_TEXT);
+		text = tr(MSG_CONFLICT_BAD);
 	} else {
 		todo_add_fg(line, TODO_ROLE_IDLE);
-		evbuffer_add(line, "競合", strlen("競合"));
-		todo_add_fg(line, TODO_ROLE_TEXT);
+		text = tr(MSG_CONFLICT_UNKNOWN);
 	}
+	evbuffer_add(line, text, strlen(text));
+	todo_add_fg(line, TODO_ROLE_TEXT);
 }
 
 static void
@@ -461,7 +472,7 @@ todo_card_heading(struct client *c, struct session *s, u_int column,
 	if (!todo_card_at(s, column, row, &card, &project_id) ||
 	    !todo_card_deferred(&card, project_id))
 		return (0);
-	if (row == 0 || (c != NULL && row == c->todo_offset))
+	if (row == 0 || (c != NULL && row == c->todo_offset[column]))
 		return (1);
 	if (!todo_card_at(s, column, row - 1, &above, &above_project_id))
 		return (0);
@@ -475,7 +486,7 @@ todo_card_heading(struct client *c, struct session *s, u_int column,
 static void
 todo_add_deferred_heading(struct evbuffer *line, u_int width)
 {
-	const char	*title = "あとで判断";
+	const char	*title = tr(MSG_DEFERRED);
 	u_int		 title_width = utf8_cstrwidth(title), dashes, i;
 
 	todo_add_fg(line, TODO_ROLE_TEXT_DIM);
@@ -540,8 +551,8 @@ todo_card_line_count(struct client *c, struct session *s, u_int column,
 	if ((p = todo_find_project(project_id)) == NULL ||
 	    (t = todo_item_at(&p->todos, row)) == NULL)
 		return (0);
-	lines = todo_title_line_count(t->title, width > 2 ? width - 2 : 0,
-	    todo_settings.title_lines);
+	lines = todo_title_line_count(todo_display_title(t->title),
+	    width > 2 ? width - 2 : 0, todo_settings.title_lines);
 	card.kind = TODO_CARD_TODO;
 	card.id = t->id;
 	if (schedule_todo_failure(project_id, t->id) != NULL)
@@ -552,19 +563,17 @@ todo_card_line_count(struct client *c, struct session *s, u_int column,
 	return (lines + todo_card_heading(c, s, column, row));
 }
 
+/* The rows a card takes in its column, with the blank row under it. */
 u_int
-todo_card_block_height(struct client *c, struct session *s, u_int row)
+todo_card_height(struct client *c, struct session *s, u_int column,
+    u_int row)
 {
-	u_int	column, lines, height = 0;
+	u_int	lines;
 
-	for (column = 0; column < TODO_COLUMNS; column++) {
-		lines = todo_card_line_count(c, s, column, row);
-		if (lines > height)
-			height = lines;
-	}
-	if (height == 0)
+	lines = todo_card_line_count(c, s, column, row);
+	if (lines == 0)
 		return (0);
-	return (height + 1);
+	return (lines + 1);
 }
 
 static void
@@ -574,12 +583,13 @@ todo_add_todo_line(struct evbuffer *line, struct todo *todo,
 	struct todo_card	card;
 	const struct todo_state_info *info;
 	const char	*ai, *auto_state, *failure, *mark;
+	const char	*title = todo_display_title(todo->title);
 	enum todo_colour_role	 role;
 	int64_t		 project_id;
 	u_int		 title_width, lines;
 
 	title_width = width > 2 ? width - 2 : 0;
-	lines = todo_title_line_count(todo->title, title_width,
+	lines = todo_title_line_count(title, title_width,
 	    todo_settings.title_lines);
 	if (row < lines) {
 		if (row == 0) {
@@ -603,9 +613,9 @@ todo_add_todo_line(struct evbuffer *line, struct todo *todo,
 		} else
 			evbuffer_add(line, "  ", 2);
 		if (lines == 1)
-			todo_add_escaped(line, todo->title);
+			todo_add_escaped(line, title);
 		else
-			todo_add_title_line(line, todo->title, title_width,
+			todo_add_title_line(line, title, title_width,
 			    row);
 		return;
 	}
@@ -654,7 +664,7 @@ todo_add_github_line(struct evbuffer *line, struct github_card *card,
 	const struct todo_state_info	*info;
 	const struct todo_action_info	*action;
 	struct todo_card		 tc;
-	const char		*ai, *failure;
+	const char		*ai, *failure, *label;
 	int64_t			 project_id;
 	u_int			 i, shown, hidden, lines;
 	size_t			 used;
@@ -721,8 +731,8 @@ todo_add_github_line(struct evbuffer *line, struct github_card *card,
 				evbuffer_add(line, " ", 1);
 			todo_add_spinner(line);
 			todo_add_fg(line, TODO_ROLE_ACTIVE);
-			evbuffer_add(line, action->pending,
-			    strlen(action->pending));
+			label = tr(action->pending);
+			evbuffer_add(line, label, strlen(label));
 			todo_add_fg(line, TODO_ROLE_TEXT);
 		} else if (card->failed != NULL) {
 			if (EVBUFFER_LENGTH(line) != 0)
@@ -730,11 +740,10 @@ todo_add_github_line(struct evbuffer *line, struct github_card *card,
 			action = todo_action_find(card->action);
 			todo_add_fg(line, TODO_ROLE_ERROR);
 			if (action != NULL)
-				evbuffer_add(line, action->failed,
-				    strlen(action->failed));
+				label = tr(action->failed);
 			else
-				evbuffer_add(line, "!操作失敗",
-				    strlen("!操作失敗"));
+				label = tr(MSG_ACTION_FAILED);
+			evbuffer_add(line, label, strlen(label));
 			todo_add_fg(line, TODO_ROLE_TEXT);
 		}
 		if (s != NULL && todo_project_id(s, &project_id)) {
@@ -793,7 +802,7 @@ todo_home_title(const struct todo_home_item *item)
 
 	if (item->card.kind == TODO_CARD_TODO) {
 		if ((t = todo_find_todo(item->project_id, item->card.id)) != NULL)
-			return (t->title);
+			return (todo_display_title(t->title));
 	} else if (github_card_find(item->project_id,
 	    item->card.kind == TODO_CARD_PR, item->card.id, &gc))
 		return (gc.title);
@@ -909,11 +918,14 @@ todo_get(struct client *c, struct session *s)
 	u_int			 width, column = 0, row = 0, i;
 	char			*out;
 	const char		*board_headings[TODO_COLUMNS] = {
-		"TODO", "実装", "レビュー", "承認済み"
+		tr(MSG_COL_TODO), tr(MSG_COL_IMPLEMENT), tr(MSG_COL_REVIEW),
+		tr(MSG_COL_APPROVED)
 	};
 	const char		**headings = board_headings;
 	struct todo_items	*items = NULL;
-	u_int			 count, rows = 0, visible = 0, offset = 0;
+	u_int			 rows = 0, visible = 0, counts[TODO_COLUMNS];
+	u_int			 offsets[TODO_COLUMNS], ends[TODO_COLUMNS];
+	u_int			 cards[TODO_COLUMNS], lines[TODO_COLUMNS];
 	u_int			 line = 0, j, k, height, used, from = 0;
 	int			 selected, rule, frame;
 
@@ -962,8 +974,10 @@ todo_get(struct client *c, struct session *s)
 			line++;
 		}
 
-		if (todo_is_home(s))
-			headings = todo_home_headings;
+		if (todo_is_home(s)) {
+			for (i = 0; i < TODO_COLUMNS; i++)
+				headings[i] = tr(todo_home_headings[i]);
+		}
 		evbuffer_add(buffer, "#[nl]", strlen("#[nl]"));
 		for (i = 0; i < TODO_COLUMNS; i++) {
 			todo_add_separator(buffer,
@@ -1003,7 +1017,6 @@ todo_get(struct client *c, struct session *s)
 			if (p != NULL)
 				items = &p->todos;
 		}
-		count = todo_max_count(s);
 		if (c != NULL) {
 			if (rows >= 4)
 				visible = rows - 3;
@@ -1011,48 +1024,72 @@ todo_get(struct client *c, struct session *s)
 				visible = rows - 1;
 			if (banner != NULL && visible > 0)
 				visible--;
-			todo_clamp_offset(c, s, count, visible);
-			offset = c->todo_offset;
 		}
 
-		used = 0;
-		for (i = offset; i < count; i++) {
-			height = todo_card_block_height(c, s, i);
-			if (height == 0)
-				continue;
-			if (i + 1 == count)
-				height--;
-			if (c != NULL && i != offset && used + height > visible)
-				break;
-			for (k = 0; k < height; k++) {
-				evbuffer_add(buffer, "#[nl]",
-				    strlen("#[nl]"));
-				for (j = 0; j < TODO_COLUMNS; j++) {
-					todo_add_separator(buffer, frame &&
-					    (j == column || j == column + 1));
-					selected = (c != NULL && j == column &&
-					    i == row &&
-					    k < todo_card_line_count(c, s, j,
-					    i) &&
-					    !(k == 0 &&
-					    todo_card_heading(c, s, j, i)));
-					if (selected)
-						evbuffer_add_printf(buffer,
-						    "#[bg=%s]",
-						    todo_colour(
-						    TODO_ROLE_SELECTION_BG));
-					todo_on_selection = selected;
-					todo_add_column_line(buffer, c, s,
-					    items, i, j, k, columns[j]);
-					todo_on_selection = 0;
-					if (selected)
-						evbuffer_add(buffer,
-						    "#[bg=default]",
-						    strlen("#[bg=default]"));
-				}
-				line++;
+		/*
+		 * Each column scrolls on its own: lay out the cards of every
+		 * column from its own first card, as many as fit.
+		 */
+		height = 0;
+		for (j = 0; j < TODO_COLUMNS; j++) {
+			counts[j] = todo_column_count(s, j);
+			offsets[j] = 0;
+			if (c != NULL) {
+				todo_clamp_offset(c, s, j, counts[j], visible,
+				    j == column);
+				offsets[j] = c->todo_offset[j];
 			}
-			used += height;
+			used = 0;
+			for (i = offsets[j]; i < counts[j]; i++) {
+				k = todo_card_height(c, s, j, i);
+				if (i + 1 == counts[j] && k != 0)
+					k--;
+				if (c != NULL && i != offsets[j] &&
+				    used + k > visible)
+					break;
+				used += k;
+			}
+			ends[j] = i;
+			cards[j] = offsets[j];
+			lines[j] = 0;
+			if (used > height)
+				height = used;
+		}
+
+		for (k = 0; k < height; k++) {
+			evbuffer_add(buffer, "#[nl]", strlen("#[nl]"));
+			for (j = 0; j < TODO_COLUMNS; j++) {
+				todo_add_separator(buffer, frame &&
+				    (j == column || j == column + 1));
+				while (cards[j] < ends[j] && lines[j] >=
+				    todo_card_height(c, s, j, cards[j])) {
+					cards[j]++;
+					lines[j] = 0;
+				}
+				if (cards[j] >= ends[j]) {
+					todo_pad(buffer, 0, columns[j]);
+					continue;
+				}
+				i = cards[j];
+				selected = (c != NULL && j == column &&
+				    i == row &&
+				    lines[j] < todo_card_line_count(c, s, j,
+				    i) &&
+				    !(lines[j] == 0 &&
+				    todo_card_heading(c, s, j, i)));
+				if (selected)
+					evbuffer_add_printf(buffer, "#[bg=%s]",
+					    todo_colour(TODO_ROLE_SELECTION_BG));
+				todo_on_selection = selected;
+				todo_add_column_line(buffer, c, s, items, i, j,
+				    lines[j], columns[j]);
+				todo_on_selection = 0;
+				if (selected)
+					evbuffer_add(buffer, "#[bg=default]",
+					    strlen("#[bg=default]"));
+				lines[j]++;
+			}
+			line++;
 		}
 
 		/* The line over the status line: pad down to the last row. */
@@ -1093,6 +1130,7 @@ todo_project_tabs(struct client *c, struct session *s)
 	struct evbuffer		*buffer;
 	struct todo_project	*p, **list;
 	const char		*cp;
+	const char		*home_tab = tr(MSG_HOME_TAB);
 	char			*out;
 	int64_t			 project_id;
 	int			 current = 0, home;
@@ -1113,7 +1151,7 @@ todo_project_tabs(struct client *c, struct session *s)
 		    todo_colour(TODO_ROLE_SELECTION_BG));
 	} else
 		todo_add_fg(buffer, TODO_ROLE_TEXT_DIM);
-	evbuffer_add(buffer, " 0 ホーム ", strlen(" 0 ホーム "));
+	evbuffer_add(buffer, home_tab, strlen(home_tab));
 	if (home)
 		evbuffer_add(buffer, "#[default]", strlen("#[default]"));
 	n = todo_ordered_projects(&list);
@@ -1176,24 +1214,21 @@ todo_mode_status(struct client *c)
 		mode = todo_is_home(c->session) ? "home" : "board";
 		if (todo_typing(c)) {
 			mode = "shell";
-			keys = "Ctrl+] 看板へ戻る";
+			keys = tr(MSG_KEYS_SHELL);
 		} else if ((c->flags & CLIENT_TODO_DIALOG) &&
 		    c->session->curw->window->menu != NULL)
-			keys = "j/k 選ぶ  Enter 実行  Esc 閉じる";
+			keys = tr(MSG_KEYS_DIALOG);
 		else if (c->todo_mode == TODO_MODE_SETTINGS) {
 			mode = "settings";
 			if (!c->todo_settings_right)
-				keys = "j/k 分類  l 中へ  Esc 看板へ";
+				keys = tr(MSG_KEYS_SETTINGS_LEFT);
 			else if (c->todo_settings_category ==
 			    TODO_SETTINGS_PROJECTS)
-				keys = "j/k 選ぶ  J/K 並べ替え  "
-				    "d 一覧から除く  h 分類へ  Esc 看板へ";
+				keys = tr(MSG_KEYS_SETTINGS_PROJECTS);
 			else
-				keys = "j/k 選ぶ  Enter 変える  "
-				    "h 分類へ  Esc 看板へ";
+				keys = tr(MSG_KEYS_SETTINGS_ROWS);
 		} else
-			keys = "Enter 会話  f 全画面  m 操作  a 追加  , 設定  "
-			    "[ ] プロジェクト  q 閉じる";
+			keys = tr(MSG_KEYS_BOARD);
 		xasprintf(&left, "#[fg=%s,bg=%s] %s #[default] "
 		    "#[fg=%s]%s#[default]", todo_colour(TODO_ROLE_TEXT),
 		    todo_colour(TODO_ROLE_ACCENT), mode,
@@ -1263,7 +1298,7 @@ todo_agent_header(struct client *c, struct window_pane *wp, struct session *s)
 			if ((p = todo_find_project(project_id)) != NULL) {
 				TAILQ_FOREACH(t, &p->todos, entry) {
 					if (t->id == id) {
-						title = t->title;
+						title = todo_display_title(t->title);
 						break;
 					}
 				}
@@ -1362,24 +1397,24 @@ todo_draw_view(struct session *s, struct winlink *wl, struct todo_card *card,
 		fatalx("out of memory");
 	evbuffer_add_printf(buffer, "\033[H\033[2J");
 	if (card == NULL)
-		todo_view_text(buffer, 0, "カードがありません", width, 1);
+		todo_view_text(buffer, 0, tr(MSG_VIEW_NO_CARD), width, 1);
 	else if (card->kind == TODO_CARD_TODO) {
 		switch (t->status) {
 		case TODO_STATUS_DOING:
-			state = "作業中";
+			state = tr(MSG_AI_WORKING);
 			break;
 		case TODO_STATUS_DONE:
-			state = "完了";
+			state = tr(MSG_STATUS_DONE);
 			break;
 		default:
-			state = "未着手";
+			state = tr(MSG_STATE_TODO);
 			break;
 		}
 		others = 2;
 		row += todo_view_text(buffer, row, "TODO", width, 1);
-		row += todo_view_text(buffer, row, t->title, width,
-		    wp->sy > others ? wp->sy - others : 1);
-		xasprintf(&line, "状態: %s", state);
+		row += todo_view_text(buffer, row, todo_display_title(t->title),
+		    width, wp->sy > others ? wp->sy - others : 1);
+		xasprintf(&line, tr(MSG_VIEW_STATE), state);
 		todo_view_text(buffer, row, line, width, 1);
 		free(line);
 	} else {
@@ -1392,35 +1427,36 @@ todo_draw_view(struct session *s, struct winlink *wl, struct todo_card *card,
 		    wp->sy > others ? wp->sy - others : 1);
 
 		if (column == 1)
-			state = "実装";
+			state = tr(MSG_COL_IMPLEMENT);
 		else if (column == 2)
-			state = "レビュー";
+			state = tr(MSG_COL_REVIEW);
 		else
-			state = "承認済み";
+			state = tr(MSG_COL_APPROVED);
 		if (gc->pending != NULL &&
 		    (act = todo_action_find(gc->pending)) != NULL)
-			xasprintf(&action, " %s", act->pending);
+			xasprintf(&action, " %s", tr(act->pending));
 		else if (gc->failed != NULL) {
 			act = todo_action_find(gc->action);
 			if (act != NULL)
-				xasprintf(&action, " %s", act->failed);
+				xasprintf(&action, " %s", tr(act->failed));
 			else
-				action = xstrdup(" !操作失敗");
+				action = xstrdup(tr(MSG_VIEW_ACTION_FAILED));
 		} else
 			action = xstrdup("");
 		info = todo_card_state(s, gc->is_pr, gc->number, gc->state);
 		if (info == NULL)
-			xasprintf(&line, "状態: %s%s", state, action);
+			xasprintf(&line, tr(MSG_VIEW_STATE_ACTION), state,
+			    action);
 		else {
-			xasprintf(&line, "状態: %s %s%s", state,
-			    info->text, action);
+			xasprintf(&line, tr(MSG_VIEW_STATE_ACTION_ONLY), state,
+			    tr(info->text), action);
 		}
 		free(action);
 		row += todo_view_text(buffer, row, line, width, 1);
 		free(line);
 
 		if (others == 3) {
-			issues = xstrdup("紐づく Issue: ");
+			issues = xstrdup(tr(MSG_VIEW_LINKED_ISSUES));
 			for (i = 0; i < gc->nissues; i++) {
 				xasprintf(&tmp, "%s%s#%lld", issues,
 				    i == 0 ? "" : ", ",

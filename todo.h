@@ -1,4 +1,9 @@
 /*
+ * Copyright (c) 2026 MIBUKI
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
  * Shared declarations of the todo*.c files.
  */
 
@@ -47,6 +52,178 @@ enum todo_card_kind {
 };
 
 extern const char *todo_card_kind_names[3];
+
+/* The languages a fixed word can be shown in. */
+enum todo_language {
+	LANG_EN,
+	LANG_JA,
+	LANG_COUNT
+};
+
+/* Every fixed word on the screen, in the order of the translation table. */
+enum todo_message {
+	MSG_COL_TODO,
+	MSG_COL_IMPLEMENT,
+	MSG_COL_REVIEW,
+	MSG_COL_APPROVED,
+	MSG_HOME_NONE,
+	MSG_HOME_ISSUE,
+	MSG_HOME_TAB,
+	MSG_STATE_TODO,
+	MSG_STATE_IMPLEMENTING,
+	MSG_STATE_DONE,
+	MSG_STATE_REVIEW_WAITING,
+	MSG_STATE_REVIEWING,
+	MSG_STATE_FIX_WAITING,
+	MSG_STATE_FIXING,
+	MSG_STATE_DECISION,
+	MSG_STATE_MERGE_WAITING,
+	MSG_STATE_ACTION_NEEDED,
+	MSG_STATUS_DONE,
+	MSG_AI_WORKING,
+	MSG_AI_WAITING,
+	MSG_AI_REPLIED,
+	MSG_ACTION_MERGE,
+	MSG_ACTION_MERGE_FAILED,
+	MSG_ACTION_CLOSE,
+	MSG_ACTION_CLOSE_FAILED,
+	MSG_ACTION_APPROVE,
+	MSG_ACTION_APPROVE_FAILED,
+	MSG_CONFLICT_OK,
+	MSG_CONFLICT_BAD,
+	MSG_CONFLICT_UNKNOWN,
+	MSG_DEFERRED,
+	MSG_DIALOG_MOVE_DEFERRED,
+	MSG_DIALOG_BACK_LIST,
+	MSG_KEYS_SHELL,
+	MSG_KEYS_DIALOG,
+	MSG_KEYS_SETTINGS_LEFT,
+	MSG_KEYS_SETTINGS_PROJECTS,
+	MSG_KEYS_SETTINGS_ROWS,
+	MSG_KEYS_BOARD,
+	MSG_AGO_NOW,
+	MSG_AGO_MIN,
+	MSG_AGO_HOUR,
+	MSG_AGO_YESTERDAY,
+	MSG_AGO_DAY,
+	MSG_AGENT_SHELL,
+	MSG_DIALOG_NEW_CONV,
+	MSG_DIALOG_OPEN_SHELL,
+	MSG_DIALOG_CONVERSATIONS,
+	MSG_DIALOG_ALL_CONV,
+	MSG_DIALOG_ACTIONS,
+	MSG_DIALOG_MERGE,
+	MSG_DIALOG_CLOSE,
+	MSG_DIALOG_MOVE_PROJECT,
+	MSG_DIALOG_OPEN_CONV,
+	MSG_DIALOG_NEW_CHAT,
+	MSG_CAT_DISPLAY,
+	MSG_CAT_PROJECTS,
+	MSG_CAT_SCHEDULES,
+	MSG_CAT_SNIPPETS,
+	MSG_CAT_KEYS,
+	MSG_SET_THEME,
+	MSG_SET_WIDTH,
+	MSG_SET_AGENT,
+	MSG_SET_LANGUAGE,
+	MSG_SET_DONE_HOURS,
+	MSG_SET_NEVER,
+	MSG_SET_HOURS,
+	MSG_SET_DONE_LIMIT,
+	MSG_SET_ALL,
+	MSG_SET_COUNT,
+	MSG_SET_TITLE_LINES,
+	MSG_SET_LINES,
+	MSG_SET_SCHEDULE_AGENT,
+	MSG_SET_SCHEDULE_MODEL,
+	MSG_SET_SCHEDULE_PROMPT,
+	MSG_SET_SCHEDULE_AGENT_SET,
+	MSG_SET_REMOVE_PROMPT,
+	MSG_SET_SNIPPET_PROMPT,
+	MSG_SET_AGENT_DIALOG,
+	MSG_SET_MODEL_DIALOG,
+	MSG_SET_MODEL_DEFAULT,
+	MSG_LANG_NAME,
+	MSG_KEY_BOARD,
+	MSG_KEY_OPEN,
+	MSG_KEY_FULL,
+	MSG_KEY_BROWSE,
+	MSG_KEY_MENU,
+	MSG_KEY_ADD,
+	MSG_KEY_QUICK,
+	MSG_KEY_SETTINGS,
+	MSG_KEY_REFRESH,
+	MSG_KEY_PROJECT,
+	MSG_KEY_PREV_PROJECT,
+	MSG_KEY_NEXT_PROJECT,
+	MSG_KEY_CYCLE,
+	MSG_KEY_DOWN,
+	MSG_KEY_UP,
+	MSG_KEY_LEFT,
+	MSG_KEY_RIGHT,
+	MSG_KEY_NEXT,
+	MSG_KEY_QUIT,
+	MSG_KEY_ACTIONS,
+	MSG_KEY_BACK,
+	MSG_KEY_SETTINGS_SCREEN,
+	MSG_KEY_EDIT_SCHEDULE,
+	MSG_KEY_ADD_SCHEDULE,
+	MSG_KEY_ADD_SNIPPET,
+	MSG_KEY_EDIT_SNIPPET,
+	MSG_KEY_DELETE_SNIPPET,
+	MSG_KEY_CONVERSATIONS,
+	MSG_PICKER_REGISTERED,
+	MSG_PICKER_RECOMMENDED,
+	MSG_VIEW_NO_CARD,
+	MSG_VIEW_STATE,
+	MSG_VIEW_STATE_ACTION,
+	MSG_VIEW_STATE_ACTION_ONLY,
+	MSG_VIEW_ACTION_FAILED,
+	MSG_ACTION_FAILED,
+	MSG_VIEW_LINKED_ISSUES,
+	MSG_ONBOARD_AGENTS,
+	MSG_ONBOARD_INSTALLED,
+	MSG_ONBOARD_MISSING,
+	MSG_ONBOARD_FOUND,
+	MSG_ONBOARD_AGENTS_KEYS,
+	MSG_ONBOARD_IMPORT,
+	MSG_ONBOARD_IMPORT_DESC,
+	MSG_ONBOARD_NONE,
+	MSG_ONBOARD_SELECT,
+	MSG_ONBOARD_RESULT,
+	MSG_ONBOARD_COUNTS,
+	MSG_ONBOARD_CREATED,
+	MSG_ONBOARD_EXISTING,
+	MSG_ONBOARD_FAILED,
+	MSG_ONBOARD_MORE,
+	MSG_ONBOARD_CONTINUE,
+	MSG_ONBOARD_BACK,
+	MSG_ONBOARD_NO_FOLDER,
+	MSG_ONBOARD_FOLDER_PROMPT,
+	MSG_ONBOARD_PICK,
+	MSG_WAITING_TITLE,
+	MSG_AGENT_CONTEXT_TODO,
+	MSG_AGENT_CONTEXT_PR,
+	MSG_AGENT_CONTEXT_ISSUE,
+	MSG_SCHEDULE_PROMPT_TODO,
+	MSG_SCHEDULE_PROMPT_ISSUE,
+	MSG_SCHEDULE_PROMPT_PR,
+	MSG_SCHEDULE_EVERY_HOURS,
+	MSG_SCHEDULE_FAILED_REVIEW,
+	MSG_SCHEDULE_FAILED_FIX,
+	MSG_SCHEDULE_FAILED_IMPLEMENT,
+	MSG_SCHEDULE_EVERY_MINUTES,
+	MSG_SCHEDULE_EVERY_SECONDS,
+	MSG_SCHEDULE_DAILY,
+	MSG_SCHEDULE_WEEKLY,
+	MSG_SCHEDULE_MONTHLY,
+	MSG_SCHEDULE_HOOK,
+	MSG_COUNT
+};
+
+const char *tr(enum todo_message);
+
+const char *todo_display_title(const char *);
 
 struct todo_card {
 	enum todo_card_kind	 kind;
@@ -252,6 +429,7 @@ struct todo_settings {
 	u_int		title_lines;
 	enum todo_agent	agent;
 	char		*theme;	/* NULL is the terminal theme */
+	enum todo_language language;
 	u_int		done_hours;	/* 0: never hide by time */
 	u_int		done_limit;	/* 0: show every done TODO */
 	char		**snippets;	/* what Enter can send to a card */
@@ -294,16 +472,16 @@ extern int todo_on_selection;
 /* The state marks and words, in the order of the card state menu. */
 struct todo_state_info {
 	const char		*name;
-	const char		*text;
+	enum todo_message	 text;
 	enum todo_colour_role	 role;
 };
 
 extern const struct todo_state_info todo_states[];
 
 struct todo_action_info {
-	const char	*name;
-	const char	*pending;
-	const char	*failed;
+	const char		*name;
+	enum todo_message	 pending;
+	enum todo_message	 failed;
 };
 
 extern const struct todo_action_info todo_actions[];
@@ -347,14 +525,14 @@ struct todo_project *todo_find_project(int64_t);
 u_int
 todo_ordered_projects(struct todo_project ***listp);
 
-u_int	todo_max_count(struct session *);
+u_int	todo_column_count(struct session *, u_int);
 
 void	todo_clamp_selection(struct client *);
 
 void	todo_follow_selection(struct client *);
 
 void	todo_clamp_offset(struct client *, struct session *, u_int,
-		    u_int);
+		    u_int, u_int, int);
 
 void	todo_redraw(int64_t, int);
 
@@ -377,7 +555,7 @@ struct todo_home_item {
 	struct todo_card	 card;
 };
 
-extern const char *todo_home_headings[TODO_COLUMNS];
+extern enum todo_message todo_home_headings[TODO_COLUMNS];
 
 void	todo_home_sort(int64_t);
 
@@ -405,7 +583,8 @@ void	todo_add_fg(struct evbuffer *, enum todo_colour_role);
 
 void	todo_add_separator(struct evbuffer *, int);
 
-u_int	todo_card_block_height(struct client *, struct session *, u_int);
+u_int	todo_card_height(struct client *, struct session *, u_int,
+		    u_int);
 
 struct todo *todo_item_at(struct todo_items *, u_int);
 
@@ -522,6 +701,11 @@ void	todo_new(struct client *, struct cmdq_item *, int);
 void	todo_snippet_dialog(struct client *);
 
 struct window_pane *todo_api_card_pane(struct window *);
+
+void	todo_api_add_session(struct evbuffer *, struct winlink *,
+	    struct window_pane *);
+
+void	todo_api_notify_review_decision(int64_t, int64_t, const char *);
 
 void	todo_pane_paste(struct window_pane *, const char *);
 

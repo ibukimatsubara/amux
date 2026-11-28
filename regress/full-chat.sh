@@ -26,6 +26,7 @@ TMUX_TMPDIR=$DIR
 HOME=$DIR/home
 export TMUX_TMPDIR HOME
 mkdir -p "$HOME/.config/amux" "$HOME/proj" "$DIR/bin"
+printf '{"language":"ja"}\n' >"$HOME/.config/amux/settings.json"
 SOCKET=$DIR/amux-$(id -u)/todo.sock
 INNER="$TEST_TMUX -Lfull-inner -f/dev/null"
 OUTER="$TEST_TMUX -Lfull-outer -f/dev/null"

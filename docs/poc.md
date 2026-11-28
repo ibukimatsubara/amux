@@ -1,16 +1,39 @@
 # amux を試す（PoC）
 
-wodker の看板（TODO・Issue・PR）と Claude Code を、amux の上で使うまでの手順です。
+amux の看板（TODO・Issue・PR）と Claude Code を使うまでの手順です。
 
 ## ビルドと配置
 
 必要なツールと版、ビルドと配置の手順は [build.md](build.md) にまとめています。
-`amux`・`amux-todo`・`amux-github` の3つを、`PATH` の通った同じフォルダに置きます。
+`amux`・`amux-todo`・`amux-github`・`amux-decide` の4つを、`PATH` の通った同じフォルダに置きます。
+`amux-decide` は判断キューです。構成・DB・受け渡しは [decide-server.png](decide-server.png)（元の図は [decide-server.excalidraw](decide-server.excalidraw)）にまとめています。
 
 看板を使うには、ほかに次のものが要ります。
 
 - `gh`（GitHub にログイン済み。`gh auth status` で確かめる）
 - `claude`（Claude Code。TODO から開くときに使う）
+
+### 外のエージェントへ知らせる（webhook）
+
+`~/.config/amux/settings.json` の `decide.hooks` に URL を並べると、次のときに `amux-decide` がその URL へ JSON を POST します。
+常駐の AI エージェントやチャットのボットが、状態を読みに行かなくても判断待ちに気づけるようにするためのものです。
+送るのは1回だけで、失敗しても送り直しません。
+URL は `http://` だけに対応します（`https://` には送れません）。
+
+```json
+{"decide": {"hooks": ["http://<ボットの受け口>"]}}
+```
+
+| `event` | 送るとき | ほかの中身 |
+| --- | --- | --- |
+| `decision` | `amux-decide ask` で判断のカードが出たとき | カード全体と、答えを返す `url` |
+| `session_needs_confirmation` | カードの会話が確認待ちになったとき | `session`（API の会話一覧と同じ形。`ai.session_id` で会話を操作できる） |
+| `session_done` | カードの会話が返答済みになったとき | `session`（同上） |
+| `review_decision` | PR が `!判断待ち` になったとき（レビューが人の判断を求めたとき、またはスケジュールの修正回数が上限に達したとき） | `project`（`id`・`name`）と `about`（`kind`・`number`・`title`） |
+
+`decision` 以外の3つには、知らせた amux server のソケット（`server_socket`）も付けます。amux server を複数動かすと会話の id が重なるためです。
+スケジュールが始めた会話の確認待ち・返答済みは送りません。結果は `review_decision` で分かるためです。
+amux を起動した時点ですでに判断待ちの PR と、判断待ちの状態で新しく現れた PR も送りません。
 
 ## 使い方
 
@@ -67,7 +90,7 @@ amux todo add "牛乳を買う"         # プロジェクトなしの TODO を�
 `新しい会話を始める` は settings.json の `agent` のエージェントで始めます。
 続く `会話` には、そのカードの会話を新しい順に並べます。Claude Code の会話は最初の依頼を受けた時点から amux-todo が覚え、終わった会話も並んで、選ぶと `claude --resume` で続きから再開します。依頼を送らずに終えた会話は残りません。Codex・Pi・dsh-tui・Antigravity CLI（`agy`）の会話は、開いている間だけ並びます。
 会話の名前は最初に送った依頼の1行目で、開いている会話には 作業中・確認待ち・返答済み を出します。
-`amux session start`（MCP の `session_start`）で始めた会話には、開いている間、誰が始めたかを `--by` の名前で `by Muse` のように出し、`--by` が無ければ `by CLI` と出します。看板から始めた会話には出しません。
+`amux session start`（MCP の `session_start`）で始めた会話には、開いている間、誰が始めたかを `--by` の名前で `by my-bot` のように出し、`--by` が無ければ `by CLI` と出します。看板から始めた会話には出しません。
 新しい5件のあとに `すべての会話（N件）…` があり、選ぶとすべての会話を並べ直して開きます。PR のカードは、紐づく Issue の会話も並べます。
 Issue・PR のカードは、最後の `操作` に Approve・マージ・クローズ（Issue はクローズだけ）とその列の状態が並びます。
 
