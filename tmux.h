@@ -2401,7 +2401,7 @@ struct client {
 	struct side_status_line	 side_status;
 	u_int			 todo_column;
 	u_int			 todo_row;
-	u_int			 todo_offset;
+	u_int			 todo_offset[4]; /* per board column, TODO_COLUMNS */
 	u_int			 todo_spinners;
 	int			 todo_sel_set;
 	int			 todo_sel_kind;

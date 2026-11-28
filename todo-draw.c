@@ -461,7 +461,7 @@ todo_card_heading(struct client *c, struct session *s, u_int column,
 	if (!todo_card_at(s, column, row, &card, &project_id) ||
 	    !todo_card_deferred(&card, project_id))
 		return (0);
-	if (row == 0 || (c != NULL && row == c->todo_offset))
+	if (row == 0 || (c != NULL && row == c->todo_offset[column]))
 		return (1);
 	if (!todo_card_at(s, column, row - 1, &above, &above_project_id))
 		return (0);
@@ -552,19 +552,17 @@ todo_card_line_count(struct client *c, struct session *s, u_int column,
 	return (lines + todo_card_heading(c, s, column, row));
 }
 
+/* The rows a card takes in its column, with the blank row under it. */
 u_int
-todo_card_block_height(struct client *c, struct session *s, u_int row)
+todo_card_height(struct client *c, struct session *s, u_int column,
+    u_int row)
 {
-	u_int	column, lines, height = 0;
+	u_int	lines;
 
-	for (column = 0; column < TODO_COLUMNS; column++) {
-		lines = todo_card_line_count(c, s, column, row);
-		if (lines > height)
-			height = lines;
-	}
-	if (height == 0)
+	lines = todo_card_line_count(c, s, column, row);
+	if (lines == 0)
 		return (0);
-	return (height + 1);
+	return (lines + 1);
 }
 
 static void
@@ -913,7 +911,9 @@ todo_get(struct client *c, struct session *s)
 	};
 	const char		**headings = board_headings;
 	struct todo_items	*items = NULL;
-	u_int			 count, rows = 0, visible = 0, offset = 0;
+	u_int			 rows = 0, visible = 0, counts[TODO_COLUMNS];
+	u_int			 offsets[TODO_COLUMNS], ends[TODO_COLUMNS];
+	u_int			 cards[TODO_COLUMNS], lines[TODO_COLUMNS];
 	u_int			 line = 0, j, k, height, used, from = 0;
 	int			 selected, rule, frame;
 
@@ -1003,7 +1003,6 @@ todo_get(struct client *c, struct session *s)
 			if (p != NULL)
 				items = &p->todos;
 		}
-		count = todo_max_count(s);
 		if (c != NULL) {
 			if (rows >= 4)
 				visible = rows - 3;
@@ -1011,48 +1010,72 @@ todo_get(struct client *c, struct session *s)
 				visible = rows - 1;
 			if (banner != NULL && visible > 0)
 				visible--;
-			todo_clamp_offset(c, s, count, visible);
-			offset = c->todo_offset;
 		}
 
-		used = 0;
-		for (i = offset; i < count; i++) {
-			height = todo_card_block_height(c, s, i);
-			if (height == 0)
-				continue;
-			if (i + 1 == count)
-				height--;
-			if (c != NULL && i != offset && used + height > visible)
-				break;
-			for (k = 0; k < height; k++) {
-				evbuffer_add(buffer, "#[nl]",
-				    strlen("#[nl]"));
-				for (j = 0; j < TODO_COLUMNS; j++) {
-					todo_add_separator(buffer, frame &&
-					    (j == column || j == column + 1));
-					selected = (c != NULL && j == column &&
-					    i == row &&
-					    k < todo_card_line_count(c, s, j,
-					    i) &&
-					    !(k == 0 &&
-					    todo_card_heading(c, s, j, i)));
-					if (selected)
-						evbuffer_add_printf(buffer,
-						    "#[bg=%s]",
-						    todo_colour(
-						    TODO_ROLE_SELECTION_BG));
-					todo_on_selection = selected;
-					todo_add_column_line(buffer, c, s,
-					    items, i, j, k, columns[j]);
-					todo_on_selection = 0;
-					if (selected)
-						evbuffer_add(buffer,
-						    "#[bg=default]",
-						    strlen("#[bg=default]"));
-				}
-				line++;
+		/*
+		 * Each column scrolls on its own: lay out the cards of every
+		 * column from its own first card, as many as fit.
+		 */
+		height = 0;
+		for (j = 0; j < TODO_COLUMNS; j++) {
+			counts[j] = todo_column_count(s, j);
+			offsets[j] = 0;
+			if (c != NULL) {
+				todo_clamp_offset(c, s, j, counts[j], visible,
+				    j == column);
+				offsets[j] = c->todo_offset[j];
 			}
-			used += height;
+			used = 0;
+			for (i = offsets[j]; i < counts[j]; i++) {
+				k = todo_card_height(c, s, j, i);
+				if (i + 1 == counts[j] && k != 0)
+					k--;
+				if (c != NULL && i != offsets[j] &&
+				    used + k > visible)
+					break;
+				used += k;
+			}
+			ends[j] = i;
+			cards[j] = offsets[j];
+			lines[j] = 0;
+			if (used > height)
+				height = used;
+		}
+
+		for (k = 0; k < height; k++) {
+			evbuffer_add(buffer, "#[nl]", strlen("#[nl]"));
+			for (j = 0; j < TODO_COLUMNS; j++) {
+				todo_add_separator(buffer, frame &&
+				    (j == column || j == column + 1));
+				while (cards[j] < ends[j] && lines[j] >=
+				    todo_card_height(c, s, j, cards[j])) {
+					cards[j]++;
+					lines[j] = 0;
+				}
+				if (cards[j] >= ends[j]) {
+					todo_pad(buffer, 0, columns[j]);
+					continue;
+				}
+				i = cards[j];
+				selected = (c != NULL && j == column &&
+				    i == row &&
+				    lines[j] < todo_card_line_count(c, s, j,
+				    i) &&
+				    !(lines[j] == 0 &&
+				    todo_card_heading(c, s, j, i)));
+				if (selected)
+					evbuffer_add_printf(buffer, "#[bg=%s]",
+					    todo_colour(TODO_ROLE_SELECTION_BG));
+				todo_on_selection = selected;
+				todo_add_column_line(buffer, c, s, items, i, j,
+				    lines[j], columns[j]);
+				todo_on_selection = 0;
+				if (selected)
+					evbuffer_add(buffer, "#[bg=default]",
+					    strlen("#[bg=default]"));
+				lines[j]++;
+			}
+			line++;
 		}
 
 		/* The line over the status line: pad down to the last row. */

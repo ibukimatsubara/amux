@@ -343,14 +343,14 @@ struct todo_project *todo_find_project(int64_t);
 u_int
 todo_ordered_projects(struct todo_project ***listp);
 
-u_int	todo_max_count(struct session *);
+u_int	todo_column_count(struct session *, u_int);
 
 void	todo_clamp_selection(struct client *);
 
 void	todo_follow_selection(struct client *);
 
 void	todo_clamp_offset(struct client *, struct session *, u_int,
-		    u_int);
+		    u_int, u_int, int);
 
 void	todo_redraw(int64_t, int);
 
@@ -401,7 +401,8 @@ void	todo_add_fg(struct evbuffer *, enum todo_colour_role);
 
 void	todo_add_separator(struct evbuffer *, int);
 
-u_int	todo_card_block_height(struct client *, struct session *, u_int);
+u_int	todo_card_height(struct client *, struct session *, u_int,
+		    u_int);
 
 struct todo *todo_item_at(struct todo_items *, u_int);
 
