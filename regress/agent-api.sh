@@ -276,7 +276,7 @@ check "d['about']['kind'] == 'issue' and d['about']['number'] == 10 and
 
 printf 'check the nightly build\n' | $AMUX schedule create --name nightly \
     --daily 08:00 --project proj --prompt-stdin --json |
-    check "d['name'] == 'nightly' and d['enabled'] and
+    check "d['name'] == 'nightly' and 'enabled' not in d and
     d['projects'] == ['proj'] and d['trigger'] == {'daily': '08:00'}" ||
 	fail "schedule create failed"
 python3 -c '
@@ -289,13 +289,20 @@ $AMUX schedule list --json | check "'nightly' in [s['name'] for s in
 $AMUX schedule edit nightly --weekly "mon 09:00" --json |
     check "d['trigger'] == {'weekly': 'mon 09:00'} and
     d['prompt'] == 'check the nightly build'" || fail "schedule edit failed"
-$AMUX schedule disable nightly --json | check "d['enabled'] is False" ||
-	fail "schedule disable failed"
-$AMUX schedule show nightly --json | check "d['enabled'] is False and
+$AMUX schedule disable nightly --json >/dev/null 2>&1 &&
+	fail "schedule disable without --project did not fail"
+$AMUX schedule disable nightly --project proj --json |
+    check "d['projects'] == [] and 'enabled' not in d" ||
+	fail "schedule disable --project did not take proj out"
+$AMUX schedule show nightly --json | check "d['projects'] == [] and
     d['trigger'] == {'weekly': 'mon 09:00'}" ||
 	fail "schedule show does not see the edits"
-$AMUX schedule enable nightly --json | check "d['enabled'] is True" ||
-	fail "schedule enable failed"
+$AMUX schedule enable nightly --project proj --json |
+    check "d['projects'] == ['proj']" ||
+	fail "schedule enable --project did not put proj in"
+$AMUX schedule enable nightly --project proj --json |
+    check "d['projects'] == ['proj']" ||
+	fail "schedule enable --project twice added proj twice"
 $AMUX schedule edit nightly --rename weekly --json | check "d['name'] ==
     'weekly'" || fail "schedule edit --rename failed"
 $AMUX schedule edit weekly --rename nightly >/dev/null || fail "rename back failed"

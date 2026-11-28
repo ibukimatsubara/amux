@@ -200,7 +200,7 @@ tabs()
 
 
 cat >"$CONF/schedules.json" <<'EOF'
-{"schedules": [{"name": "夜の点検", "enabled": false, "projects": [],
+{"schedules": [{"name": "夜の点検", "projects": [],
   "trigger": {"daily": "08:00"}, "prompt": "x"}]}
 EOF
 
