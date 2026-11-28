@@ -1,0 +1,36 @@
+name: Channels
+
+on:
+  release:
+  schedule:
+    - cron: '17 0 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: channels
+
+jobs:
+  move-tags:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: point latest and stable at their releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 100 \
+            --json tagName,isDraft,isPrerelease,publishedAt > releases.json
+          sh .github/channels.sh < releases.json > channels.txt
+          cat channels.txt
+          while read -r channel tag; do
+            git tag -f "$channel" "$tag^{commit}"
+            git push origin "+refs/tags/$channel:refs/tags/$channel"
+          done < channels.txt

@@ -52,6 +52,21 @@ brew install autoconf automake pkg-config bison libevent ncurses utf8proc
 Rust は Linux と同じく rustup で入れます。
 macOS の手順は `configure` の指定（下の「ビルド」）を含めて、空の環境ではまだ通していません。
 
+## install.sh で入れる
+
+上の「必要なもの」を入れたあと、`install.sh` を使うと、ビルドと配置をまとめて行えます。
+引数には、入れる版を `latest`・`stable`・`v0.1.0` のどれかで渡します（省くと `latest`）。
+`latest` と `stable` の意味は [versioning.md](versioning.md#チャネル) にあります。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ibukimatsubara/amux/master/install.sh | sh -s -- stable
+```
+
+`install.sh` は、指定した版を一時フォルダに clone し、下の「ビルド」「配置」と同じ手順で3つのプログラムを `~/.local/bin` に入れます。
+入れる場所は `PREFIX`（既定は `~/.local`）で変えられます。
+更新するときも、同じコマンドを実行し直します。
+新しい版は、動いている amux のサーバーを `amux kill-server` で止め、起動し直すと使われます。
+
 ## ビルド
 
 リポジトリのルートで実行します。
