@@ -27,6 +27,9 @@ input { width: 100%; box-sizing: border-box; padding: .6rem; font-size: 1rem; bo
 </div>
 <div id="list">読み込み中…</div>
 <script>
+// A reload rebuilds the inputs, so keep what was typed for each unanswered card.
+const drafts = {};
+
 async function load() {
   const res = await fetch('/api/decisions');
   const cards = await res.json();
@@ -75,6 +78,10 @@ function render(card) {
   const comment = document.createElement('input');
   comment.type = 'text';
   comment.placeholder = 'ひとこと（任意）';
+  comment.value = drafts[card.id] || '';
+  comment.addEventListener('input', () => {
+    drafts[card.id] = comment.value;
+  });
 
   for (const option of card.options) {
     const button = document.createElement('button');
