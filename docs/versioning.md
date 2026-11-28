@@ -25,12 +25,19 @@ amux のバージョンは [Semantic Versioning 2.0.0](https://semver.org/lang/j
 タグは `v` を付けた `v0.1.0` の形にする。
 このリポジトリには tmux 本家のタグ（`3.8` など、`v` なし）が入っているので、`v` を付けて区別する。
 
+## ブランチ
+
+| ブランチ | 役割 |
+| --- | --- |
+| `develop` | 既定ブランチ。作業ブランチは `develop` から切り、PR も `develop` へ出す |
+| `main` | リリースするブランチ。リリースのときだけ `develop` をマージし、タグはここに打つ |
+
 ## リリースの手順
 
 1. `configure.ac` の `AMUX_VERSION=` の行を新しいバージョンにする。
 2. `CHANGELOG.md` の「未リリース」を新しいバージョンの見出しに変え、日付と元にした tmux のコミットを書く。
-3. その変更を master にマージする。
-4. マージ後の master に注釈付きタグを打って push する。
+3. その変更を `develop` にマージし、`develop` を `main` にマージする。
+4. マージ後の `main` に注釈付きタグを打って push する。
 
    ```sh
    git tag -a v0.1.0 -m "amux 0.1.0"
@@ -45,7 +52,7 @@ Release の本文は、`CHANGELOG.md` のそのバージョンの節になる。
 - `CHANGELOG.md` にそのバージョンの節がない。
 - ビルドが通らない。
 
-失敗したら、直して master にマージし、タグを消してから打ち直す。
+失敗したら、直して `develop` から `main` までマージし、タグを消してから打ち直す。
 
 ```sh
 git push origin :refs/tags/v0.1.0
