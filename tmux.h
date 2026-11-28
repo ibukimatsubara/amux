@@ -4642,6 +4642,8 @@ int		 schedule_lists_project(u_int, int64_t);
 void		 schedule_toggle_project(u_int, const char *);
 char		*schedule_get_json(u_int);
 int		 schedule_set_json(u_int, const char *, char **);
+char		*schedule_get_prompt(u_int);
+int		 schedule_set_prompt(u_int, const char *, char **);
 int		 schedule_add_json(const char *, char **);
 
 /* json.c */
