@@ -241,6 +241,19 @@ fn muse_hands_a_card_to_the_human_and_it_lists_first() {
 }
 
 #[test]
+fn an_answered_card_cannot_be_handed_back_to_the_human() {
+    let env = Env::new("late-human", &[]);
+    let _server = env.start();
+    let id = env.ask_id("%12", CARD);
+    env.http("POST", &format!("/api/decisions/{id}/answer"), Some(&json!({"option": "A案", "by": "human"})));
+    let (status, _) = env.http("POST", &format!("/api/decisions/{id}/human"), Some(&json!({})));
+    assert_eq!(status, 409);
+    let d = env.decision(id);
+    assert_eq!(d["state"], "answered");
+    assert_eq!(d["answer"], "A案");
+}
+
+#[test]
 fn the_answer_is_typed_into_the_pane_that_asked() {
     let env = Env::new("deliver", &[]);
     env.set_panes(&["%12"]);
