@@ -234,7 +234,6 @@ struct todo_schedule_edit {
 static const char todo_schedule_template[] =
 "{\n"
 "  \"name\": \"新しいスケジュール\",\n"
-"  \"enabled\": false,\n"
 "  \"projects\": [],\n"
 "  \"trigger\": {\"daily\": \"09:00\"},\n"
 "  \"prompt\": \"\"\n"
@@ -821,8 +820,7 @@ todo_settings_rows(u_int category, struct client *c,
 	const struct todo_key_row	*kr;
 	struct todo_project		**list, *p;
 	const char			*name;
-	char				*label, *value, *dir, *trigger;
-	int				 enabled;
+	char				*label, *value, *dir, *trigger, *projects;
 	u_int				 n = 0, i, count;
 
 	switch (category) {
@@ -866,10 +864,14 @@ todo_settings_rows(u_int category, struct client *c,
 		break;
 	case TODO_SETTINGS_SCHEDULES:
 		p = todo_settings_project(c);
-		for (i = 0; schedule_get(i, &name, &trigger, &enabled) == 0;
-		    i++) {
-			xasprintf(&label, "%s  %s  %s",
-			    enabled ? "ON" : "OFF", name, trigger);
+		for (i = 0; schedule_get(i, &name, &trigger) == 0; i++) {
+			projects = schedule_project_names(i);
+			if (projects == NULL)
+				xasprintf(&label, "%s  %s", name, trigger);
+			else
+				xasprintf(&label, "%s  %s  %s", name, trigger,
+				    projects);
+			free(projects);
 			free(trigger);
 			todo_settings_add(&rows, &n, TODO_SETTINGS_SCHEDULE,
 			    label, NULL, i);
@@ -1682,9 +1684,8 @@ todo_settings_schedule_name(u_int index)
 {
 	const char	*name;
 	char		*trigger;
-	int		 enabled;
 
-	if (schedule_get(index, &name, &trigger, &enabled) != 0)
+	if (schedule_get(index, &name, &trigger) != 0)
 		return (NULL);
 	free(trigger);
 	return (xstrdup(name));
@@ -1710,10 +1711,10 @@ todo_settings_choice_apply(__unused struct cmdq_item *item, void *data)
 	struct todo_settings_choice	*ch = data;
 	const char			*name;
 	char				*trigger;
-	int				 enabled, ok = 0;
+	int				 ok = 0;
 	u_int				 i;
 
-	if (schedule_get(ch->index, &name, &trigger, &enabled) == 0) {
+	if (schedule_get(ch->index, &name, &trigger) == 0) {
 		free(trigger);
 		if (ch->name != NULL && strcmp(name, ch->name) == 0 &&
 		    (ch->is_agent || schedule_agent(ch->index) == ch->agent))
@@ -1881,7 +1882,6 @@ todo_settings_change(struct client *c, struct todo_settings_row *row)
 		todo_settings_next_title_lines();
 		break;
 	case TODO_SETTINGS_SCHEDULE:
-		schedule_toggle(row->index);
 		break;
 	case TODO_SETTINGS_SCHEDULE_PROJECT:
 		p = todo_settings_project(c);

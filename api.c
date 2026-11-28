@@ -97,7 +97,7 @@ static const struct api_command api_commands[] = {
 	{ "schedule create",
 	  "schedule create --name N --prompt-stdin TRIGGER [--project P] "
 	  "[--agent A] [--model M]",
-	  "Create a schedule, turned on; TRIGGER is one of --every, --daily, "
+	  "Create a schedule; TRIGGER is one of --every, --daily, "
 	  "--weekly, --monthly, --github or --hook, and the prompt is read "
 	  "from stdin.", "Schedule", schedule_api_create,
 	  { { "--name", API_STRING, 1, "The schedule name." },
@@ -120,12 +120,16 @@ static const struct api_command api_commands[] = {
 	    { "--model", API_STRING, 0, "The agent's model; empty is the "
 	        "default." },
 	    API_TRIGGERS } },
-	{ "schedule enable", "schedule enable NAME", "Turn a schedule on.",
-	  "Schedule", schedule_api_enable,
-	  { { "NAME", API_STRING, 1, "The schedule name." } } },
-	{ "schedule disable", "schedule disable NAME", "Turn a schedule off.",
-	  "Schedule", schedule_api_disable,
-	  { { "NAME", API_STRING, 1, "The schedule name." } } }
+	{ "schedule enable", "schedule enable NAME --project P",
+	  "Turn a schedule on in a project.", "Schedule",
+	  schedule_api_enable,
+	  { { "NAME", API_STRING, 1, "The schedule name." },
+	    { "--project", API_STRING, 1, "The project to run in." } } },
+	{ "schedule disable", "schedule disable NAME --project P",
+	  "Turn a schedule off in a project.", "Schedule",
+	  schedule_api_disable,
+	  { { "NAME", API_STRING, 1, "The schedule name." },
+	    { "--project", API_STRING, 1, "The project to run in." } } }
 };
 
 static const struct {
