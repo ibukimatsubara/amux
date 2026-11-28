@@ -263,8 +263,8 @@ wait_for 'screen | grep -q "prov-b/pi-model-new"' "reload-settings did not list 
 # Saving a schedule from the CLI reloads the schedules but does not ask pi
 # for its models again: that is left to startup and reload-settings.
 calls=$(wc -l <"$HOME/list-models-calls")
-$INNER schedule disable 夜の点検 >/dev/null || fail "schedule disable failed"
-$INNER schedule enable 夜の点検 >/dev/null || fail "schedule enable failed"
+$INNER schedule disable 夜の点検 --project proj >/dev/null || fail "schedule disable failed"
+$INNER schedule enable 夜の点検 --project proj >/dev/null || fail "schedule enable failed"
 sleep 1
 [ "$(wc -l <"$HOME/list-models-calls")" = "$calls" ] ||
 	fail "saving a schedule ran pi --list-models again"
