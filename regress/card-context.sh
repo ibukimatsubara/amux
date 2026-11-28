@@ -295,9 +295,10 @@ $ISSUE_TAIL"
 told dsh-tui persona | head -1 | grep -qx "You are a coding agent." ||
 	fail "dsh-tui's persona does not start with its default sentence"
 
-# agy on Issue #52, through a SessionStart hook added next to the user's own.
+# agy on Issue #52, through a SessionStart hook added next to the user's own,
+# which may use an empty matcher for every tool.
 mkdir -p "$HOME/.gemini/config"
-printf '{"mine":{"SessionStart":[{"command":"cat >/dev/null; echo {}"}]}}\n' \
+printf '{"mine":{"SessionStart":[{"command":"cat >/dev/null; echo {}"}],"PreToolUse":[{"matcher":"","hooks":[]}]}}\n' \
     >"$HOME/.gemini/config/hooks.json"
 keys C-]
 agent agy
