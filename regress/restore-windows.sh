@@ -121,7 +121,7 @@ restart()
 $AMUX new-session -d -s main "exec sleep 100" || exit 1
 $AMUX project add "$HOME/proj" || fail "project add failed"
 wait_for '$AMUX has-session -t proj 2>/dev/null' "no proj session"
-for t in working waiting closed; do
+for t in working waiting closed stopped; do
 	amux-todo add 1 "$t" >/dev/null || fail "adding $t failed"
 done
 wait_for '$AMUX todo list --json | grep -q closed' "the todos did not arrive"
@@ -129,18 +129,26 @@ wait_for '$AMUX todo list --json | grep -q closed' "the todos did not arrive"
 W=$(start "$(todo_id working)" "build it") || fail "starting working failed"
 A=$(start "$(todo_id waiting)" "ask me") || fail "starting waiting failed"
 C=$(start "$(todo_id closed)" "drop it") || fail "starting closed failed"
+X=$(start "$(todo_id stopped)" "stop me") || fail "starting stopped failed"
 $AMUX set -w -t "$W" @ai_state working
 $AMUX set -w -t "$A" @ai_state waiting
+# Claude Code runs no Stop hook when it is interrupted; amux sees the Escape.
+$AMUX set -w -t "$X" @ai_state working
+$AMUX send-keys -t "$X" Escape
+[ "$($AMUX display -p -t "$X" '#{@ai_state}')" = replied ] ||
+	fail "Escape did not end the working state"
+CX=$($AMUX display -p -t "$X" '#{@conversation}')
 CW=$($AMUX display -p -t "$W" '#{@conversation}')
 CA=$($AMUX display -p -t "$A" '#{@conversation}')
 CC=$($AMUX display -p -t "$C" '#{@conversation}')
-[ -n "$CW" ] && [ -n "$CA" ] && [ -n "$CC" ] || fail "a conversation has no id"
+[ -n "$CW" ] && [ -n "$CA" ] && [ -n "$CC" ] && [ -n "$CX" ] ||
+	fail "a conversation has no id"
 $AMUX kill-window -t "$C"
 sleep 2
 
 restart
-wait_for '[ "$(card_windows "$AMUX")" -eq 2 ]' "the open conversations were not reopened"
-wait_for '[ -n "$(args_for "$CW")" ] && [ -n "$(args_for "$CA")" ]' \
+wait_for '[ "$(card_windows "$AMUX")" -eq 3 ]' "the open conversations were not reopened"
+wait_for '[ -n "$(args_for "$CW")" ] && [ -n "$(args_for "$CA")" ] && [ -n "$(args_for "$CX")" ]' \
     "Claude Code did not start in the reopened windows"
 f=$(args_for "$CW")
 grep -q -x -- --resume "$f" || fail "the working conversation was not started with --resume"
@@ -148,6 +156,7 @@ grep -q 続きから "$f" || fail "the working conversation was not asked to go 
 f=$(args_for "$CA")
 grep -q -x -- --resume "$f" || fail "the waiting conversation was not started with --resume"
 grep -q 続きから "$f" && fail "the waiting conversation was asked to go on"
+grep -q 続きから "$(args_for "$CX")" && fail "the interrupted conversation was asked to go on"
 [ -z "$(args_for "$CC")" ] || fail "the closed conversation was reopened"
 $AMUX list-windows -t proj -F '#{@conversation}' | grep -q -x -- "$CW" ||
 	fail "the reopened window does not hold its conversation"
@@ -165,7 +174,7 @@ sleep 2
 $AMUX run-shell 'sleep 3' &
 sleep 0.3
 restart
-wait_for '[ "$(card_windows "$AMUX")" -eq 2 ]' "a restart during a running command did not reopen the conversations"
+wait_for '[ "$(card_windows "$AMUX")" -eq 3 ]' "a restart during a running command did not reopen the conversations"
 wait_for '[ -n "$(args_for "$CW")" ] && [ -n "$(args_for "$CA")" ]' \
     "a second restart lost a conversation"
 
