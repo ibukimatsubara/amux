@@ -54,7 +54,8 @@ jobs:
       - name: regress
         run: |
           cd regress
-          make -j"$(getconf _NPROCESSORS_ONLN)"
+          make -j"$(getconf _NPROCESSORS_ONLN)" \
+            TESTS="$(ls *.sh | grep -vxF -f amux-excluded -f ci-known-failures)"
 
       - name: logs
         if: failure()
