@@ -134,9 +134,18 @@ $AMUX set -w -t "$W" @ai_state working
 $AMUX set -w -t "$A" @ai_state waiting
 # Claude Code runs no Stop hook when it is interrupted; amux sees the Escape.
 $AMUX set -w -t "$X" @ai_state working
+SH=$($AMUX split-window -d -P -F '#{pane_id}' -t "$X" "exec cat") ||
+	fail "splitting the stopped window failed"
+$AMUX send-keys -t "$SH" C-c
+[ "$($AMUX display -p -t "$X" '#{@ai_state}')" = working ] ||
+	fail "C-c in another pane ended the working state"
 $AMUX send-keys -t "$X" Escape
-[ "$($AMUX display -p -t "$X" '#{@ai_state}')" = replied ] ||
+[ -z "$($AMUX display -p -t "$X" '#{@ai_state}')" ] ||
 	fail "Escape did not end the working state"
+AT=$($AMUX display -p -t "$X" '#{@ai_state_at}')
+$AMUX set -w -t "$X" @ai_state replied
+[ "$($AMUX display -p -t "$X" '#{@ai_state_at}')" != "$AT" ] ||
+	fail "the Stop after an Escape was not taken as a new state"
 CX=$($AMUX display -p -t "$X" '#{@conversation}')
 CW=$($AMUX display -p -t "$W" '#{@conversation}')
 CA=$($AMUX display -p -t "$A" '#{@conversation}')
