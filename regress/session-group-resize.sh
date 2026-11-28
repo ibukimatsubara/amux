@@ -10,7 +10,8 @@ PATH=/bin:/usr/bin
 TERM=screen
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
-TMUX="$TEST_TMUX -LtestA$$ -f/dev/null"
+UPSTREAM_CONF=$(readlink -f upstream.conf)
+TMUX="$TEST_TMUX -LtestA$$ -f$UPSTREAM_CONF"
 $TMUX kill-server 2>/dev/null
 
 TMP1=$(mktemp)
@@ -40,8 +41,10 @@ done
 # Create a grouped session with a larger 30x10 client, also in control mode. It
 # starts on window 0 (inherited), then switches to window 1 with
 # `switch-client`.
+# The grouped sessions are named: amux moves the client of a plain unnamed
+# "new" to its home session.
 (echo "refresh-client -C 30,10"; echo "switch-client -t :=1"; sleep 5) |
-	$TMUX -f/dev/null -C new -t test -x 30 -y 10 >$TMP2 2>&1 &
+	$TMUX -f/dev/null -C new -t test -s big -x 30 -y 10 >$TMP2 2>&1 &
 
 # Wait briefly for the switch-client command to execute, then check.
 # The resize should happen immediately (within 0.2s).
@@ -52,7 +55,7 @@ OUT1=$($TMUX display -t test:1 -p '#{window_width}x#{window_height}' 2>/dev/null
 # Create a third grouped session with a 25x8 client, switch to window 1
 # using selectw instead of switch-client.
 (echo "refresh-client -C 25,8"; echo "selectw -t :1"; sleep 5) |
-	$TMUX -f/dev/null -C new -t test -x 25 -y 8 >$TMP3 2>&1 &
+	$TMUX -f/dev/null -C new -t test -s mid -x 25 -y 8 >$TMP3 2>&1 &
 
 sleep 0.2
 OUT2=$($TMUX display -t test:1 -p '#{window_width}x#{window_height}' 2>/dev/null)

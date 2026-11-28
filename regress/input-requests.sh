@@ -22,7 +22,7 @@ import time
 
 tmux = sys.argv[1]
 label = "testA%d" % os.getpid()
-server = [tmux, "-L" + label, "-f/dev/null"]
+server = [tmux, "-L" + label, "-f" + os.path.abspath("upstream.conf")]
 
 def run(*args, check=True):
     return subprocess.run(server + list(args), check=check,
@@ -32,7 +32,7 @@ def attach():
     pid, fd = os.forkpty()
     if pid == 0:
         os.environ["TERM"] = "xterm-256color"
-        os.execl(tmux, tmux, "-L" + label, "-f/dev/null", "attach-session",
+        os.execl(tmux, tmux, "-L" + label, "-f" + os.path.abspath("upstream.conf"), "attach-session",
             "-t", "requests")
     os.set_blocking(fd, False)
     return pid, fd

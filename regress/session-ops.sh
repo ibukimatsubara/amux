@@ -27,7 +27,8 @@ LC_ALL=C.UTF-8
 export TERM LANG LC_ALL
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
-TMUX="$TEST_TMUX -LtestA$$ -f/dev/null"
+UPSTREAM_CONF=$(readlink -f upstream.conf)
+TMUX="$TEST_TMUX -LtestA$$ -f$UPSTREAM_CONF"
 $TMUX kill-server 2>/dev/null
 
 # check_ok $cmd...
@@ -155,9 +156,11 @@ check_attached_destroy()
 	script=$outdir/inner.sh
 	rcfile=$outdir/rc
 
+	# Named: amux moves the client of a plain unnamed "new" to its home
+	# session.
 	cat >"$script" <<-EOF
 	#!/bin/sh
-	"$TEST_TMUX" -LtestInner$$-$mode -f/dev/null new \\; \
+	"$TEST_TMUX" -LtestInner$$-$mode -f$UPSTREAM_CONF new -s inner \\; \
 		set -g detach-on-destroy $mode \\; send exit Enter
 	printf '%s\n' \$? >"$rcfile"
 	EOF

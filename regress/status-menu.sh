@@ -1,7 +1,7 @@
 #!/bin/sh
 
-# Status menus are displayed in the visible window, target the clicked
-# window, and are placed beside the clicked row on either side status line.
+# Status menus are displayed in the visible window and target the clicked
+# window.
 
 PATH=/bin:/usr/bin
 TERM=screen
@@ -9,8 +9,9 @@ LC_ALL=C.UTF-8
 export PATH TERM LC_ALL
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
-TMUX="$TEST_TMUX -LtestA$$ -f/dev/null"
-TMUX2="$TEST_TMUX -LtestB$$ -f/dev/null"
+UPSTREAM_CONF=$(readlink -f upstream.conf)
+TMUX="$TEST_TMUX -LtestA$$ -f$UPSTREAM_CONF"
+TMUX2="$TEST_TMUX -LtestB$$ -f$UPSTREAM_CONF"
 
 CAPTURE=$(mktemp) || exit 1
 cleanup()
@@ -90,45 +91,13 @@ $TMUX new-window -d -n one 'sleep 100' || exit 1
 $TMUX new-window -d -n two 'sleep 100' || exit 1
 $TMUX set -g mouse on || exit 1
 $TMUX set -g automatic-rename off || exit 1
-$TMUX set -g side-status-width 14 || exit 1
 $TMUX2 new-session -d -s outer -x 80 -y 24 'sleep 100' || exit 1
 $TMUX2 set -g status off || exit 1
 $TMUX2 respawn-pane -k -t outer:0.0 "$TMUX attach -t inner" || exit 1
 sleep 1
 
-for side in left right; do
-	$TMUX set -g side-status "$side" || exit 1
-	if [ "$side" = left ]; then
-		column=3
-		text_column=17
-	else
-		column=69
-		text_column=51
-	fi
-	for status in off bottom top; do
-		offset=0
-		if [ "$status" = off ]; then
-			$TMUX set -g status off || exit 1
-		else
-			$TMUX set -g status 2 || exit 1
-			$TMUX set -g status-position "$status" || exit 1
-			[ "$status" = top ] && offset=2
-		fi
-		sleep 0.5
-		for window in 0 1; do
-			row=$((window + offset + 1))
-			check_menu "$column" "$row" "$window" \
-			    "$((row + 1)) $text_column"
-		done
-	done
-done
-
-# A noncurrent window's dimensions must not constrain the visible menu.
-$TMUX resize-window -t inner:1 -x 10 -y 5 || exit 1
-check_menu 69 4 1 '5 51'
-
-# The same target/display distinction applies to the horizontal status line.
-$TMUX set -g side-status off || exit 1
+# amux has no tmux side status (see amux-excluded), so only the horizontal
+# status line is checked.
 $TMUX set -g status 2 || exit 1
 $TMUX set -g 'status-format[0]' \
     '#[range=window|0]0:zero#[norange] #[range=window|1]1:one#[norange]' || \

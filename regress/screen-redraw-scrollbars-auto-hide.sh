@@ -10,8 +10,9 @@ LC_ALL=C.UTF-8
 export PATH TERM LC_ALL
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
-OUTER="$TEST_TMUX -LtestA$$ -f/dev/null"
-INNER="$TEST_TMUX -LtestB$$ -f/dev/null"
+UPSTREAM_CONF=$(readlink -f upstream.conf)
+OUTER="$TEST_TMUX -LtestA$$ -f$UPSTREAM_CONF"
+INNER="$TEST_TMUX -LtestB$$ -f$UPSTREAM_CONF"
 DIR=$(mktemp -d) || exit 1
 HIDDEN=$DIR/hidden
 VISIBLE=$DIR/visible

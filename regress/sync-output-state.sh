@@ -11,6 +11,7 @@ LC_ALL=C.UTF-8
 export PATH TERM LC_ALL
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
+UPSTREAM_CONF=$(readlink -f upstream.conf)
 if [ "$#" -eq 0 ]; then
 	TEST_TMUX="$TEST_TMUX" sh "$0" bce || exit 1
 	TEST_TMUX="$TEST_TMUX" sh "$0" nobce || exit 1
@@ -24,8 +25,8 @@ esac
 DIR=$(test_tmpdir) || exit 1
 TMUX_TMPDIR=$DIR
 export TMUX_TMPDIR
-INNER="$TEST_TMUX -Li$$ -f/dev/null"
-OUTER="$TEST_TMUX -Lo$$ -f/dev/null"
+INNER="$TEST_TMUX -Li$$ -f$UPSTREAM_CONF"
+OUTER="$TEST_TMUX -Lo$$ -f$UPSTREAM_CONF"
 marker=0
 
 cleanup()
@@ -115,7 +116,7 @@ $OUTER new-session -d -s outer -x 40 -y 8 'sleep 100' || exit 1
 $OUTER set-option -g status off || exit 1
 $OUTER set-option -g window-size manual || exit 1
 $OUTER respawn-pane -k -t outer:0.0 \
-    "env TERM=screen $TEST_TMUX -Li$$ -f/dev/null attach -t inner" || exit 1
+    "env TERM=screen $TEST_TMUX -Li$$ -f$UPSTREAM_CONF attach -t inner" || exit 1
 wait_for_clients 1 $INNER || exit 1
 first=$($OUTER display-message -p -t outer:0.0 '#{pane_tty}') || exit 1
 $INNER show-messages -T -t "$first" >"$DIR/capabilities" || exit 1
@@ -303,7 +304,7 @@ done
 # receive the redrawn lines. Both must see the same sparse changes.
 $INNER set-option -as terminal-overrides 'screen-256color:csr@' || exit 1
 $OUTER new-session -d -s second -x 40 -y 8 \
-    "env TERM=screen-256color $TEST_TMUX -Li$$ -f/dev/null attach -t inner" ||
+    "env TERM=screen-256color $TEST_TMUX -Li$$ -f$UPSTREAM_CONF attach -t inner" ||
     exit 1
 wait_for_clients 2 $INNER || exit 1
 second=$($OUTER display-message -p -t second:0.0 '#{pane_tty}') || exit 1

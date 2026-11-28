@@ -2,15 +2,18 @@
 
 . ./regress-common.inc
 
-# Status drags must target the window under the pointer as it moves.
+# Status drags must target the window under the pointer as it moves. amux's
+# side status is the TODO board (see amux-excluded), so only the status line
+# is dragged.
 
 PATH=/bin:/usr/bin
 TERM=screen
 export PATH TERM
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
-TMUX="$TEST_TMUX -LtestA$$ -f/dev/null"
-TMUX2="$TEST_TMUX -LtestB$$ -f/dev/null"
+UPSTREAM_CONF=$(readlink -f upstream.conf)
+TMUX="$TEST_TMUX -LtestA$$ -f$UPSTREAM_CONF"
+TMUX2="$TEST_TMUX -LtestB$$ -f$UPSTREAM_CONF"
 DIR=$(test_tmpdir) || exit 1
 CAPTURE=$DIR/capture
 
@@ -45,24 +48,6 @@ check_order()
 	wait_for_output "$(printf '%s\n' "$@")" \
 	    $TMUX list-windows -F '#{window_name}' ||
 	    fail "window order did not become '$*'"
-}
-
-# Check that the side status is drawn before sending mouse input.
-# Do not slice by column since the captured border contains UTF-8.
-side_drawn()
-{
-	$TMUX2 capture-pane -p -S0 -E2 >"$CAPTURE" || return 1
-	LC_ALL=C awk -v side="$1" '
-	    {
-		if (!match($0, /AAA|BBB|CCC/))
-		    next
-		if (side == "left" && RSTART > 12)
-		    next
-		if (side == "right" && RSTART < 40)
-		    next
-		print substr($0, RSTART, RLENGTH)
-	    }
-	' "$CAPTURE"
 }
 
 $TMUX new-session -d -s inner -n AAA -x 60 -y 20 'sleep 180' || exit 1
@@ -107,35 +92,7 @@ for position in bottom top; do
 	$TMUX swap-window -d -s inner:1 -t inner:0 || exit 1
 done
 
-# The same targeting must work vertically on either side status line.
-$TMUX bind -n MouseDown1SideStatus \
-    'selectw ; set -F @drag_window "#{window_id}"' || exit 1
-$TMUX bind -n MouseDrag1SideStatus run -C 'swapw -ds#{@drag_window}' || exit 1
-$TMUX bind -n MouseDragEnd1SideStatus set -u @drag_window || exit 1
-$TMUX set -g status off || exit 1
-$TMUX set -g side-status-format \
-    '#{W:#[range=window|#{window_index}]#W#[norange]#[nl]}' || exit 1
-for side in left right; do
-	$TMUX set -g side-status "$side" || exit 1
-	column=2
-	[ "$side" = right ] && column=48
-	wait_for_output "$(printf 'AAA\nBBB\nCCC')" side_drawn "$side" ||
-	    fail 'side status did not draw'
-	mouse 0 "$column" 1 M
-	mouse 32 "$((column + 1))" 1 M
-	mouse 32 "$column" 2 M
-	check_order BBB AAA CCC
-	mouse 32 "$column" 3 M
-	check_order BBB CCC AAA
-	mouse 0 "$column" 3 m
-	wait_for_output '' $TMUX show -qv @drag_window ||
-	    fail 'side drag end did not clear the saved window'
-	$TMUX swap-window -d -s inner:2 -t inner:1 || exit 1
-	$TMUX swap-window -d -s inner:1 -t inner:0 || exit 1
-done
-
 # Keep real coordinates for bindings that use motion outside the status area.
-$TMUX set -g side-status off || exit 1
 $TMUX set -g status-position top || exit 1
 $TMUX set -g status 2 || exit 1
 $TMUX set -g 'status-format[0]' '#[range=window|0]AAA#[norange]' || exit 1

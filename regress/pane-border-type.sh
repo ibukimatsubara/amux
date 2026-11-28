@@ -21,11 +21,12 @@ PATH=/bin:/usr/bin
 TERM=screen
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
+UPSTREAM_CONF=$(readlink -f upstream.conf)
 TMP=$(mktemp -d) || exit 1
 TMUX_TMPDIR="$TMP"
 export TMUX_TMPDIR
-TMUX="$TEST_TMUX -LtestA$$ -f/dev/null"
-TMUX2="$TEST_TMUX -LtestB$$ -f/dev/null"
+TMUX="$TEST_TMUX -LtestA$$ -f$UPSTREAM_CONF"
+TMUX2="$TEST_TMUX -LtestB$$ -f$UPSTREAM_CONF"
 
 cleanup()
 {

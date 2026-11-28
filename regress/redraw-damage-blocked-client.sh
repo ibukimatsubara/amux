@@ -8,10 +8,11 @@ TERM=screen
 LC_ALL=C.UTF-8
 export PATH TERM LC_ALL
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
+UPSTREAM_CONF=$(readlink -f upstream.conf)
 DIR=$(mktemp -d) || exit 1
-INNER="$TEST_TMUX -Lblocked-inner-$$ -f/dev/null"
-FAST="$TEST_TMUX -Lblocked-fast-$$ -f/dev/null"
-SLOW="$TEST_TMUX -Lblocked-slow-$$ -f/dev/null"
+INNER="$TEST_TMUX -Lblocked-inner-$$ -f$UPSTREAM_CONF"
+FAST="$TEST_TMUX -Lblocked-fast-$$ -f$UPSTREAM_CONF"
+SLOW="$TEST_TMUX -Lblocked-slow-$$ -f$UPSTREAM_CONF"
 STOPPED=
 cleanup()
 {

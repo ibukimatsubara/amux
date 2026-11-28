@@ -25,10 +25,11 @@ LC_ALL=C.UTF-8
 export PATH TERM LC_ALL
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
+UPSTREAM_CONF=$(readlink -f upstream.conf)
 
 DIR=$(mktemp -d) || exit 1
-INNER="$TEST_TMUX -Lsbfocus-inner-$$ -f/dev/null"
-OUTER="$TEST_TMUX -Lsbfocus-outer-$$ -f/dev/null"
+INNER="$TEST_TMUX -Lsbfocus-inner-$$ -f$UPSTREAM_CONF"
+OUTER="$TEST_TMUX -Lsbfocus-outer-$$ -f$UPSTREAM_CONF"
 CAPTURE=$DIR/capture
 ESC=$(printf '\033')
 
@@ -97,7 +98,7 @@ $OUTER set-option -g status off || exit 1
 $OUTER set-option -g window-size manual || exit 1
 $OUTER set-option -g default-terminal screen-256color || exit 1
 $OUTER respawn-pane -k -t outer:0.0 \
-    "$TEST_TMUX -Lsbfocus-inner-$$ -f/dev/null attach-session -t inner" ||
+    "$TEST_TMUX -Lsbfocus-inner-$$ -f$UPSTREAM_CONF attach-session -t inner" ||
     exit 1
 
 wait_mark_color "${ESC}[42m"

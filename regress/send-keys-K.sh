@@ -11,9 +11,10 @@ export PATH TERM LC_ALL
 . ./regress-common.inc
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
+UPSTREAM_CONF=$(readlink -f upstream.conf)
 DIR=$(test_tmpdir) || exit 1
-INNER="$TEST_TMUX -LtestI$$ -f/dev/null"
-OUTER="$TEST_TMUX -LtestO$$ -f/dev/null"
+INNER="$TEST_TMUX -LtestI$$ -f$UPSTREAM_CONF"
+OUTER="$TEST_TMUX -LtestO$$ -f$UPSTREAM_CONF"
 
 cleanup()
 {

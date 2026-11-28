@@ -6,8 +6,9 @@ PATH=/bin:/usr/bin
 TERM=screen
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
-TMUX="$TEST_TMUX -LtestA$$ -f/dev/null"
-TMUX2="$TEST_TMUX -LtestB$$ -f/dev/null"
+UPSTREAM_CONF=$(readlink -f upstream.conf)
+TMUX="$TEST_TMUX -LtestA$$ -f$UPSTREAM_CONF"
+TMUX2="$TEST_TMUX -LtestB$$ -f$UPSTREAM_CONF"
 
 cleanup()
 {

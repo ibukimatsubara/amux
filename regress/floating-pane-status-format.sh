@@ -9,10 +9,11 @@ LC_ALL=C.UTF-8
 export PATH TERM LC_ALL
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
+UPSTREAM_CONF=$(readlink -f upstream.conf)
 
 DIR=$(mktemp -d) || exit 1
-INNER="$TEST_TMUX -Lfloating-status-inner-$$ -f/dev/null"
-OUTER="$TEST_TMUX -Lfloating-status-outer-$$ -f/dev/null"
+INNER="$TEST_TMUX -Lfloating-status-inner-$$ -f$UPSTREAM_CONF"
+OUTER="$TEST_TMUX -Lfloating-status-outer-$$ -f$UPSTREAM_CONF"
 CAPTURE=$DIR/capture
 
 fail()
@@ -77,7 +78,7 @@ $OUTER new-session -d -s outer -x 50 -y 12 'sleep 100' || exit 1
 $OUTER set-option -g status off || exit 1
 $OUTER set-option -g window-size manual || exit 1
 $OUTER respawn-pane -k -t outer:0.0 \
-    "$TEST_TMUX -Lfloating-status-inner-$$ -f/dev/null attach-session -t inner" ||
+    "$TEST_TMUX -Lfloating-status-inner-$$ -f$UPSTREAM_CONF attach-session -t inner" ||
     exit 1
 
 wait_for_client

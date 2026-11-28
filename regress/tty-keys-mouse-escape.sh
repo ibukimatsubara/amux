@@ -8,8 +8,9 @@ TERM=screen
 export PATH TERM
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
-INNER="$TEST_TMUX -LtestI$$ -f/dev/null"
-OUTER="$TEST_TMUX -LtestO$$ -f/dev/null"
+UPSTREAM_CONF=$(readlink -f upstream.conf)
+INNER="$TEST_TMUX -LtestI$$ -f$UPSTREAM_CONF"
+OUTER="$TEST_TMUX -LtestO$$ -f$UPSTREAM_CONF"
 
 fail()
 {

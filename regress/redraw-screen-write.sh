@@ -9,6 +9,7 @@ LC_ALL=C.UTF-8
 export PATH TERM LC_ALL
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
+UPSTREAM_CONF=$(readlink -f upstream.conf)
 
 DIR=$(mktemp -d) || exit 1
 EMITTER=$DIR/emitter.pl
@@ -90,8 +91,8 @@ setup()
 	[ -n "$OUTER" ] && $OUTER kill-server 2>/dev/null
 	[ -n "$INNER" ] && $INNER kill-server 2>/dev/null
 	N=$((N + 1))
-	INNER="$TEST_TMUX -Lredraw-write-inner-$$-$N -f/dev/null"
-	OUTER="$TEST_TMUX -Lredraw-write-outer-$$-$N -f/dev/null"
+	INNER="$TEST_TMUX -Lredraw-write-inner-$$-$N -f$UPSTREAM_CONF"
+	OUTER="$TEST_TMUX -Lredraw-write-outer-$$-$N -f$UPSTREAM_CONF"
 
 	$INNER new-session -d -s inner -x 40 -y 12 \
 	    "MODE=$mode READY='$DIR/ready-$N' TRIGGER='$DIR/trigger-$N' perl '$EMITTER'" ||
@@ -104,7 +105,7 @@ setup()
 	$OUTER set-option -g window-size manual || exit 1
 	$OUTER set-option -g default-terminal screen || exit 1
 	$OUTER respawn-pane -k -t outer:0.0 \
-	    "$TEST_TMUX -Lredraw-write-inner-$$-$N -f/dev/null attach-session -t inner" ||
+	    "$TEST_TMUX -Lredraw-write-inner-$$-$N -f$UPSTREAM_CONF attach-session -t inner" ||
 	    exit 1
 }
 
