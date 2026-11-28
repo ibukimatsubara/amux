@@ -106,6 +106,8 @@ enum todo_settings_kind {
 	TODO_SETTINGS_SCHEDULE_PROJECT,
 	TODO_SETTINGS_SCHEDULE_AGENT,
 	TODO_SETTINGS_SCHEDULE_MODEL,
+	TODO_SETTINGS_SCHEDULE_PROMPT,
+	TODO_SETTINGS_SEPARATOR,
 	TODO_SETTINGS_SNIPPET,
 	TODO_SETTINGS_KEY
 };
@@ -220,7 +222,8 @@ static u_int			 todo_theme_count;
 /*
  * A schedule being edited in $EDITOR: the temporary file the editor opens,
  * its original contents (to tell an edit from an unchanged file), the place of
- * the schedule it replaces, and whether it is a new schedule to add.
+ * the schedule it replaces, whether it is a new schedule to add, and whether
+ * it edits only the schedule's prompt.
  */
 struct todo_schedule_edit {
 	struct client	*c;
@@ -228,6 +231,7 @@ struct todo_schedule_edit {
 	char		*text;
 	u_int		 index;
 	int		 add;
+	int		 prompt;
 };
 
 /* The JSON of the skeleton added schedules start from. */
@@ -265,6 +269,8 @@ todo_action_keys(enum todo_action action);
 static u_int
 todo_settings_rows(u_int category, struct client *c,
     struct todo_settings_row **rowsp);
+static int
+todo_settings_selectable(const struct todo_settings_row *row);
 static void
 todo_settings_clamp(struct client *c, struct todo_settings_row *rows, u_int n);
 static void
@@ -295,7 +301,7 @@ todo_schedule_edit_done(char *buf, __unused size_t len, void *data);
 static enum cmd_retval
 todo_schedule_edit_start(__unused struct cmdq_item *item, void *data);
 static void
-todo_schedule_edit(struct client *c, u_int index, int add);
+todo_schedule_edit(struct client *c, u_int index, int add, int prompt);
 static void
 todo_settings_move_project(struct client *c, int delta);
 static enum cmd_retval
@@ -821,6 +827,7 @@ todo_settings_rows(u_int category, struct client *c,
 	struct todo_project		**list, *p;
 	const char			*name;
 	char				*label, *value, *dir, *trigger, *projects;
+	char				*prompt, *text;
 	u_int				 n = 0, i, count;
 
 	switch (category) {
@@ -865,6 +872,10 @@ todo_settings_rows(u_int category, struct client *c,
 	case TODO_SETTINGS_SCHEDULES:
 		p = todo_settings_project(c);
 		for (i = 0; schedule_get(i, &name, &trigger) == 0; i++) {
+			if (i > 0) {
+				todo_settings_add(&rows, &n,
+				    TODO_SETTINGS_SEPARATOR, NULL, NULL, i);
+			}
 			projects = schedule_project_names(i);
 			if (projects == NULL)
 				xasprintf(&label, "%s  %s", name, trigger);
@@ -894,6 +905,13 @@ todo_settings_rows(u_int category, struct client *c,
 				    schedule_model(i));
 			todo_settings_add(&rows, &n,
 			    TODO_SETTINGS_SCHEDULE_MODEL, label, NULL, i);
+			prompt = schedule_get_prompt(i);
+			text = todo_snippet_label(prompt == NULL ? "" : prompt);
+			xasprintf(&label, "    依頼文  %s", text);
+			free(text);
+			free(prompt);
+			todo_settings_add(&rows, &n,
+			    TODO_SETTINGS_SCHEDULE_PROMPT, label, NULL, i);
 		}
 		break;
 	case TODO_SETTINGS_SNIPPETS:
@@ -929,7 +947,15 @@ todo_settings_rows(u_int category, struct client *c,
 	return (n);
 }
 
-/* Keep the selected row in the list and off the headings. */
+/* Rows the selection skips: headings and the line between schedules. */
+static int
+todo_settings_selectable(const struct todo_settings_row *row)
+{
+	return (row->kind != TODO_SETTINGS_HEADING &&
+	    row->kind != TODO_SETTINGS_SEPARATOR);
+}
+
+/* Keep the selected row in the list and off the rows the selection skips. */
 static void
 todo_settings_clamp(struct client *c, struct todo_settings_row *rows, u_int n)
 {
@@ -941,9 +967,9 @@ todo_settings_clamp(struct client *c, struct todo_settings_row *rows, u_int n)
 	}
 	if (row >= n)
 		row = n - 1;
-	while (row < n && rows[row].kind == TODO_SETTINGS_HEADING)
+	while (row < n && !todo_settings_selectable(&rows[row]))
 		row++;
-	while (row >= n || rows[row].kind == TODO_SETTINGS_HEADING) {
+	while (row >= n || !todo_settings_selectable(&rows[row])) {
 		if (row == 0)
 			break;
 		row--;
@@ -961,7 +987,7 @@ todo_add_settings(struct evbuffer *buffer, struct client *c, u_int width)
 {
 	struct todo_settings_row	*rows, *r;
 	struct evbuffer			*line;
-	u_int				 n, i, lines, left, right;
+	u_int				 n, i, j, lines, left, right;
 	u_int				 first = 0;
 	int				 selected;
 
@@ -1011,12 +1037,20 @@ todo_add_settings(struct evbuffer *buffer, struct client *c, u_int width)
 			todo_on_selection = selected;
 			todo_add_fg(line, r->kind == TODO_SETTINGS_HEADING ?
 			    TODO_ROLE_TEXT_DIM : TODO_ROLE_TEXT);
-			evbuffer_add(line, " ", 1);
-			todo_add_escaped(line, r->label);
-			if (r->value != NULL) {
-				evbuffer_add(line, "  ‹ ", strlen("  ‹ "));
-				todo_add_escaped(line, r->value);
-				evbuffer_add(line, " ›", strlen(" ›"));
+			if (r->kind == TODO_SETTINGS_SEPARATOR) {
+				todo_add_fg(line, TODO_ROLE_SEPARATOR);
+				for (j = 0; j < right; j++)
+					evbuffer_add(line, "─", strlen("─"));
+				todo_add_fg(line, TODO_ROLE_TEXT);
+			} else {
+				evbuffer_add(line, " ", 1);
+				todo_add_escaped(line, r->label);
+				if (r->value != NULL) {
+					evbuffer_add(line, "  ‹ ",
+					    strlen("  ‹ "));
+					todo_add_escaped(line, r->value);
+					evbuffer_add(line, " ›", strlen(" ›"));
+				}
 			}
 		}
 		todo_add_formatted(buffer, line, right);
@@ -1319,6 +1353,22 @@ todo_settings_next_title_lines(void)
 	todo_redraw_clients();
 }
 
+/*
+ * Editors end the file with a newline; the prompt keeps none of the line
+ * endings an editor added, including \r\n.
+ */
+static void
+todo_strip_newlines(char *text)
+{
+	size_t	len = strlen(text);
+
+	while (len > 0 && text[len - 1] == '\n') {
+		text[--len] = '\0';
+		if (len > 0 && text[len - 1] == '\r')
+			text[--len] = '\0';
+	}
+}
+
 /* Write text to a temporary file; NULL on failure. */
 static char *
 todo_schedule_temp(const char *text)
@@ -1344,15 +1394,17 @@ todo_schedule_temp(const char *text)
 }
 
 /*
- * Save or add the edited schedule. The temporary file stays while a save
- * fails, so the edit is not lost and its path can be shown.
+ * Save or add the edited schedule, or save an edited prompt. The temporary
+ * file stays while a save fails, so the edit is not lost and its path can be
+ * shown.
  */
 static void
 todo_schedule_edit_done(char *buf, __unused size_t len, void *data)
 {
 	struct todo_schedule_edit	*ed = data;
 	struct client			*c = ed->c;
-	char				*json, *error = NULL, *message;
+	const char			*what = ed->prompt ? "prompt" : "schedule";
+	char				*text, *error = NULL, *message;
 	int				 ok, changed;
 
 	/* The keys come back to the settings screen. */
@@ -1364,43 +1416,55 @@ todo_schedule_edit_done(char *buf, __unused size_t len, void *data)
 		ed->c = NULL;
 	}
 
-	json = todo_read_file(ed->path);
+	text = todo_read_file(ed->path);
+	if (text != NULL && ed->prompt)
+		todo_strip_newlines(text);
 	if (buf == NULL) {
-		changed = (json != NULL &&
-		    strcmp(json, ed->text) != 0);
+		changed = (text != NULL && strcmp(text, ed->text) != 0);
 		if (changed) {
-			xasprintf(&message, "the editor failed; the schedule "
-			    "was not saved; the edited schedule is in %s",
-			    ed->path);
+			xasprintf(&message, "the editor failed; the %s was not "
+			    "saved; the edited %s is in %s", what, what, ed->path);
 			todo_settings_message(message);
 			free(message);
 		} else {
 			unlink(ed->path);
-			todo_settings_message(
-			    "the editor failed; the schedule was not saved");
+			xasprintf(&message,
+			    "the editor failed; the %s was not saved", what);
+			todo_settings_message(message);
+			free(message);
 		}
 		goto out;
 	}
-	if (json == NULL) {
-		xasprintf(&message,
-		    "the edited schedule is not readable; it is in %s",
-		    ed->path);
+	if (text == NULL) {
+		xasprintf(&message, "the edited %s is not readable; it is in %s",
+		    what, ed->path);
 		todo_settings_message(message);
 		free(message);
 		goto out;
 	}
-	if (strcmp(json, ed->text) == 0) {
+	if (strcmp(text, ed->text) == 0) {
 		unlink(ed->path);
 		goto out;
 	}
-	if (ed->add)
-		ok = schedule_add_json(json, &error);
+	if (ed->prompt && *text == '\0') {
+		unlink(ed->path);
+		todo_settings_message("the prompt is empty; not saved");
+		goto out;
+	}
+	if (ed->prompt)
+		ok = schedule_set_prompt(ed->index, text, &error);
+	else if (ed->add)
+		ok = schedule_add_json(text, &error);
 	else
-		ok = schedule_set_json(ed->index, json, &error);
+		ok = schedule_set_json(ed->index, text, &error);
 	if (ok != 0) {
-		xasprintf(&message, "%s; the edited schedule is in %s",
-		    error == NULL ? "the schedule was not saved" : error,
-		    ed->path);
+		if (error == NULL) {
+			xasprintf(&message, "the %s was not saved; the edited %s "
+			    "is in %s", what, what, ed->path);
+		} else {
+			xasprintf(&message, "%s; the edited %s is in %s", error,
+			    what, ed->path);
+		}
 		todo_settings_message(message);
 		free(message);
 	} else
@@ -1409,21 +1473,24 @@ todo_schedule_edit_done(char *buf, __unused size_t len, void *data)
 
 out:
 	free(buf);
-	free(json);
+	free(text);
 	free(ed->path);
 	free(ed->text);
 	free(ed);
 	todo_redraw_clients();
 }
 
-/* Open $EDITOR on one schedule, or a new one, after the key has returned. */
+/*
+ * Open $EDITOR on one schedule, a new one, or a schedule's prompt, after the
+ * key has returned.
+ */
 static enum cmd_retval
 todo_schedule_edit_start(__unused struct cmdq_item *item, void *data)
 {
 	struct todo_schedule_edit	*ed = data;
 	struct client			*c = ed->c;
 	const char			*editor;
-	char				*command, *editor_arg, *path_arg;
+	char				*command, *editor_arg, *initial, *path_arg;
 
 	if ((c->flags & CLIENT_DEAD) || c->session == NULL) {
 		free(ed);
@@ -1432,11 +1499,21 @@ todo_schedule_edit_start(__unused struct cmdq_item *item, void *data)
 	}
 	if (ed->add)
 		ed->text = xstrdup(todo_schedule_template);
-	else if ((ed->text = schedule_get_json(ed->index)) == NULL) {
+	else if (ed->prompt)
+		ed->text = schedule_get_prompt(ed->index);
+	else
+		ed->text = schedule_get_json(ed->index);
+	if (ed->text == NULL) {
 		todo_settings_message("the schedule is not readable");
 		goto fail;
 	}
-	if ((ed->path = todo_schedule_temp(ed->text)) == NULL) {
+	if (ed->prompt) {
+		todo_strip_newlines(ed->text);
+		xasprintf(&initial, "%s\n", ed->text);
+	} else
+		initial = xstrdup(ed->text);
+	if ((ed->path = todo_schedule_temp(initial)) == NULL) {
+		free(initial);
 		todo_settings_message("a temporary file could not be made");
 		goto fail;
 	}
@@ -1452,14 +1529,16 @@ todo_schedule_edit_start(__unused struct cmdq_item *item, void *data)
 	    path_arg, editor_arg);
 	free(path_arg);
 	free(editor_arg);
-	if (spawn_editor(c, ed->text, strlen(ed->text), command,
+	if (spawn_editor(c, initial, strlen(initial), command,
 	    todo_schedule_edit_done, ed) == NULL) {
 		free(command);
+		free(initial);
 		unlink(ed->path);
 		todo_settings_message("the editor could not be opened");
 		goto fail;
 	}
 	free(command);
+	free(initial);
 	/* The editor is on the window: its keys go there until it closes. */
 	c->flags &= ~CLIENT_TODO_FULL;
 	c->flags |= CLIENT_TODO_WINDOW;
@@ -1475,11 +1554,12 @@ fail:
 }
 
 /*
- * Edit one schedule, or add a new one, in $EDITOR on a later queue turn, so
- * the key returns before schedules.json is read or a file is written.
+ * Edit one schedule, a new one, or a schedule's prompt, in $EDITOR on a later
+ * queue turn, so the key returns before schedules.json is read or a file is
+ * written.
  */
 static void
-todo_schedule_edit(struct client *c, u_int index, int add)
+todo_schedule_edit(struct client *c, u_int index, int add, int prompt)
 {
 	struct todo_schedule_edit	*ed;
 
@@ -1487,6 +1567,7 @@ todo_schedule_edit(struct client *c, u_int index, int add)
 	ed->c = c;
 	ed->index = index;
 	ed->add = add;
+	ed->prompt = prompt;
 	c->references++;
 	cmdq_append(c, cmdq_get_callback(todo_schedule_edit_start, ed));
 }
@@ -1897,7 +1978,11 @@ todo_settings_change(struct client *c, struct todo_settings_row *row)
 	case TODO_SETTINGS_SCHEDULE_MODEL:
 		todo_settings_open_model(c, row->index);
 		break;
+	case TODO_SETTINGS_SCHEDULE_PROMPT:
+		todo_schedule_edit(c, row->index, 0, 1);
+		break;
 	case TODO_SETTINGS_HEADING:
+	case TODO_SETTINGS_SEPARATOR:
 	case TODO_SETTINGS_PROJECT:
 	case TODO_SETTINGS_KEY:
 		break;
@@ -1924,7 +2009,7 @@ todo_settings_key(struct client *c, key_code key)
 		todo_show_card(c);
 	} else if (c->todo_settings_category == TODO_SETTINGS_SCHEDULES &&
 	    key == 'a')
-		todo_schedule_edit(c, 0, 1);
+		todo_schedule_edit(c, 0, 1, 0);
 	else if (c->todo_settings_category == TODO_SETTINGS_SNIPPETS &&
 	    key == 'a')
 		todo_settings_snippet_prompt(c, 0, 1);
@@ -1945,12 +2030,12 @@ todo_settings_key(struct client *c, key_code key)
 	} else if (n == 0)
 		c->todo_settings_right = 0;
 	else if (todo_is_action_key(TODO_ACTION_DOWN, key)) {
-		while (++row < n && rows[row].kind == TODO_SETTINGS_HEADING)
+		while (++row < n && !todo_settings_selectable(&rows[row]))
 			;
 		if (row < n)
 			c->todo_settings_row = row;
 	} else if (todo_is_action_key(TODO_ACTION_UP, key)) {
-		while (row-- > 0 && rows[row].kind == TODO_SETTINGS_HEADING)
+		while (row-- > 0 && !todo_settings_selectable(&rows[row]))
 			;
 		if (row < n)
 			c->todo_settings_row = row;
@@ -1973,7 +2058,7 @@ todo_settings_key(struct client *c, key_code key)
 		todo_settings_remove_snippet(rows[row].index);
 	else if (c->todo_settings_category == TODO_SETTINGS_SCHEDULES &&
 	    key == 'e')
-		todo_schedule_edit(c, rows[row].index, 0);
+		todo_schedule_edit(c, rows[row].index, 0, 0);
 	else
 		handled = 0;
 	todo_settings_free(rows, n);

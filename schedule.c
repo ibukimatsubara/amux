@@ -1861,6 +1861,48 @@ fail:
 	return (-1);
 }
 
+/* The i-th schedule's prompt, for showing and editing; NULL when none. */
+char *
+schedule_get_prompt(u_int i)
+{
+	if (i >= schedule_count || schedules[i].prompt == NULL)
+		return (NULL);
+	return (xstrdup(schedules[i].prompt));
+}
+
+/*
+ * Replace the i-th schedule's prompt with plain text, keeping the rest of the
+ * schedule and checking it as schedule_set_json does. Returns -1 with the
+ * reason in error.
+ */
+int
+schedule_set_prompt(u_int i, const char *prompt, char **error)
+{
+	struct json_node	*root;
+	char			*json, *output, *cause = NULL;
+	int				 ok;
+
+	*error = NULL;
+	if ((json = schedule_get_json(i)) == NULL) {
+		*error = xstrdup("the schedule is not readable");
+		return (-1);
+	}
+	root = json_parse_extended(json, &cause);
+	free(json);
+	if (root == NULL) {
+		xasprintf(error, "the schedule is not valid JSON: %s",
+		    cause == NULL ? "" : cause);
+		free(cause);
+		return (-1);
+	}
+	json_set_string(root, "prompt", prompt);
+	output = json_to_string_pretty(root);
+	json_destroy_node(root);
+	ok = schedule_set_json(i, output, error);
+	free(output);
+	return (ok);
+}
+
 /* Add JSON edited in $EDITOR to the end of schedules.json. */
 int
 schedule_add_json(const char *json, char **error)
