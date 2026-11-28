@@ -17,6 +17,7 @@
 #include <unistd.h>
 
 #include "tmux.h"
+#include "todo.h"
 
 /* Cards for a project, in the order amux-github sends them. */
 struct github_card_item {
@@ -402,6 +403,7 @@ github_find_card_item(struct github_card_items *cards, int is_pr,
 struct github_order {
 	struct github_card_item	*item;
 	int			 column;
+	int			 deferred;
 	int			 group;
 	int64_t			 when;
 };
@@ -413,6 +415,8 @@ github_order_cmp(const void *pa, const void *pb)
 
 	if (a->column != b->column)
 		return (a->column < b->column ? -1 : 1);
+	if (a->deferred != b->deferred)
+		return (a->deferred ? 1 : -1);
 	if (a->group != b->group)
 		return (a->group < b->group ? -1 : 1);
 	if (a->when != b->when)
@@ -430,6 +434,7 @@ github_cards_resort(int64_t project_id)
 	struct github_order	*order;
 	struct github_card_item	*c;
 	struct github_card	 gc = { 0 };
+	struct todo_card	 card;
 	struct session		*s;
 	u_int			 n = 0, i;
 
@@ -448,8 +453,11 @@ github_cards_resort(int64_t project_id)
 		gc.issues = c->issues;
 		gc.nissues = c->nissues;
 		gc.state = c->state;
+		card.kind = c->is_pr ? TODO_CARD_PR : TODO_CARD_ISSUE;
+		card.id = c->number;
 		order[i].item = c;
 		order[i].column = c->column;
+		order[i].deferred = todo_card_deferred(&card, project_id);
 		order[i].group = todo_github_order(s, &gc, &order[i].when);
 		i++;
 	}
