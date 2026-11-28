@@ -379,8 +379,8 @@ if [ "$($TMUX list-buffers -F '#{buffer_name}=#{buffer_sample}')" != \
 	fail "Unexpected list-buffers format output."
 fi
 
-# Version reported by the variable matches tmux -V.
-VER=$($TMUX -V | sed 's/^tmux //')
+# Version reported by the variable matches the tmux version in amux -V.
+VER=$($TMUX -V | sed 's/.*(tmux \(.*\))$/\1/')
 test_var version "$VER" -t "$TGT"
 
 # Client variables from each kind of client.
