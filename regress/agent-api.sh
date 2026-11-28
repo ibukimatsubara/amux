@@ -2,7 +2,7 @@
 
 # Agents drive amux with "amux <object> <action> [--json]": help works without a
 # server, cards, conversations, projects and schedules can be read and changed,
-# errors come back as JSON with wodker's exit codes, and "amux mcp" offers the
+# errors come back as JSON with fixed exit codes, and "amux mcp" offers the
 # same commands as MCP tools over stdio.
 
 PATH=/bin:/usr/bin

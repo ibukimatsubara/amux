@@ -1,6 +1,6 @@
 #!/bin/sh
 
-# Cards are laid out like wodker's: a TODO card is its state mark and title, an
+# Cards are laid out as follows: a TODO card is its state mark and title, an
 # Issue or PR card is its numbers and labels, its title, its task state and the
 # line of its column (conflict, CI and people). m on an Issue or PR card also
 # sets the task state by hand; amux-todo keeps it until the card leaves the

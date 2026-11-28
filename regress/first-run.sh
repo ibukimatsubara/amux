@@ -1,7 +1,7 @@
 #!/bin/sh
 
-# With no registered project, amux starts with the first-run screens of
-# wodker instead of the project picker (#88): a welcome that any key leaves,
+# With no registered project, amux starts with first-run screens
+# instead of the project picker (#88): a welcome that any key leaves,
 # the agents found on PATH with the number of project folders in the agent
 # history, the history folders to pick with Space and import with Enter (or a
 # to add one by hand), and the import result, whose Enter goes on to the
