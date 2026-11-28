@@ -27,11 +27,26 @@ amux のバージョンは [Semantic Versioning 2.0.0](https://semver.org/lang/j
 
 ## リリースの手順
 
-1. `CHANGELOG.md` の「未リリース」を新しいバージョンの見出しに変え、日付と元にした tmux のコミットを書く。
-2. その変更を master にマージする。
-3. マージ後の master に注釈付きタグを打って push する。
+1. `configure.ac` の `AMUX_VERSION=` の行を新しいバージョンにする。
+2. `CHANGELOG.md` の「未リリース」を新しいバージョンの見出しに変え、日付と元にした tmux のコミットを書く。
+3. その変更を master にマージする。
+4. マージ後の master に注釈付きタグを打って push する。
 
    ```sh
    git tag -a v0.1.0 -m "amux 0.1.0"
    git push origin v0.1.0
    ```
+
+タグを push すると、`.github/workflows/release.yml` が GitHub の Release を作る。
+Release の本文は、`CHANGELOG.md` のそのバージョンの節になる。
+次のときは、Release を作らずに失敗する。
+
+- タグと `configure.ac` の `AMUX_VERSION` が違う。
+- `CHANGELOG.md` にそのバージョンの節がない。
+- ビルドが通らない。
+
+失敗したら、直して master にマージし、タグを打ち直す（`git push origin :refs/tags/v0.1.0` で消してから打つ）。
+
+`amux -V` は `amux 0.1.0 (tmux next-3.9)` のように、amux のバージョンと元にした tmux のバージョンを出す。
+`#{version}` と `TERM_PROGRAM_VERSION` は tmux のバージョンのままにしている。
+tmux.conf やプラグインが、tmux のバージョンで分岐するためである。
