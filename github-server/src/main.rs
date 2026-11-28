@@ -1175,10 +1175,12 @@ fn build_cards(data: &RepoData, actions: &BTreeMap<u64, ActionStatus>) -> Vec<Ca
     }
     for pr in data.prs.values() {
         // 自分の PR は GitHub で承認できないので、最新コミットへの判定がマージ待ちなら承認済みとみなす。
+        // CI が落ちていれば、自動修正に回るようにレビューの列に残す。
         let column = if pr.is_draft {
             "implementation"
         } else if pr.review_decision.as_deref() == Some("APPROVED")
-            || effective_verdict(pr) == Some("merge_waiting")
+            || (effective_verdict(pr) == Some("merge_waiting")
+                && pr.ci.as_deref() != Some("failure"))
         {
             "approved"
         } else {
