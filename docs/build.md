@@ -61,7 +61,7 @@ macOS の手順は `configure` の指定（下の「ビルド」）を含めて�
 `stable` は、最初の Release から7日たつと選べるようになります。
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ibukimatsubara/amux/master/install.sh | sh -s -- latest
+curl -fsSL https://raw.githubusercontent.com/ibukimatsubara/amux/main/install.sh | sh -s -- latest
 ```
 
 `install.sh` は、指定した版を一時フォルダに clone し、下の「ビルド」「配置」と同じ手順で4つのプログラムを `~/.local/bin` に入れます。

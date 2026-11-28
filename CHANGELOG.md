@@ -37,5 +37,5 @@ tmux 本家の変更は [CHANGES](CHANGES) にある。
 - 〜できるようにした（#番号）
 -->
 
-[未リリース]: https://github.com/ibukimatsubara/amux/compare/v0.1.0...master
+[未リリース]: https://github.com/ibukimatsubara/amux/compare/v0.1.0...main
 [0.1.0]: https://github.com/ibukimatsubara/amux/releases/tag/v0.1.0

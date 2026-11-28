@@ -39,7 +39,7 @@ Linux と macOS で動かしています。
 `stable` は、最初の Release から7日たつと選べるようになります。
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ibukimatsubara/amux/master/install.sh | sh -s -- latest
+curl -fsSL https://raw.githubusercontent.com/ibukimatsubara/amux/main/install.sh | sh -s -- latest
 ```
 
 必要なツールの版や、手でビルドする手順は [docs/build.md](docs/build.md) にあります。

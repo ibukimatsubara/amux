@@ -1,6 +1,6 @@
 # 公開版のリポジトリを作る
 
-開発に使っている今のリポジトリは非公開のまま残し、整えた `master` と tmux 本家のタグだけを、新しく作った空のリポジトリへ push して公開します。
+開発に使っている今のリポジトリは非公開のまま残し、整えた `main` と tmux 本家のタグだけを、新しく作った空のリポジトリへ push して公開します。
 今のリポジトリをそのまま public にしないのは、履歴を書き換えても PR の `refs/pull/*/head` に古いコミットが残り、自分では消せないためです。
 新しいリポジトリは fork や transfer で作りません。fork にすると、今のリポジトリのコミットを SHA で引けてしまいます。
 
@@ -12,7 +12,7 @@ Issue・PR・`pr-evidence` ブランチの画像は、今のリポジトリに�
 
 ```sh
 git fetch https://github.com/tmux/tmux master:refs/up
-git log master --not refs/up -p --format='%H %ae %ce%n%B'
+git log main --not refs/up -p --format='%H %ae %ce%n%B'
 ```
 
 この出力の追加行・コミットメッセージ・作者とコミッタのメールを、次の語で grep します。
@@ -30,15 +30,15 @@ git log master --not refs/up -p --format='%H %ae %ce%n%B'
 
 ## 2. コミットのメールを書き換える
 
-手元に新しく clone し、`master` のうち本家に無いコミットだけ、作者・コミッタの私用アドレスを GitHub の noreply アドレスへ書き換えます。
+手元に新しく clone し、`main` のうち本家に無いコミットだけ、作者・コミッタの私用アドレスを GitHub の noreply アドレスへ書き換えます。
 
 ```sh
-git clone --single-branch --branch master https://github.com/ibukimatsubara/amux pub
+git clone --single-branch --branch main https://github.com/ibukimatsubara/amux pub
 cd pub
 git config user.email 92423433+ibukimatsubara@users.noreply.github.com
 git fetch origin 'refs/tags/*:refs/tags/*'
 git fetch https://github.com/tmux/tmux master:refs/up
-python3 tools/rewrite-email.py . master refs/up <私用のアドレス> 92423433+ibukimatsubara@users.noreply.github.com
+python3 tools/rewrite-email.py . main refs/up <私用のアドレス> 92423433+ibukimatsubara@users.noreply.github.com
 ```
 
 `git filter-repo` は使いません。
@@ -47,23 +47,23 @@ filter-repo が内部で使う `git fast-export` / `fast-import` は、本家の
 書き換えたコミットの署名は内容と合わなくなるので外します。GitHub で merge したコミットは「Verified」が付かなくなります。
 
 書き換えたあと、次をすべて確かめます。
-「書き換え前」の値は、clone に残る `origin/master` で取ります（例: `git rev-list --count origin/master`、`git rev-parse origin/master^{tree}`、`git merge-base origin/master refs/up`）。
+「書き換え前」の値は、clone に残る `origin/main` で取ります（例: `git rev-list --count origin/main`、`git rev-parse origin/main^{tree}`、`git merge-base origin/main refs/up`）。
 
 | 確かめること | 期待する結果 |
 |---|---|
-| `git log master --format='%ae %ce'` に残る私用アドレス | 0件 |
-| タグから辿れるコミットに残る私用アドレス（`git log --tags --not master refs/up --format='%H %ae %ce'`） | 0件 |
+| `git log main --format='%ae %ce'` に残る私用アドレス | 0件 |
+| タグから辿れるコミットに残る私用アドレス（`git log --tags --not main refs/up --format='%H %ae %ce'`） | 0件 |
 | 注釈付きタグの tagger に残る私用アドレス（`git for-each-ref refs/tags --format='%(taggeremail)'`） | 0件 |
 | 本家のタグの SHA（`git for-each-ref refs/tags`） | 書き換え前と同じ |
-| 本家との共通の祖先（`git merge-base master refs/up`） | 書き換え前と同じ |
-| コミット数と最新の tree（`git rev-list --count master`、`git rev-parse master^{tree}`） | 書き換え前と同じ |
+| 本家との共通の祖先（`git merge-base main refs/up`） | 書き換え前と同じ |
+| コミット数と最新の tree（`git rev-list --count main`、`git rev-parse main^{tree}`） | 書き換え前と同じ |
 | `git fsck` | エラーなし |
 
-スクリプトが動かすのは `master` だけで、タグは動かしません。
+スクリプトが動かすのは `main` だけで、タグは動かしません。
 amux 自身のタグ（`v0.1.0` など）が本家に無いコミットに付いていると、書き換え前のコミットを指したまま残り、push で私用アドレスが新しいリポジトリへ入ります。
 2行目が0件にならないときは、出てきたコミットの SHA を `git tag --contains <SHA>` に渡して当てはまるタグを探し、1つずつ付け直します。
 
-1. 付け直す先を探す。書き換えても tree は変わらないので、`git log master --format='%H %T'` のうち、`git rev-parse <タグ>^{tree}` と同じ tree のコミットです。
+1. 付け直す先を探す。書き換えても tree は変わらないので、`git log main --format='%H %T'` のうち、`git rev-parse <タグ>^{tree}` と同じ tree のコミットです。
 2. 注釈付きタグなら、元のメッセージを `git tag -l --format='%(contents)' <タグ>` で控える。
 3. `git tag -d <タグ>` で消し、`git tag -a <タグ> -m '<メッセージ>' <付け直す先>`（軽量タグなら `-a -m` なし）で付け直す。tagger には上で設定した noreply のアドレスが入ります。
 
@@ -87,10 +87,10 @@ README・`install.sh`・`SECURITY.md` がこの URL を指しているためで�
    向け直さないと、作業用のブランチを公開リポジトリへ push してしまいます。
    ほかのマシンの clone も、同じように向け直します。
 
-3. GitHub で空のリポジトリ `ibukimatsubara/amux` を public で作り、`master` とタグだけを push します。作業用のブランチと `pr-evidence` は push しません。
+3. GitHub で空のリポジトリ `ibukimatsubara/amux` を public で作り、`main` とタグだけを push します。作業用のブランチと `pr-evidence` は push しません。
 
    ```sh
-   git push https://github.com/ibukimatsubara/amux master --tags
+   git push https://github.com/ibukimatsubara/amux main --tags
    ```
 
 ## 4. push のあとに公開リポジトリで設定する
@@ -98,7 +98,7 @@ README・`install.sh`・`SECURITY.md` がこの URL を指しているためで�
 - Settings → Code security で「Private vulnerability reporting」を有効にする。`SECURITY.md` がこの窓口を案内しています。
 - 最初の Release `v0.1.0` を作る。
   `install.sh` は `latest` タグを clone するので、Release が1つも無いと README のインストール手順が失敗します。
-  手順は [versioning.md](versioning.md) のとおりで、`CHANGELOG.md` に `0.1.0` の節を作る変更は、手順1より前に master へ入れておきます。
+  手順は [versioning.md](versioning.md) のとおりで、`CHANGELOG.md` に `0.1.0` の節を作る変更は、手順1より前に main へ入れておきます。
   タグは公開リポジトリへ push します。
 
 ## 開発中に守ること
@@ -106,4 +106,4 @@ README・`install.sh`・`SECURITY.md` がこの URL を指しているためで�
 - このリポジトリの `.git/config` に `user.email = 92423433+ibukimatsubara@users.noreply.github.com` を設定しておきます。worktree にも効きます。
 - GitHub の設定で「Keep my email addresses private」と「Block command line pushes that expose my email」を有効にします。
 - 証拠の画像を撮るときは、ウィンドウタイトル・使用量の表示・`cargo` の出力にある個人のパスが写らないようにします。
-- `master` に入る文書・図には、自宅のマシンの呼び名や非公開のリポジトリ名を書きません。
+- `main` に入る文書・図には、自宅のマシンの呼び名や非公開のリポジトリ名を書きません。
