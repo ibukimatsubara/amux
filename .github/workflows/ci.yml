@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            autoconf \
+            automake \
+            bison \
+            build-essential \
+            libevent-dev \
+            libncurses-dev \
+            pkg-config
+
+      - name: build amux-todo and amux-github
+        run: |
+          cargo build --release --manifest-path todo-server/Cargo.toml
+          cargo build --release --manifest-path github-server/Cargo.toml
+
+      - name: test amux-todo and amux-github
+        run: |
+          cargo test --manifest-path todo-server/Cargo.toml
+          cargo test --manifest-path github-server/Cargo.toml
+
+      - name: build amux
+        run: |
+          sh autogen.sh
+          ./configure
+          make -j"$(getconf _NPROCESSORS_ONLN)"
+
+      - name: regress
+        run: |
+          cd regress
+          make -j"$(getconf _NPROCESSORS_ONLN)"
+
+      - name: logs
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: regress-logs
+          path: regress/logs/*.log
+          if-no-files-found: ignore
