@@ -1,4 +1,9 @@
 /*
+ * Copyright (c) 2026 MIBUKI
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
  * The settings.json file, the themes, and the settings screen.
  */
 

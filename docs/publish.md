@@ -71,11 +71,35 @@ amux 自身のタグ（`v0.1.0` など）が本家に無いコミットに付い
 
 ## 3. 新しいリポジトリへ push する
 
-GitHub で空のリポジトリを作り、`master` とタグだけを push します。作業用のブランチと `pr-evidence` は push しません。
+公開するリポジトリの名前は `ibukimatsubara/amux` にします。
+README・`install.sh`・`SECURITY.md` がこの URL を指しているためです。
+そのため、先に今の非公開リポジトリの名前を `amux-dev` に変えます。
 
-```sh
-git push <新しいリポジトリの URL> master --tags
-```
+1. GitHub の Settings で、今のリポジトリの名前を `amux-dev` に変える。
+2. 手元の clone の `origin` を、すぐ新しい名前へ向け直す（worktree にも効きます）。
+
+   ```sh
+   git remote set-url origin https://github.com/ibukimatsubara/amux-dev
+   ```
+
+   名前を変えた直後は、古い URL が `amux-dev` へ転送されます。
+   ところが同じ名前の新しいリポジトリを作ると転送が切れ、古い URL のままの `origin` は公開リポジトリを指します。
+   向け直さないと、作業用のブランチを公開リポジトリへ push してしまいます。
+   ほかのマシンの clone も、同じように向け直します。
+
+3. GitHub で空のリポジトリ `ibukimatsubara/amux` を public で作り、`master` とタグだけを push します。作業用のブランチと `pr-evidence` は push しません。
+
+   ```sh
+   git push https://github.com/ibukimatsubara/amux master --tags
+   ```
+
+## 4. push のあとに公開リポジトリで設定する
+
+- Settings → Code security で「Private vulnerability reporting」を有効にする。`SECURITY.md` がこの窓口を案内しています。
+- 最初の Release `v0.1.0` を作る。
+  `install.sh` は `latest` タグを clone するので、Release が1つも無いと README のインストール手順が失敗します。
+  手順は [versioning.md](versioning.md) のとおりで、`CHANGELOG.md` に `0.1.0` の節を作る変更は、手順1より前に master へ入れておきます。
+  タグは公開リポジトリへ push します。
 
 ## 開発中に守ること
 

@@ -1,4 +1,9 @@
 /*
+ * Copyright (c) 2026 MIBUKI
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
  * GitHub cards for the side status line, from the amux-github server.
  */
 

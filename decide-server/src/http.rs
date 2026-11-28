@@ -1,3 +1,6 @@
+// Copyright (c) 2026 MIBUKI
+// SPDX-License-Identifier: MIT
+
 use crate::{deliver_async, load_decision, load_decisions, now, Shared, State};
 use serde::Deserialize;
 use serde_json::{json, Value};

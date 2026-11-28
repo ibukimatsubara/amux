@@ -1,3 +1,6 @@
+// Copyright (c) 2026 MIBUKI
+// SPDX-License-Identifier: MIT
+
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -1267,7 +1270,7 @@ fn subscriber_gets_both_lists_when_a_todo_moves() {
     assert_eq!(lists.get(&0), Some(&Vec::<String>::new()), "{lists:?}");
 }
 
-// Muse and the hooks of a no-project TODO's conversation use the CLI with 0.
+// Outside agents and the hooks of a no-project TODO's conversation use the CLI with 0.
 #[test]
 fn cli_takes_project_id_0_for_no_project() {
     let env = Env::new("cli-noproject");

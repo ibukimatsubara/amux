@@ -1,4 +1,9 @@
 /*
+ * Copyright (c) 2026 MIBUKI
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
  * A dialog in the middle of the client's terminal: a menu, with MENU_FILTER
  * one that filters its items as the user types.
  */

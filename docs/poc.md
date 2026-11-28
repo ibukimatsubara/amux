@@ -1,6 +1,6 @@
 # amux を試す（PoC）
 
-wodker の看板（TODO・Issue・PR）と Claude Code を、amux の上で使うまでの手順です。
+amux の看板（TODO・Issue・PR）と Claude Code を使うまでの手順です。
 
 ## ビルドと配置
 
@@ -16,12 +16,12 @@ wodker の看板（TODO・Issue・PR）と Claude Code を、amux の上で使�
 ### 外のエージェントへ知らせる（webhook）
 
 `~/.config/amux/settings.json` の `decide.hooks` に URL を並べると、次のときに `amux-decide` がその URL へ JSON を POST します。
-Muse・Grok Bot などが、状態を読みに行かなくても判断待ちに気づけるようにするためのものです。
+常駐の AI エージェントやチャットのボットが、状態を読みに行かなくても判断待ちに気づけるようにするためのものです。
 送るのは1回だけで、失敗しても送り直しません。
 URL は `http://` だけに対応します（`https://` には送れません）。
 
 ```json
-{"decide": {"hooks": ["http://<Muse の受け口>"]}}
+{"decide": {"hooks": ["http://<ボットの受け口>"]}}
 ```
 
 | `event` | 送るとき | ほかの中身 |
@@ -90,7 +90,7 @@ amux todo add "牛乳を買う"         # プロジェクトなしの TODO を�
 `新しい会話を始める` は settings.json の `agent` のエージェントで始めます。
 続く `会話` には、そのカードの会話を新しい順に並べます。Claude Code の会話は最初の依頼を受けた時点から amux-todo が覚え、終わった会話も並んで、選ぶと `claude --resume` で続きから再開します。依頼を送らずに終えた会話は残りません。Codex・Pi・dsh-tui・Antigravity CLI（`agy`）の会話は、開いている間だけ並びます。
 会話の名前は最初に送った依頼の1行目で、開いている会話には 作業中・確認待ち・返答済み を出します。
-`amux session start`（MCP の `session_start`）で始めた会話には、開いている間、誰が始めたかを `--by` の名前で `by Muse` のように出し、`--by` が無ければ `by CLI` と出します。看板から始めた会話には出しません。
+`amux session start`（MCP の `session_start`）で始めた会話には、開いている間、誰が始めたかを `--by` の名前で `by my-bot` のように出し、`--by` が無ければ `by CLI` と出します。看板から始めた会話には出しません。
 新しい5件のあとに `すべての会話（N件）…` があり、選ぶとすべての会話を並べ直して開きます。PR のカードは、紐づく Issue の会話も並べます。
 Issue・PR のカードは、最後の `操作` に Approve・マージ・クローズ（Issue はクローズだけ）とその列の状態が並びます。
 

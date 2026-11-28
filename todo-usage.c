@@ -1,4 +1,9 @@
 /*
+ * Copyright (c) 2026 MIBUKI
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
  * Subscription usage for the bottom status line, from amux-todo, and the
  * Codex and Claude logos shown on terminals that have Unicode placeholders.
  */

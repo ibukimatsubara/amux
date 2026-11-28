@@ -1,3 +1,6 @@
+// Copyright (c) 2026 MIBUKI
+// SPDX-License-Identifier: MIT
+
 // Subscription usage: amux-todo reads the Codex usage from `codex app-server`
 // and the Claude Code usage that its statusLine saved, and sends both to the
 // subscribers as one "usage" event.
