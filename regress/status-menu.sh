@@ -121,4 +121,7 @@ for position in top bottom; do
 	check_menu 9 "$row" 1 ''
 done
 
+$TMUX resize-window -t inner:1 -x 10 -y 5 || exit 1
+check_menu 9 23 1 ''
+
 exit 0
