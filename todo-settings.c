@@ -919,7 +919,8 @@ todo_settings_rows(u_int category, struct client *c,
 	const struct todo_key_row	*kr;
 	struct todo_project		**list, *p;
 	const char			*name;
-	char				*label, *value, *dir, *trigger, *projects;
+	char				*label, *value, *menu, *dir, *trigger,
+					 *projects;
 	char				*prompt, *text;
 	u_int				 n = 0, i, count;
 
@@ -1030,12 +1031,14 @@ todo_settings_rows(u_int category, struct client *c,
 			    xstrdup(""), NULL, i);
 		}
 		value = todo_action_keys(TODO_ACTION_OPEN);
+		menu = todo_action_keys(TODO_ACTION_MENU);
 		xasprintf(&label, tr(MSG_SET_SNIPPETS_KEYS), value);
 		todo_settings_add(&rows, &n, TODO_SETTINGS_HEADING, label,
 		    NULL, i);
-		xasprintf(&label, tr(MSG_SET_SNIPPETS_USE), value);
+		xasprintf(&label, tr(MSG_SET_SNIPPETS_USE), value, menu);
 		todo_settings_add(&rows, &n, TODO_SETTINGS_HEADING, label,
 		    NULL, i);
+		free(menu);
 		free(value);
 		break;
 	case TODO_SETTINGS_KEYS:

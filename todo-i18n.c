@@ -88,7 +88,6 @@ static const char *todo_messages[MSG_COUNT][LANG_COUNT] = {
 	[MSG_DIALOG_CLOSE]		= { "Close", "クローズ" },
 	[MSG_DIALOG_MOVE_PROJECT]	= { "-Move to project",
 					    "-プロジェクトへ移す" },
-	[MSG_DIALOG_OPEN_CONV]		= { "Open conversation", "会話を開く" },
 	[MSG_DIALOG_NEW_CHAT]		= { "New chat", "新規チャット" },
 	[MSG_CAT_DISPLAY]		= { "Display", "表示" },
 	[MSG_CAT_PROJECTS]		= { "Projects", "プロジェクト" },
@@ -124,10 +123,12 @@ static const char *todo_messages[MSG_COUNT][LANG_COUNT] = {
 					    "スニペットはまだありません。a で追加します。" },
 	[MSG_SET_SNIPPETS_KEYS]		= { "a add   %s edit   d delete",
 					    "a 追加   %s 直す   d 消す" },
-	[MSG_SET_SNIPPETS_USE]		= { "On the board, press %s on a card to pick "
-					    "a snippet and send it to the conversation.",
-					    "看板のカードで %s を押すと、スニペットを"
-					    "選んで会話へ送れます。" },
+	[MSG_SET_SNIPPETS_USE]		= { "On the board, %s on a card without a "
+					    "conversation, or %s any time, picks a "
+					    "snippet and starts a new conversation.",
+					    "看板のカードで、会話のないときは %s、"
+					    "いつでも %s で選べて、スニペットを新しい"
+					    "会話として始められます。" },
 	[MSG_SET_AGENT_DIALOG]		= { "Agent", "エージェント" },
 	[MSG_SET_MODEL_DIALOG]		= { "Model", "モデル" },
 	[MSG_SET_MODEL_DEFAULT]		= { "Default", "既定" },

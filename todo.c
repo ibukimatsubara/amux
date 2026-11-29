@@ -3071,7 +3071,8 @@ cmd_todo_exec(struct cmd *self, struct cmdq_item *item)
 	else if (strcmp(action, "cycle") == 0)
 		todo_cycle(c);
 	else if (strcmp(action, "open") == 0) {
-		if (todo_settings.nsnippets != 0)
+		if (todo_settings.nsnippets != 0 &&
+		    !todo_card_has_conversation(c))
 			todo_snippet_dialog(c);
 		else
 			todo_open(c, item, 0);

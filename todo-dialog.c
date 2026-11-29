@@ -435,24 +435,31 @@ todo_dialog_agent_window(struct session *s, struct todo_card *card,
 	return (wl);
 }
 
-/* Send a snippet to the card's conversation, or start one with it. */
+/* Start a new conversation on the card, beginning with the snippet. */
 static void
 todo_dialog_snippet(struct client *c, struct cmdq_item *item,
-    struct session *sp, struct todo_card *card, const struct github_card *gc,
-    const char *text)
+    struct session *sp, struct todo_card *card, const char *text)
 {
-	struct winlink		*wl;
-	struct window_pane	*wp;
-
-	/* A window whose agent pane has closed has no conversation to type in. */
-	wl = todo_dialog_agent_window(sp, card, gc);
-	if (wl != NULL && (wp = todo_api_card_pane(wl->window)) != NULL &&
-	    wp->fd != -1) {
-		todo_pane_paste(wp, text);
-		return;
-	}
 	todo_spawn_card_common(sp, c, item, card, 0,
 	    todo_settings.agent, text, NULL, NULL, NULL, sp != c->session);
+}
+
+/*
+ * Whether the selected card has a conversation: a window that is not a
+ * shell, the one its right side would show.
+ */
+int
+todo_card_has_conversation(struct client *c)
+{
+	struct todo_card	 card;
+	struct todo		 *t;
+	struct github_card	 gc = { 0 };
+	struct session		*sp;
+	int64_t			 project_id;
+
+	if (!todo_selected_card(c, &card, &t, &gc, &sp, &project_id))
+		return (0);
+	return (todo_dialog_agent_window(sp, &card, &gc) != NULL);
 }
 
 /*
@@ -512,7 +519,7 @@ todo_dialog_run(struct cmdq_item *item, void *data)
 				todo_new(c, item, 0);
 			break;
 		case TODO_DIALOG_SNIPPET:
-			todo_dialog_snippet(c, item, sp, &card, &gc, row->text);
+			todo_dialog_snippet(c, item, sp, &card, row->text);
 			break;
 		}
 		c->flags |= CLIENT_REDRAWSTATUS;
@@ -571,8 +578,9 @@ todo_dialog_show(struct client *c, struct todo_card *card, int64_t project_id,
 
 /*
  * Open the action dialog on the selected card: its column and state, a new
- * conversation or shell, the other agents, its conversations (the newest few,
- * or all), then for an Issue or PR its GitHub actions and its column's states.
+ * conversation, a snippet, or a shell, the other agents, its conversations
+ * (the newest few, or all), then for an Issue or PR its GitHub actions and its
+ * column's states.
  */
 static void
 todo_dialog_open(struct client *c, int all)
@@ -590,7 +598,7 @@ todo_dialog_open(struct client *c, int all)
 	const struct todo_state_info	*info;
 	const char			*state = NULL, **states;
 	const char			*headings[TODO_COLUMNS];
-	char				**items = NULL, *title, *text;
+	char				**items = NULL, *title, *text, *label;
 	struct session			*sp = NULL;
 	int64_t				 project_id = 0;
 	u_int				 n = 0, count, shown, i, width, wx;
@@ -630,6 +638,18 @@ todo_dialog_open(struct client *c, int all)
 	todo_dialog_add_row(&items, &rows, &n, text, TODO_DIALOG_NONE);
 	todo_dialog_add_row(&items, &rows, &n,
 	    xstrdup(tr(MSG_DIALOG_NEW_CONV)), TODO_DIALOG_NEW);
+	/* A snippet also starts a new conversation, with its text in it. */
+	for (i = 0; i < todo_settings.nsnippets; i++) {
+		label = todo_snippet_label(todo_settings.snippets[i]);
+		if (*label == '-') {
+			xasprintf(&text, " %s", label);
+			free(label);
+		} else
+			text = label;
+		todo_dialog_add_row(&items, &rows, &n, text,
+		    TODO_DIALOG_SNIPPET);
+		rows[n - 1].text = xstrdup(todo_settings.snippets[i]);
+	}
 	todo_dialog_add_row(&items, &rows, &n,
 	    xstrdup(tr(MSG_DIALOG_OPEN_SHELL)), TODO_DIALOG_SHELL);
 
@@ -715,8 +735,8 @@ todo_menu(struct client *c)
 }
 
 /*
- * Enter with snippets: the card's conversation, or a new chat if it has none,
- * then each snippet.
+ * Enter with snippets on a card without a conversation: a new chat, then each
+ * snippet. On a card with a conversation, Enter goes into it instead (todo.c).
  */
 void
 todo_snippet_dialog(struct client *c)
@@ -738,9 +758,7 @@ todo_snippet_dialog(struct client *c)
 	else
 		xasprintf(&title, "#%lld %s", (long long)gc.number, gc.title);
 	todo_dialog_add_row(&items, &rows, &n,
-	    xstrdup(todo_dialog_agent_window(sp, &card, &gc) != NULL ?
-	    tr(MSG_DIALOG_OPEN_CONV) : tr(MSG_DIALOG_NEW_CHAT)),
-	    TODO_DIALOG_OPEN);
+	    xstrdup(tr(MSG_DIALOG_NEW_CHAT)), TODO_DIALOG_OPEN);
 	for (i = 0; i < todo_settings.nsnippets; i++) {
 		text = todo_settings.snippets[i];
 		/* A row starting with - could not be chosen. */
