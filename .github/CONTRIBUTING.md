@@ -38,6 +38,7 @@ See [docs/poc.md](../docs/poc.md) for macOS notes, installation, and usage.
 - C side (regression tests): `cd regress && make`.
   To run a single test: `cd regress && make TESTS=pane-prompt-row.sh LOGDIR="$(mktemp -d)"`.
   When running tests concurrently, give each `make` its own `LOGDIR`.
+  The suite needs Node.js available on `PATH` for `card-agents.sh`.
   Use a clean build with the default `./configure` socket settings. After
   changing the configuration, run `make clean` before rebuilding: old objects
   can retain the previous socket settings. `--with-socket-path` can bypass
