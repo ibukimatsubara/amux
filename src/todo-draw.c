@@ -1190,20 +1190,22 @@ todo_project_tabs(struct client *c, struct session *s)
 
 /* The app header line, with the decisions waiting for a person on the right. */
 char *
-todo_header(void)
+todo_header(struct client *c)
 {
 	struct evbuffer	*buffer;
-	const char	*listen;
+	const char	*name = "amux v0.1.0", *listen;
 	char		*label, *out;
-	u_int		 waiting;
+	u_int		 waiting, width;
 
 	buffer = evbuffer_new();
 	if (buffer == NULL)
 		fatalx("out of memory");
-	evbuffer_add_printf(buffer, "#[fg=%s]amux v0.1.0#[default]",
-	    todo_colour(TODO_ROLE_TEXT_DIM));
+	evbuffer_add_printf(buffer, "#[fg=%s]%s#[default]",
+	    todo_colour(TODO_ROLE_TEXT_DIM), name);
 	if ((waiting = server_decide_waiting()) != 0) {
 		listen = server_decide_listen();
+		if (listen == NULL)
+			listen = "";
 #ifdef __GNUC__
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wformat-nonliteral"
@@ -1216,9 +1218,17 @@ todo_header(void)
 		    strlen("#[align=right]"));
 		todo_add_fg(buffer, TODO_ROLE_ATTENTION);
 		evbuffer_add(buffer, label, strlen(label));
-		todo_add_fg(buffer, TODO_ROLE_TEXT_DIM);
-		evbuffer_add(buffer, " ", 1);
-		todo_add_escaped(buffer, listen == NULL ? "" : listen);
+		/*
+		 * format_draw_none cuts the right part from its start, so a
+		 * narrow header would lose the count and keep the address.
+		 */
+		width = utf8_cstrwidth(name) + 1 + utf8_cstrwidth(label) + 1 +
+		    utf8_cstrwidth(listen);
+		if (c == NULL || width <= c->tty.sx) {
+			todo_add_fg(buffer, TODO_ROLE_TEXT_DIM);
+			evbuffer_add(buffer, " ", 1);
+			todo_add_escaped(buffer, listen);
+		}
 		evbuffer_add(buffer, "#[default]", strlen("#[default]"));
 		free(label);
 	}

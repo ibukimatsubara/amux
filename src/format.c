@@ -3210,9 +3210,9 @@ format_cb_project_tabs(struct format_tree *ft)
 
 /* Callback for amux_header. */
 static void *
-format_cb_amux_header(__unused struct format_tree *ft)
+format_cb_amux_header(struct format_tree *ft)
 {
-	return (todo_header());
+	return (todo_header(ft->c));
 }
 
 /* Callback for amux_agent_header. */
