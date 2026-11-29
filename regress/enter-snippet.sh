@@ -260,6 +260,15 @@ keys Down Down Down Enter
 wait_for '[ "$($INNER list-windows -t proj -F "#{@card_shell}" | grep -c 1)" -eq 1 ]' \
 	"the shell did not open"
 keys C-]
+wait_for 'screen | grep -q " board "' "C-] did not come back to the board"
+
+# The shell is newer than the conversation, but Enter still goes into the
+# conversation, not the shell.
+keys Enter
+wait_for '[ -z "$($INNER display -p -t proj "#{@card_shell}")" ]' \
+	"Enter went into the shell, not the conversation"
+keys C-]
+wait_for 'screen | grep -q " board "' "C-] did not come back to the board"
 
 # The settings screen: a adds, Enter edits and d removes a snippet.
 keys ,
