@@ -155,14 +155,21 @@ wait_for 'header | grep -q "判断 1件 $LISTEN *$"' "answering did not lower th
 post "$TWO" answer '{"option":"B","by":"muse"}'
 wait_for '! header | grep -q "判断"' "the header still says decisions when none wait"
 
-# A new address takes effect when amux-decide starts again; amux shows it.
+# Stopped, amux-decide takes its count off the header. A new address takes
+# effect when it starts again, and amux shows it with the card still waiting.
+waiting >/dev/null
+wait_for 'header | grep -q "判断 1件 $LISTEN *$"' "the count did not go to 1"
 PORT=$(port)
 LISTEN=127.0.0.1:$PORT
 settings "$PORT"
+# Moved aside, amux-decide cannot be started again until it is put back.
+mv "$DIR/bin/amux-decide" "$DIR/amux-decide"
 pkill -f "$DIR/bin/amux-decide serve"
+wait_for '! header | grep -q "判断"' \
+	"the header still says decisions after amux-decide stopped"
+mv "$DIR/amux-decide" "$DIR/bin/amux-decide"
 wait_for 'python3 -c "import socket; socket.create_connection((\"127.0.0.1\", $PORT))" 2>/dev/null' \
 	"amux-decide did not come back on the new address"
-waiting >/dev/null
 wait_for 'header | grep -q "判断 1件 $LISTEN *$"' \
 	"the header does not show the new address"
 
