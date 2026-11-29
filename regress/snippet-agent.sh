@@ -295,6 +295,21 @@ wait_for '! screen | grep -q "新規チャット"' "the picker did not close on 
 $OUTER resize-window -t outer -x 160 || fail "resize-window failed"
 sleep 0.3
 
+cat >"$CONF/settings.json" <<'EOF'
+{"language":"ja", "snippets":[{"text":"Please examine all changes thoroughly and ❤️ then use parser rules","agent":"claude","model":"sonnet","effort":"high"}]}
+EOF
+$INNER reload-settings || fail "reload-settings failed"
+$OUTER resize-window -t outer -x 80 || fail "resize-window failed"
+sleep 0.3
+keys Enter
+wait_for 'screen | grep -q "新規チャット"' "Enter does not offer a new chat"
+screen | grep -Fq 'then use parser rules  Claude Code · Sonnet · high' ||
+	fail "a combining character after the ellipsis cuts off the effort"
+keys Escape
+wait_for '! screen | grep -q "新規チャット"' "the picker did not close on Escape"
+$OUTER resize-window -t outer -x 160 || fail "resize-window failed"
+sleep 0.3
+
 # A snippet too long for the terminal is cut to keep its agent, model and
 # effort in view.
 long=$(printf 'あ%.0s' $(seq 1 90))
