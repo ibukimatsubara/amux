@@ -237,6 +237,42 @@ screen | grep -Eq "既定のまま +[^ │]" &&
 keys Escape
 wait_for '! screen | grep -q "新規チャット"' "the picker did not close on Escape"
 
+cat >"$CONF/settings.json" <<'EOF'
+{"language": "ja",
+ "claude_models": [{"id": "custom-sonnet", "name": "Sonnet"}],
+ "snippets": [
+  {"text": "同じ指示", "agent": "claude", "model": "sonnet", "effort": "high"},
+  {"text": "同じ指示", "agent": "claude", "model": "custom-sonnet", "effort": "high"}]}
+EOF
+$INNER reload-settings || fail "reload-settings failed"
+keys Enter
+wait_for 'screen | grep -q "新規チャット"' "Enter does not offer a new chat"
+screen | grep -Eq '同じ指示.*Sonnet \(sonnet\).*high' ||
+	fail "the built-in Sonnet row does not show its model ID"
+screen | grep -Eq '同じ指示.*Sonnet \(custom-sonnet\).*high' ||
+	fail "the custom Sonnet row does not show its model ID"
+keys Escape
+wait_for '! screen | grep -q "新規チャット"' "the picker did not close on Escape"
+
+cat >"$CONF/settings.json" <<'EOF'
+{"language": "ja", "snippets": [
+ {"text": "同じ長い本文が先頭から続きます。これはレビューのための長い共通部分です。 結末 A", "agent": "codex", "model": "codex-model-a", "effort": "low"},
+ {"text": "同じ長い本文が先頭から続きます。これはレビューのための長い共通部分です。 結末 B", "agent": "codex", "model": "codex-model-a", "effort": "low"}]}
+EOF
+$INNER reload-settings || fail "reload-settings failed"
+$OUTER resize-window -t outer -x 80 || fail "resize-window failed"
+sleep 0.3
+keys Enter
+wait_for 'screen | grep -q "新規チャット"' "Enter does not offer a new chat"
+screen | grep -Eq '同じ長い.*….*結末 A.*Codex · Codex Model A · low' ||
+	fail "the first long snippet does not show its ending and settings"
+screen | grep -Eq '同じ長い.*….*結末 B.*Codex · Codex Model A · low' ||
+	fail "the second long snippet does not show its ending and settings"
+keys Escape
+wait_for '! screen | grep -q "新規チャット"' "the picker did not close on Escape"
+$OUTER resize-window -t outer -x 160 || fail "resize-window failed"
+sleep 0.3
+
 # A snippet too long for the terminal is cut to keep its agent, model and
 # effort in view.
 long=$(printf 'あ%.0s' $(seq 1 90))
