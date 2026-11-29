@@ -168,6 +168,8 @@ todo_cut_tail(const char *text, u_int width)
 		used += ud[i - 1].width;
 		i--;
 	}
+	while (ud[i].size != 0 && ud[i].width == 0)
+		i++;
 	out = utf8_tocstr(&ud[i]);
 	free(ud);
 	return (out);
