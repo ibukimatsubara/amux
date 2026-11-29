@@ -1956,7 +1956,6 @@ redraw_make_pane_prompt(struct window_pane *wp, struct screen *screen)
 	screen_write_stop(&ctx);
 }
 
-/* Get the prompt position of a scene span belonging to a pane. */
 static int
 redraw_get_pane_prompt_position(struct redraw_draw_ctx *dctx,
     struct window_pane *wp, struct redraw_span *span, u_int *px, u_int *py)
@@ -1983,7 +1982,6 @@ redraw_get_pane_prompt_position(struct redraw_draw_ctx *dctx,
 	return (1);
 }
 
-/* Get the next span drawing a pane's prompt, in scene order. */
 static int
 redraw_next_pane_prompt_span(struct redraw_draw_ctx *dctx,
     struct window_pane *wp, u_int prompt_y, struct redraw_span **pane,
@@ -2012,7 +2010,6 @@ redraw_next_pane_prompt_span(struct redraw_draw_ctx *dctx,
 	return (0);
 }
 
-/* Draw a run of a pane's prompt over contiguous scene spans. */
 static void
 redraw_draw_pane_prompt_run(struct redraw_draw_ctx *dctx,
     struct window_pane *wp, u_int px, u_int width, u_int x, u_int y)
@@ -2032,7 +2029,6 @@ redraw_draw_pane_prompt_run(struct redraw_draw_ctx *dctx,
 	screen_free(&screen);
 }
 
-/* Draw a pane's prompt over one line, joining adjacent visible spans. */
 static void
 redraw_draw_pane_prompt_line(struct redraw_draw_ctx *dctx,
     struct window_pane *wp, u_int line, u_int y, u_int x, u_int sx)
