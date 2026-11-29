@@ -106,6 +106,27 @@ out=$(tr '\n' ' ' <"$OUT")
 explicit="SSH_CLIENT=explicit SSH_CONNECTION=10.0.0.3 50001 10.0.0.2 22 SSH_TTY=/dev/pts/8 "
 [ "$out" = "$explicit" ] || fail "explicit -e: expected '$explicit' but got '$out'"
 
+# new-session builds the first pane's environment itself, so -e and -E
+# must hold there too.
+$TMUX bind-key -T root F8 new-session -d -s explicit-new -e SSH_CLIENT=explicit \
+    "env | grep '^SSH_\\(CLIENT\\|CONNECTION\\|TTY\\)=' | sort >$OUT.tmp; mv $OUT.tmp $OUT" ||
+    fail "could not bind F8"
+rm -f "$OUT"
+$TMUX2 send-keys -t ssh F8 || fail "could not send F8 to ssh"
+wait_until test -f "$OUT" || fail "SSH client did not open an explicit new session"
+out=$(tr '\n' ' ' <"$OUT")
+[ "$out" = "$explicit" ] || fail "new-session -e: expected '$explicit' but got '$out'"
+
+$TMUX bind-key -T root F9 new-session -dE -s no-update-new \
+    "env | grep '^SSH_\\(CLIENT\\|CONNECTION\\|TTY\\)=' | sort >$OUT.tmp; mv $OUT.tmp $OUT" ||
+    fail "could not bind F9"
+rm -f "$OUT"
+$TMUX2 send-keys -t local F9 || fail "could not send F9 to local"
+wait_until test -f "$OUT" || fail "local client did not open a -E new session"
+out=$(tr '\n' ' ' <"$OUT")
+server="SSH_CLIENT=10.0.0.1 50000 22 SSH_CONNECTION=10.0.0.1 50000 10.0.0.2 22 SSH_TTY=/dev/pts/9 "
+[ "$out" = "$server" ] || fail "new-session -E: expected '$server' but got '$out'"
+
 $TMUX set -g update-environment "SSH_CONNECTION SSH_TTY" || fail "could not set update-environment"
 $TMUX set-environment -t main SSH_CLIENT kept || fail "could not set session environment"
 rm -f "$OUT"
