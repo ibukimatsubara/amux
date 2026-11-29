@@ -249,6 +249,22 @@ screen | grep -q "Codex · Codex Model A · low" ||
 	fail "a long snippet's row does not show its agent, model and effort"
 keys Escape
 wait_for '! screen | grep -q "新規チャット"' "the picker did not close on Escape"
+
+# In a terminal too narrow to cut it and keep the settings, the label is kept
+# whole and the end of the row is cut instead.
+printf '{"language": "ja", "snippets": [{"text": "レビューして", "agent": "codex", "model": "codex-model-a", "effort": "low"}]}\n' \
+	>"$CONF/settings.json"
+$INNER reload-settings || fail "reload-settings failed"
+$OUTER resize-window -t outer -x 40 || fail "resize-window failed"
+sleep 0.3
+keys Enter
+wait_for 'screen | grep -q "新規チャット"' "Enter does not offer a new chat"
+screen | grep -q "レビューして" ||
+	fail "a narrow terminal cut the snippet's label"
+keys Escape
+wait_for '! screen | grep -q "新規チャット"' "the picker did not close on Escape"
+$OUTER resize-window -t outer -x 160 || fail "resize-window failed"
+sleep 0.3
 cat >"$CONF/settings.json" <<'EOF'
 {"language": "ja",
  "claude_models": [{"id": "glm-5.3", "name": "GLM 5.3 (OpenCode Go)"}],
