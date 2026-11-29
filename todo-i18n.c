@@ -120,6 +120,14 @@ static const char *todo_messages[MSG_COUNT][LANG_COUNT] = {
 					    "%s を一覧から外す？ 会話も"
 					    "閉じます (y/n) " },
 	[MSG_SET_SNIPPET_PROMPT]	= { "Snippet: ", "スニペット: " },
+	[MSG_SET_SNIPPETS_EMPTY]	= { "No snippets yet. Press a to add one.",
+					    "スニペットはまだありません。a で追加します。" },
+	[MSG_SET_SNIPPETS_KEYS]		= { "a add   %s edit   d delete",
+					    "a 追加   %s 直す   d 消す" },
+	[MSG_SET_SNIPPETS_USE]		= { "On the board, press %s on a card to pick "
+					    "a snippet and send it to the conversation.",
+					    "看板のカードで %s を押すと、スニペットを"
+					    "選んで会話へ送れます。" },
 	[MSG_SET_AGENT_DIALOG]		= { "Agent", "エージェント" },
 	[MSG_SET_MODEL_DIALOG]		= { "Model", "モデル" },
 	[MSG_SET_MODEL_DEFAULT]		= { "Default", "既定" },

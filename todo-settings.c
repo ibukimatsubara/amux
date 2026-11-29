@@ -1021,6 +1021,22 @@ todo_settings_rows(u_int category, struct client *c,
 			    todo_snippet_label(todo_settings.snippets[i]), NULL,
 			    i);
 		}
+		/* How to add, change and use one, under the list. */
+		if (todo_settings.nsnippets == 0) {
+			todo_settings_add(&rows, &n, TODO_SETTINGS_HEADING,
+			    xstrdup(tr(MSG_SET_SNIPPETS_EMPTY)), NULL, i);
+		} else {
+			todo_settings_add(&rows, &n, TODO_SETTINGS_HEADING,
+			    xstrdup(""), NULL, i);
+		}
+		value = todo_action_keys(TODO_ACTION_OPEN);
+		xasprintf(&label, tr(MSG_SET_SNIPPETS_KEYS), value);
+		todo_settings_add(&rows, &n, TODO_SETTINGS_HEADING, label,
+		    NULL, i);
+		xasprintf(&label, tr(MSG_SET_SNIPPETS_USE), value);
+		todo_settings_add(&rows, &n, TODO_SETTINGS_HEADING, label,
+		    NULL, i);
+		free(value);
 		break;
 	case TODO_SETTINGS_KEYS:
 		for (i = 0; i < nitems(todo_key_rows); i++) {
@@ -1054,6 +1070,19 @@ todo_settings_selectable(const struct todo_settings_row *row)
 {
 	return (row->kind != TODO_SETTINGS_HEADING &&
 	    row->kind != TODO_SETTINGS_SEPARATOR);
+}
+
+/* Whether the keys can go into the rows: a guide alone has nothing to pick. */
+static int
+todo_settings_any_selectable(const struct todo_settings_row *rows, u_int n)
+{
+	u_int	i;
+
+	for (i = 0; i < n; i++) {
+		if (todo_settings_selectable(&rows[i]))
+			return (1);
+	}
+	return (0);
 }
 
 /* Keep the selected row in the list and off the rows the selection skips. */
@@ -1131,7 +1160,8 @@ todo_add_settings(struct evbuffer *buffer, struct client *c, u_int width)
 		if (first + i < n) {
 			r = &rows[first + i];
 			selected = (c->todo_settings_right &&
-			    first + i == c->todo_settings_row);
+			    first + i == c->todo_settings_row &&
+			    todo_settings_selectable(r));
 			if (selected)
 				evbuffer_add_printf(buffer, "#[bg=%s]",
 				    todo_colour(TODO_ROLE_SELECTION_BG));
@@ -2192,10 +2222,11 @@ todo_settings_key(struct client *c, key_code key)
 			c->todo_settings_row = 0;
 		} else if (todo_is_action_key(TODO_ACTION_RIGHT, key) ||
 		    todo_is_action_key(TODO_ACTION_OPEN, key))
-			c->todo_settings_right = (n != 0);
+			c->todo_settings_right =
+			    todo_settings_any_selectable(rows, n);
 		else
 			handled = 0;
-	} else if (n == 0)
+	} else if (!todo_settings_any_selectable(rows, n))
 		c->todo_settings_right = 0;
 	else if (todo_is_action_key(TODO_ACTION_DOWN, key)) {
 		while (++row < n && !todo_settings_selectable(&rows[row]))
