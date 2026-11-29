@@ -776,6 +776,9 @@ todo_snippet_settings(const struct todo_snippet *sn)
  * it has any. The settings are kept in view, so a label too long for width is
  * cut and ended with ….
  */
+/* The fewest cells of a snippet's label left when cutting it. */
+#define TODO_SNIPPET_LABEL_MIN 10
+
 static char *
 todo_snippet_row(char *label, const char *settings, u_int width)
 {
@@ -786,13 +789,17 @@ todo_snippet_row(char *label, const char *settings, u_int width)
 		return (label);
 	label_width = utf8_cstrwidth(label);
 	settings_width = utf8_cstrwidth(settings);
-	if (label_width + settings_width <= width) {
+	/*
+	 * With too little room left for the label, keep it whole and let the
+	 * menu cut the end of the row as before.
+	 */
+	if (label_width + settings_width <= width ||
+	    width < settings_width + 1 + TODO_SNIPPET_LABEL_MIN) {
 		xasprintf(&out, "%s%s", label, settings);
 		free(label);
 		return (out);
 	}
-	cut = todo_cut(label, width > settings_width + 1 ?
-	    width - settings_width - 1 : 0);
+	cut = todo_cut(label, width - settings_width - 1);
 	xasprintf(&out, "%s…%s", cut, settings);
 	free(cut);
 	free(label);
