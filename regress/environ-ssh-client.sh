@@ -12,7 +12,10 @@
 # attaching client, so its environment can be controlled.
 
 PATH=/bin:/usr/bin
+SHELL=/bin/sh
 TERM=screen
+unset ENV
+export SHELL TERM
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
 TMUX="$TEST_TMUX -LtestA$$ -f/dev/null"

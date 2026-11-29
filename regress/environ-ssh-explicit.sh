@@ -3,7 +3,10 @@
 . ./regress-common.inc
 
 PATH=/bin:/usr/bin
+SHELL=/bin/sh
 TERM=screen
+unset ENV
+export SHELL TERM
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
 INNER="$TEST_TMUX -Lexplicit-inner$$ -f/dev/null"

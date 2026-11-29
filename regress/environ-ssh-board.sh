@@ -6,6 +6,7 @@ PATH=/bin:/usr/bin
 SHELL=/bin/sh
 TERM=screen
 LC_ALL=C.UTF-8
+unset ENV
 export SHELL TERM LC_ALL
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
