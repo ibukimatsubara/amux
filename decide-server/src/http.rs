@@ -110,8 +110,8 @@ fn answer(shared: &Arc<Shared>, request: Request, id: i64, body: &str) -> io::Re
 
     if status == 200 {
         reply(request, 200, "application/json", json!({"ok": true}).to_string())?;
-        watch_broadcast(shared);
         deliver_async(Arc::clone(shared), id);
+        watch_broadcast(shared);
         Ok(())
     } else {
         reply(request, status, "text/plain; charset=utf-8", String::new())
