@@ -700,7 +700,7 @@ struct winlink *todo_spawn_card_agent(struct session *, struct client *,
 
 void	todo_new(struct client *, struct cmdq_item *, int);
 
-int	todo_card_has_conversation(struct client *);
+int	todo_card_enter_conversation(struct client *);
 void	todo_snippet_dialog(struct client *);
 
 struct window_pane *todo_api_card_pane(struct window *);

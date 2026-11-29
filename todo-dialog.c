@@ -445,21 +445,26 @@ todo_dialog_snippet(struct client *c, struct cmdq_item *item,
 }
 
 /*
- * Whether the selected card has a conversation: a window that is not a
- * shell, the one its right side would show.
+ * Enter the selected card's conversation: the window that is not a shell,
+ * the one its right side would show. Returns 0 when it has none.
  */
 int
-todo_card_has_conversation(struct client *c)
+todo_card_enter_conversation(struct client *c)
 {
 	struct todo_card	 card;
 	struct todo		 *t;
 	struct github_card	 gc = { 0 };
 	struct session		*sp;
+	struct winlink		*wl;
 	int64_t			 project_id;
 
 	if (!todo_selected_card(c, &card, &t, &gc, &sp, &project_id))
 		return (0);
-	return (todo_dialog_agent_window(sp, &card, &gc) != NULL);
+	wl = todo_dialog_agent_window(sp, &card, &gc);
+	if (wl == NULL)
+		return (0);
+	todo_enter_card(c, sp, wl);
+	return (1);
 }
 
 /*
