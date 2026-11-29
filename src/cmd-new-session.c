@@ -296,13 +296,6 @@ cmd_new_session_exec(struct cmd *self, struct cmdq_item *item)
 	if (!detached && sname == NULL && count == 0)
 		options_set_string(s->options, "@amux_start", 0, "1");
 
-	if (!detached && c != NULL) {
-		if (args_has(args, 'E'))
-			c->flags |= CLIENT_NOUPDATEENV;
-		else
-			c->flags &= ~CLIENT_NOUPDATEENV;
-	}
-
 	/* Spawn the initial window. */
 	sc.item = item;
 	sc.s = s;
@@ -353,6 +346,11 @@ cmd_new_session_exec(struct cmd *self, struct cmdq_item *item)
 	 * taking this session and needs to get MSG_READY and stay around.
 	 */
 	if (!detached) {
+		/* A failed initial window must leave the client's flags unchanged. */
+		if (args_has(args, 'E'))
+			c->flags |= CLIENT_NOUPDATEENV;
+		else
+			c->flags &= ~CLIENT_NOUPDATEENV;
 		if (args_has(args, 'f'))
 			server_client_set_flags(c, args_get(args, 'f'));
 		if (!already_attached) {
