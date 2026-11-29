@@ -543,7 +543,9 @@ key_bindings_init(void)
 
 		/* Mouse button 1 drag on pane. */
 		"bind -n MouseDrag1Pane { if -F '#{||:#{pane_in_mode},#{mouse_any_flag}}' { send -M } { copy-mode -M } }",
+		"bind -n S-MouseDown1Pane { select-pane -t= }",
 		"bind -n S-MouseDrag1Pane { copy-mode -M }",
+		"bind -n S-MouseUp1Pane { select-pane -t= }",
 		"bind -n C-MouseDrag1Pane { new-pane -M }",
 		"bind -n C-MouseDrag1Empty { new-pane -M }",
 		"bind -n M-MouseDrag1Pane { move-pane -M }",

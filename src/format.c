@@ -7524,8 +7524,8 @@ format_grid_link_length(struct grid *gd, u_int y)
 {
 	const struct grid_line	*gl = grid_peek_line(gd, y);
 
-	if ((gl->flags & GRID_LINE_WRAPPED) && gl->cellsize <= gd->sx)
-		return (gl->cellsize);
+	if (gl->flags & GRID_LINE_WRAPPED)
+		return (gl->cellused < gd->sx ? gl->cellused : gd->sx);
 	return (grid_line_length(gd, y));
 }
 
@@ -7543,7 +7543,10 @@ format_grid_link(struct grid *gd, u_int x, u_int y)
 	char			 open;
 	int			 found = 0;
 
+	/* Start from the first cell of a wide character. */
 	grid_get_cell(gd, x, y, &gc);
+	while (x > 0 && (gc.flags & GRID_FLAG_PADDING))
+		grid_get_cell(gd, --x, y, &gc);
 	if (~gc.flags & GRID_FLAG_PADDING && format_is_space(&gc))
 		return (NULL);
 	for (;;) {
@@ -7616,7 +7619,7 @@ format_grid_link(struct grid *gd, u_int x, u_int y)
 			if (format_count_char(start, len, open) >=
 			    format_count_char(start, len, *cp))
 				break;
-		} else if (strchr(".,;:!?>'\"", start[len - 1]) == NULL)
+		} else if (strchr(".,;:>'\"", start[len - 1]) == NULL)
 			break;
 		len--;
 	}
