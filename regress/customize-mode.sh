@@ -11,12 +11,13 @@ PATH=/bin:/usr/bin
 TERM=screen
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
+UPSTREAM_CONF=./upstream.conf
 TMP=$(test_tmpdir) || exit 1
 TMUX_TMPDIR="$TMP"
 export TMUX_TMPDIR
 
-TMUX="$TEST_TMUX -LtestA$$ -f/dev/null"
-OUT="$TEST_TMUX -LtestB$$ -f/dev/null"
+TMUX="$TEST_TMUX -LtestA$$ -f$UPSTREAM_CONF"
+OUT="$TEST_TMUX -LtestB$$ -f$UPSTREAM_CONF"
 FORMAT='CM #{?is_option,O,#{?is_environment,E,K}} #{option_name}#{environment_name}#{key}=#{option_value}#{environment_value}'
 
 cleanup_servers()
@@ -351,6 +352,9 @@ test_changed_only()
 	send C
 	settle
 	send M-+
+	settle
+	# upstream.conf changes session options; fold them so the key fits.
+	send j j Left
 	settle
 	screen=$(capture)
 	assert_contains "$screen" "@cm_changed" "changed-only user option"

@@ -9,6 +9,7 @@ LC_ALL=C.UTF-8
 export PATH TERM LC_ALL
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
+UPSTREAM_CONF=./upstream.conf
 
 DIR=$(mktemp -d) || exit 1
 
@@ -40,8 +41,8 @@ PERL
 
 j=0
 for margins in on off; do
-	INNER="$TEST_TMUX -LA$j$$ -f/dev/null"
-	OUTER="$TEST_TMUX -LB$j$$ -f/dev/null"
+	INNER="$TEST_TMUX -LA$j$$ -f$UPSTREAM_CONF"
+	OUTER="$TEST_TMUX -LB$j$$ -f$UPSTREAM_CONF"
 
 	$INNER new-session -d -s inner -x 40 -y 6 \
 	    "TRIGGER='$DIR/trigger-$margins' perl '$DIR/emitter.pl'" || exit 1

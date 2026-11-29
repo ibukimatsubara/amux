@@ -319,7 +319,7 @@ right | grep -q "first todo" || fail "the details are not the selected TODO's"
 
 # A window opened by hand in the project is not a card's: it takes every key,
 # the board's too, and stays when the cards change.
-$INNER new-window -t proj "$DIR/bin/claude" || fail "new-window failed"
+$INNER new-window -t proj "exec $DIR/bin/claude" || fail "new-window failed"
 wait_for '[ -n "$(current '"'"'#{pane_pid}'"'"')" ]' "the window did not open"
 MANUAL=$(current '#{window_id}')
 keys -l "hjkl"

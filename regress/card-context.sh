@@ -39,6 +39,9 @@ FAKE_PID=
 for a in claude codex pi dsh-tui; do
 	cat >"$DIR/bin/$a" <<EOF
 #!/bin/sh
+if [ "$a" = pi ] && [ "\$1" = --list-models ]; then
+    exit 0
+fi
 python3 -c '
 import json, os, sys
 json.dump({"args": sys.argv[1:], "persona": os.environ.get("DSH_TUI_PERSONA")},
@@ -54,6 +57,9 @@ done
 # ~/.gemini/config/hooks.json and keeps the system messages they inject.
 cat >"$DIR/bin/agy" <<EOF
 #!/bin/sh
+if [ "\$1" = models ]; then
+    exit 0
+fi
 python3 -c '
 import json, subprocess
 hooks = json.load(open("$HOME/.gemini/config/hooks.json"))
@@ -215,8 +221,8 @@ else:
 check()
 {
 	name=$1
-	wait_for '[ -f "$HOME/$name.json" ]' "$name did not start"
-	got=$(told "$name" "$2")
+	format=$2
+	wait_for 'got=$(told "$name" "$format") && [ -n "$got" ]' "$name did not report its arguments"
 	printf '%s\n' "$3" | while IFS= read -r want; do
 		printf '%s\n' "$got" | grep -qF -- "$want" || {
 			echo "$name was not told: $want" >&2

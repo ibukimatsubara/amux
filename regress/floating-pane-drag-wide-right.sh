@@ -25,10 +25,11 @@ LC_ALL=C.UTF-8
 export PATH TERM LC_ALL
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
+UPSTREAM_CONF=./upstream.conf
 
 DIR=$(mktemp -d) || exit 1
-INNER="$TEST_TMUX -Lwidecharr-inner-$$ -f/dev/null"
-OUTER="$TEST_TMUX -Lwidecharr-outer-$$ -f/dev/null"
+INNER="$TEST_TMUX -Lwidecharr-inner-$$ -f$UPSTREAM_CONF"
+OUTER="$TEST_TMUX -Lwidecharr-outer-$$ -f$UPSTREAM_CONF"
 EMITTER=$DIR/emitter.pl
 BASE=$DIR/base
 CAPTURE=$DIR/capture
@@ -142,7 +143,7 @@ $OUTER set-option -g status off || exit 1
 $OUTER set-option -g window-size manual || exit 1
 $OUTER set-option -g default-terminal screen-256color || exit 1
 $OUTER respawn-pane -k -t outer:0.0 \
-    "$TEST_TMUX -Lwidecharr-inner-$$ -f/dev/null attach-session -t inner" ||
+    "$TEST_TMUX -Lwidecharr-inner-$$ -f$UPSTREAM_CONF attach-session -t inner" ||
     exit 1
 
 wait_for_client

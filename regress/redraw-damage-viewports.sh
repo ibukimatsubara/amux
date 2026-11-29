@@ -8,9 +8,10 @@ TERM=screen
 LC_ALL=C.UTF-8
 export PATH TERM LC_ALL
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
+UPSTREAM_CONF=./upstream.conf
 DIR=$(mktemp -d) || exit 1
-INNER="$TEST_TMUX -Lviewports-inner-$$ -f/dev/null"
-OUTER="$TEST_TMUX -Lviewports-outer-$$ -f/dev/null"
+INNER="$TEST_TMUX -Lviewports-inner-$$ -f$UPSTREAM_CONF"
+OUTER="$TEST_TMUX -Lviewports-outer-$$ -f$UPSTREAM_CONF"
 
 cleanup()
 {

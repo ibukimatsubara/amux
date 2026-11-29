@@ -13,6 +13,7 @@ export PATH TERM LC_ALL
 command -v python3 >/dev/null || exit 101
 
 python3 - "$TEST_TMUX" <<'PY'
+import os
 import re
 import shlex
 import subprocess
@@ -121,8 +122,8 @@ def check_junctions(status, marked=False):
 
 
 with tempfile.TemporaryDirectory(prefix="tmux-junctions-", dir="/tmp") as tmp:
-    inner = [sys.argv[1], "-S", tmp + "/i", "-f/dev/null"]
-    outer = [sys.argv[1], "-S", tmp + "/o", "-f/dev/null"]
+    inner = [sys.argv[1], "-S", tmp + "/i", "-f" + os.path.abspath("upstream.conf")]
+    outer = [sys.argv[1], "-S", tmp + "/o", "-f" + os.path.abspath("upstream.conf")]
     try:
         for server in (inner, outer):
             run(server, "new-session", "-d", "-x80", "-y24", "exec sleep 1000")
