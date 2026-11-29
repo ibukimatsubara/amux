@@ -56,6 +56,10 @@ struct todo_dialog_row {
 	int64_t			 project_id;	/* or the project to move to */
 	int			 deferred;	/* or put it under あとで判断 */
 	char			*text;		/* the snippet */
+	int			 agent_set;	/* and the agent it starts */
+	enum todo_agent		 agent;
+	char			*model;
+	char			*effort;
 };
 
 /* The card the action dialog was opened on and what its rows do. */
@@ -381,6 +385,8 @@ todo_dialog_free(struct todo_dialog_data *dd)
 	for (i = 0; i < dd->n; i++) {
 		free(dd->rows[i].session_id);
 		free(dd->rows[i].text);
+		free(dd->rows[i].model);
+		free(dd->rows[i].effort);
 	}
 	free(dd->rows);
 	free(dd);
@@ -439,7 +445,7 @@ todo_dialog_agent_window(struct session *s, struct todo_card *card,
 static void
 todo_dialog_snippet(struct client *c, struct cmdq_item *item,
     struct session *sp, struct todo_card *card, const struct github_card *gc,
-    const char *text)
+    struct todo_dialog_row *row)
 {
 	struct winlink		*wl;
 	struct window_pane	*wp;
@@ -448,11 +454,18 @@ todo_dialog_snippet(struct client *c, struct cmdq_item *item,
 	wl = todo_dialog_agent_window(sp, card, gc);
 	if (wl != NULL && (wp = todo_api_card_pane(wl->window)) != NULL &&
 	    wp->fd != -1) {
-		todo_pane_paste(wp, text);
+		todo_pane_paste(wp, row->text);
 		return;
 	}
-	todo_spawn_card_common(sp, c, item, card, 0,
-	    todo_settings.agent, text, NULL, NULL, NULL, sp != c->session);
+	if (row->agent_set) {
+		todo_spawn_card_common(sp, c, item, card, 0, row->agent,
+		    row->text, row->model, row->effort, NULL,
+		    sp != c->session);
+	} else {
+		todo_spawn_card_common(sp, c, item, card, 0,
+		    todo_settings.agent, row->text, NULL, NULL, NULL,
+		    sp != c->session);
+	}
 }
 
 /*
@@ -512,7 +525,7 @@ todo_dialog_run(struct cmdq_item *item, void *data)
 				todo_new(c, item, 0);
 			break;
 		case TODO_DIALOG_SNIPPET:
-			todo_dialog_snippet(c, item, sp, &card, &gc, row->text);
+			todo_dialog_snippet(c, item, sp, &card, &gc, row);
 			break;
 		}
 		c->flags |= CLIENT_REDRAWSTATUS;
@@ -726,7 +739,7 @@ todo_snippet_dialog(struct client *c)
 	struct todo			*t;
 	struct github_card		 gc = { 0 };
 	struct session			*sp;
-	const char			*text;
+	struct todo_snippet		*sn;
 	char				**items = NULL, *title, *item, *label;
 	int64_t				 project_id;
 	u_int				 n = 0, i;
@@ -742,9 +755,9 @@ todo_snippet_dialog(struct client *c)
 	    tr(MSG_DIALOG_OPEN_CONV) : tr(MSG_DIALOG_NEW_CHAT)),
 	    TODO_DIALOG_OPEN);
 	for (i = 0; i < todo_settings.nsnippets; i++) {
-		text = todo_settings.snippets[i];
+		sn = &todo_settings.snippets[i];
 		/* A row starting with - could not be chosen. */
-		label = todo_snippet_label(text);
+		label = todo_snippet_label(sn->text);
 		if (*label == '-') {
 			xasprintf(&item, " %s", label);
 			free(label);
@@ -752,7 +765,13 @@ todo_snippet_dialog(struct client *c)
 			item = label;
 		todo_dialog_add_row(&items, &rows, &n, item,
 		    TODO_DIALOG_SNIPPET);
-		rows[n - 1].text = xstrdup(text);
+		rows[n - 1].text = xstrdup(sn->text);
+		rows[n - 1].agent_set = sn->agent_set;
+		rows[n - 1].agent = sn->agent;
+		if (sn->model != NULL)
+			rows[n - 1].model = xstrdup(sn->model);
+		if (sn->effort != NULL)
+			rows[n - 1].effort = xstrdup(sn->effort);
 	}
 	todo_dialog_show(c, &card, project_id, title, items, rows, n, 0);
 }

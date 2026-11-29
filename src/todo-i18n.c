@@ -128,6 +128,7 @@ static const char *todo_messages[MSG_COUNT][LANG_COUNT] = {
 					    "a snippet and send it to the conversation.",
 					    "看板のカードで %s を押すと、スニペットを"
 					    "選んで会話へ送れます。" },
+	[MSG_SET_SNIPPET_AGENT_DEFAULT]	= { "Default (%s)", "既定（%s）" },
 	[MSG_SET_AGENT_DIALOG]		= { "Agent", "エージェント" },
 	[MSG_SET_MODEL_DIALOG]		= { "Model", "モデル" },
 	[MSG_SET_MODEL_DEFAULT]		= { "Default", "既定" },

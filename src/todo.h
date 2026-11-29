@@ -143,6 +143,7 @@ enum todo_message {
 	MSG_SET_SNIPPETS_EMPTY,
 	MSG_SET_SNIPPETS_KEYS,
 	MSG_SET_SNIPPETS_USE,
+	MSG_SET_SNIPPET_AGENT_DEFAULT,
 	MSG_SET_AGENT_DIALOG,
 	MSG_SET_MODEL_DIALOG,
 	MSG_SET_MODEL_DEFAULT,
@@ -425,6 +426,15 @@ u_int		schedule_agy_models(const struct todo_model **);
 
 u_int		schedule_codex_efforts(const char *, const char ***);
 
+/* What Enter can send to a card's conversation, and the agent it starts. */
+struct todo_snippet {
+	char		*text;
+	int		 agent_set;
+	enum todo_agent	 agent;
+	char		*model;
+	char		*effort;
+};
+
 /* TODO settings from settings.json. */
 struct todo_settings {
 	key_code	keys[TODO_ACTION_COUNT][TODO_KEYS_MAX];
@@ -435,7 +445,7 @@ struct todo_settings {
 	enum todo_language language;
 	u_int		done_hours;	/* 0: never hide by time */
 	u_int		done_limit;	/* 0: show every done TODO */
-	char		**snippets;	/* what Enter can send to a card */
+	struct todo_snippet *snippets;	/* what Enter can send to a card */
 	u_int		nsnippets;
 	struct todo_model *claude_models;	/* what claude_command adds */
 	u_int		nclaude_models;
