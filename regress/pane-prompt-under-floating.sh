@@ -12,9 +12,10 @@ LC_ALL=C.UTF-8
 export PATH TERM LC_ALL
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
-DIR=$(mktemp -d) || exit 1
+DIR=$(test_tmpdir) || exit 1
 HOME=$DIR
-export HOME
+TMUX_TMPDIR=$DIR
+export HOME TMUX_TMPDIR
 TMUX="$TEST_TMUX -LtestA$$ -f/dev/null"
 TMUX2="$TEST_TMUX -LtestB$$ -f/dev/null"
 
@@ -72,8 +73,9 @@ wait_for_text PROMPTX bottom_row || fail "prompt not on the bottom row"
 prompt_and_floating ||
     fail "prompt covered the floating pane: $(bottom_row)"
 
+$TMUX2 pipe-pane -O -t outer:0.0 "cat >'$DIR/redraw'" || exit 1
 $TMUX refresh-client -t "$CLIENT" || exit 1
-sleep 0.5
+wait_for_text PROMPTX cat "$DIR/redraw" || fail "redraw output not received"
 prompt_and_floating ||
     fail "prompt or floating pane lost after redraw: $(bottom_row)"
 
