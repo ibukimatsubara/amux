@@ -518,6 +518,9 @@ fn a_watcher_hears_how_many_cards_wait_for_the_human_and_where_to_answer() {
     let listen = format!("127.0.0.1:{}", env.port);
     let waiting = env.ask_id("%12", CARD);
     env.http("POST", &format!("/api/decisions/{waiting}/human"), Some(&json!({})));
+    // The serve loop answers this GET only once the /human above has told the
+    // watchers, so the watch opens too late to hear that update again.
+    assert_eq!(env.decision(waiting)["state"], "human");
 
     let mut w = watch(&env);
     assert_eq!(w.next(), json!({"human": 1, "listen": listen}), "the count is sent at once");
@@ -541,7 +544,10 @@ fn a_watcher_that_went_away_does_not_stop_the_others() {
     let env = Env::new("watch-gone", &[]);
     let _server = env.start();
     let listen = format!("127.0.0.1:{}", env.port);
-    let gone = watch(&env);
+    let mut gone = watch(&env);
+    // Read the first line, so the watch that goes away is registered: a
+    // connection cut before the registration would test nothing.
+    assert_eq!(gone.next(), json!({"human": 0, "listen": listen}));
     let mut w = watch(&env);
     assert_eq!(w.next(), json!({"human": 0, "listen": listen}));
     drop(gone);
