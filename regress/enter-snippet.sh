@@ -2,9 +2,10 @@
 
 # Enter on a card with snippets in settings.json (#112) offers a new chat or a
 # snippet, on a card without a conversation (#18); with one, Enter goes into
-# it. A snippet starts a new conversation and the keys stay on the board. The
-# action menu (m) offers the snippets too, whatever the card has. With no
-# snippets Enter opens it at once. The settings screen's スニペット, after
+# it, and the right side shows it even after a shell was opened. A snippet
+# starts a new conversation and the keys stay on the board. The action menu
+# (m) offers the snippets too, whatever the card has. With no snippets Enter
+# opens it at once. The settings screen's スニペット, after
 # スケジュール, adds (a), edits (Enter) and removes (d) snippets.
 # Codex, Pi and dsh-tui take the snippet after -- as Claude Code does (#117).
 # A newline in a snippet is shown as ⏎ there and in the dialog (#118).
@@ -262,10 +263,16 @@ wait_for '[ "$($INNER list-windows -t proj -F "#{@card_shell}" | grep -c 1)" -eq
 keys C-]
 wait_for 'screen | grep -q " board "' "C-] did not come back to the board"
 
-# The shell is newer than the conversation, but Enter still goes into the
-# conversation, not the shell.
+# The shell is newer than the conversation, but the right side shows the
+# conversation, and Enter goes into it, not the shell.
+wait_for '[ -z "$($INNER display -p -t proj "#{@card_shell}")" ] &&
+    [ -n "$($INNER display -p -t proj "#{@card_kind}")" ]' \
+	"the right side shows the shell, not the conversation"
 keys Enter
-wait_for '[ -z "$($INNER display -p -t proj "#{@card_shell}")" ]' \
+wait_for 'screen | grep -q " shell "' "Enter did not go into a window"
+keys -l "again"
+keys Enter
+wait_for 'grep -q again "$HOME/claude-input"' \
 	"Enter went into the shell, not the conversation"
 keys C-]
 wait_for 'screen | grep -q " board "' "C-] did not come back to the board"
@@ -312,13 +319,25 @@ keys Escape
 
 # The board uses the snippets as they are now, on a card without a
 # conversation.
+CARD_ID=$($INNER display -p -t proj '#{@card_id}')
 close_cards
 wait_for 'screen | grep -q " board "' "the keys are not on the board after closing"
 keys Enter
 wait_for 'screen | grep -q "新規チャット"' "Enter does not offer a new chat"
 screen | grep -q "マージして" || fail "the dialog does not show the added snippet"
 screen | grep -q "レビューして" && fail "the dialog still shows the removed snippet"
-keys Escape
+
+# 新規チャット starts a new conversation even when one has started on the
+# card while the dialog was open (as amux session start would).
+W=$($INNER new-window -d -P -F '#{window_id}' -t proj "exec cat") ||
+	fail "could not open a conversation on the card"
+$INNER set -w -t "$W" @card_kind todo \; set -w -t "$W" @card_id "$CARD_ID" ||
+	fail "could not put the conversation on the card"
+keys Enter
+wait_for '[ "$($INNER list-windows -t proj -F "#{@card_kind}" | grep -c .)" -eq 2 ]' \
+	"新規チャット did not start a new conversation: $($INNER list-windows -t proj -F "#{@card_kind}")"
+keys C-]
+wait_for 'screen | grep -q " board "' "C-] did not come back to the board"
 
 # Codex, Pi and dsh-tui start with the snippet as their first message.
 snippet_starts()
