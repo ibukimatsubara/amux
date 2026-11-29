@@ -46,7 +46,11 @@ check_error()
 	[ "$actual" = "$expected" ] || exit 1
 }
 
-check_path "$DEFAULT" TMUX_TMPDIR=
+if actual=$(env TMUX_TMPDIR= "$TEST_TMUX" -N -L"$L" -f/dev/null \
+    new -d 'sleep 60' 2>&1); then
+	exit 1
+fi
+[ "$actual" = "error connecting to $DEFAULT (No such file or directory)" ] || exit 1
 check_path "$TMP/amux-$(id -u)/$L" TMUX_TMPDIR="$TMP"
 
 check_error "socket directory tmp is not an absolute path" TMUX_TMPDIR=tmp

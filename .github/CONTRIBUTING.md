@@ -36,7 +36,7 @@ See [docs/poc.md](../docs/poc.md) for macOS notes, installation, and usage.
 ## Running tests
 
 - C side (regression tests): `cd regress && make`.
-  To run a single test: `cd regress && sh <name>.sh`.
+  To run a single test: `cd regress && make TESTS=pane-prompt-row.sh LOGDIR="$(mktemp -d)"`.
 - Rust side: `cargo test` in `todo-server/` and `github-server/`.
 
 Run the tests related to your change.
