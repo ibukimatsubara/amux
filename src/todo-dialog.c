@@ -155,6 +155,24 @@ todo_cut(const char *text, u_int width)
 	return (out);
 }
 
+static char *
+todo_cut_tail(const char *text, u_int width)
+{
+	struct utf8_data	*ud;
+	u_int			 i, used = 0;
+	char			*out;
+
+	ud = utf8_fromcstr(text);
+	i = utf8_strlen(ud);
+	while (i > 0 && used + ud[i - 1].width <= width) {
+		used += ud[i - 1].width;
+		i--;
+	}
+	out = utf8_tocstr(&ud[i]);
+	free(ud);
+	return (out);
+}
+
 /* Newest first; at the same second, open windows by age, then as listed. */
 static int
 todo_dialog_entry_cmp(const void *a0, const void *b0)
@@ -743,20 +761,45 @@ todo_menu(struct client *c)
 	todo_dialog_open(c, 0);
 }
 
+static char *
+todo_snippet_model(enum todo_agent agent, const char *id)
+{
+	struct todo_model	*models;
+	const char		*name;
+	char			*out;
+	u_int			 n, i;
+	int			 duplicate = 0;
+
+	if ((name = todo_agent_model_name(agent, id)) == NULL)
+		return (xstrdup(id));
+	n = todo_agent_models(agent, &models);
+	for (i = 0; i < n; i++) {
+		if (strcmp(models[i].id, id) != 0 &&
+		    models[i].name != NULL &&
+		    strcmp(models[i].name, name) == 0) {
+			duplicate = 1;
+			break;
+		}
+	}
+	todo_agent_models_free(models);
+	if (duplicate)
+		xasprintf(&out, "%s (%s)", name, id);
+	else
+		out = xstrdup(name);
+	return (out);
+}
+
 /* What a snippet's row shows of the agent, model and effort it starts. */
 static char *
 todo_snippet_settings(const struct todo_snippet *sn)
 {
-	const char	*model, *name;
-	char		*out;
+	char		*model, *out;
 
 	if (!sn->agent_set)
 		return (NULL);
 	model = NULL;
-	if (sn->model != NULL) {
-		name = todo_agent_model_name(sn->agent, sn->model);
-		model = name != NULL ? name : sn->model;
-	}
+	if (sn->model != NULL)
+		model = todo_snippet_model(sn->agent, sn->model);
 	if (model != NULL && sn->effort != NULL)
 		xasprintf(&out, "  %s · %s · %s",
 		    todo_agent_display_names[sn->agent], model, sn->effort);
@@ -768,22 +811,18 @@ todo_snippet_settings(const struct todo_snippet *sn)
 		    todo_agent_display_names[sn->agent], sn->effort);
 	else
 		xasprintf(&out, "  %s", todo_agent_display_names[sn->agent]);
+	free(model);
 	return (out);
 }
 
-/*
- * A snippet row: its label, then the agent, model and effort it starts when
- * it has any. The settings are kept in view, so a label too long for width is
- * cut and ended with ….
- */
 /* The fewest cells of a snippet's label left when cutting it. */
 #define TODO_SNIPPET_LABEL_MIN 10
 
 static char *
 todo_snippet_row(char *label, const char *settings, u_int width)
 {
-	char	*cut, *out;
-	u_int	 label_width, settings_width;
+	char	*cut, *tail, *out;
+	u_int	 label_width, settings_width, room, head_width, tail_width;
 
 	if (settings == NULL)
 		return (label);
@@ -799,9 +838,14 @@ todo_snippet_row(char *label, const char *settings, u_int width)
 		free(label);
 		return (out);
 	}
-	cut = todo_cut(label, width - settings_width - 1);
-	xasprintf(&out, "%s…%s", cut, settings);
+	room = width - settings_width - 1;
+	head_width = (room + 1) / 2;
+	tail_width = room - head_width;
+	cut = todo_cut(label, head_width);
+	tail = todo_cut_tail(label, tail_width);
+	xasprintf(&out, "%s…%s%s", cut, tail, settings);
 	free(cut);
+	free(tail);
 	free(label);
 	return (out);
 }
