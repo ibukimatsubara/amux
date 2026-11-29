@@ -215,8 +215,8 @@ else:
 check()
 {
 	name=$1
-	wait_for '[ -f "$HOME/$name.json" ]' "$name did not start"
-	got=$(told "$name" "$2")
+	format=$2
+	wait_for 'got=$(told "$name" "$format") && [ -n "$got" ]' "$name did not report its arguments"
 	printf '%s\n' "$3" | while IFS= read -r want; do
 		printf '%s\n' "$got" | grep -qF -- "$want" || {
 			echo "$name was not told: $want" >&2
