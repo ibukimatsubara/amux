@@ -1,9 +1,11 @@
 #!/bin/sh
 
 # A card can hold several conversations: m starts another Claude Code or opens
-# a shell for it, and lists them to pick one. The right side and Enter use
-# the newest one; the card shows the AI state of its newest Claude Code. A card
-# that leaves the board closes all of its conversations.
+# a shell for it, and lists them to pick one. The right side shows the newest
+# conversation, and Enter goes into it, ahead of a newer shell; with no
+# conversation, both use the newest window. The card shows the AI state of its
+# newest Claude Code. A card that leaves the board closes all of its
+# conversations.
 
 PATH=/bin:/usr/bin
 TERM=screen
