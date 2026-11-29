@@ -4,7 +4,7 @@ amux は4つのプログラムでできています。
 
 | プログラム | 言語 | ソース | 役割 |
 |---|---|---|---|
-| `amux` | C | リポジトリのルート | 端末の画面と看板。tmux のフォーク |
+| `amux` | C | `src/` | 端末の画面と看板。tmux のフォーク |
 | `amux-todo` | Rust | `todo-server/` | TODO・プロジェクト・会話を `~/.local/state/amux/todo.db` に持つ |
 | `amux-github` | Rust | `github-server/` | `gh` のログイン情報で GitHub API から Issue・PR を取り、`~/.local/state/amux/github.db` に写す |
 | `amux-decide` | Rust | `decide-server/` | エージェントの判断待ちを `~/.local/state/amux/decide.db` に持ち、スマホで答える画面を出す |
@@ -21,7 +21,7 @@ amux は4つのプログラムでできています。
 | autoconf | 2.71 | `autogen.sh`（`configure` を作る） |
 | automake | 1.16.5 | `autogen.sh` |
 | pkg-config | 1.8.1 | `configure` がライブラリを探す |
-| bison（または yacc） | 3.8.2 | `cmd-parse.y` の変換 |
+| bison（または yacc） | 3.8.2 | `src/cmd-parse.y` の変換 |
 | libevent（開発用ヘッダー込み） | 2.1.12 | `amux` が使う。2.x が要る |
 | ncurses（開発用ヘッダー込み） | 6.4 | `amux` が使う |
 | Rust（`rustc`・`cargo`） | 1.88.0 | `amux-todo`・`amux-github`・`amux-decide` のビルド。1.88 より古いと依存の crate がビルドできない |

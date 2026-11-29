@@ -295,3 +295,26 @@ libutil changes and syncing those files into `compat/` as appropriate.
    Makefile. Commit it, and run `make` to replace `%%RELEASE%%`. Push the
    result out.
 7. Change version back to master in `configure.ac`.
+
+# amux: 本家を取り込んだあとに src/ へ移す
+
+amux は、tmux 由来のソース（`*.c`・`*.h`・`cmd-parse.y`・`tmux.1`・`compat/` など）を `src/` に置いている。
+本家はこれらを直下に置いているので、取り込むたびに次の手直しが要る。
+
+- 本家で変更されたファイルは、Git が `src/` 側の同じファイルへ自動で当てる。
+- 本家の `compat/` に増えたファイルは、Git が `compat/` から `src/compat/` への移動を検出し、`src/compat/` に置く。
+  既定の設定（`merge.directoryRenames=conflict`）では、置いたうえで衝突として止まる。
+  `-c merge.directoryRenames=true` を付けると、衝突にせず `src/compat/` に置く。
+- 本家の直下に増えたファイルは、直下にできる。Git は直下まるごとの移動を検出しないため、手で `src/` へ移す。
+
+```sh
+git -c merge.directoryRenames=true merge <本家のブランチ>
+git diff --name-only --diff-filter=A ORIG_HEAD HEAD
+git mv <直下に増えたファイル> src/
+```
+
+`git diff` で一覧に出たファイルのうち、`src/compat/` にあるものはそのままにし、直下にあるものだけを `src/` へ移す。
+マージが衝突で止まったときは、マージを終える前に `git status --short` で同じものを探す。
+
+本家の `Makefile.am` で足されたソースは、`src/` を付けた名前に直す。
+直したあと `sh autogen.sh`・`./configure`・`make` でビルドできることを確かめる。

@@ -141,5 +141,5 @@ args = ["mcp"]
 
 amux で足した部分は MIT です（[LICENSE](LICENSE)）。
 tmux から引き継いだ部分は tmux の ISC ライセンスです（[COPYING](COPYING)）。
-`compat/` など、冒頭に別の表示があるファイルはその表示に従います。
+`src/compat/` など、冒頭に別の表示があるファイルはその表示に従います。
 tmux 本体の説明は [README](README) にあります。

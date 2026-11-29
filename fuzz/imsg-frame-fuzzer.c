@@ -15,7 +15,7 @@
  */
 
 /*
- * Fuzz tmux's in-tree IPC framing (compat/imsg.c + compat/imsg-buffer.c,
+ * Fuzz tmux's in-tree IPC framing (src/compat/imsg.c + src/compat/imsg-buffer.c,
  * 947 lines at 0% coverage). The tmux server socket is a local attack
  * surface: everything an attacker connects with is imsg framing.
  *
