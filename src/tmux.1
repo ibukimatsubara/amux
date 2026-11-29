@@ -8296,7 +8296,7 @@ The
 .Ic update\-environment
 session option may be used to update the session environment from the client
 when a new session is created or an old reattached.
-When a client creates a window or pane, the
+When a client creates a subsequent window or pane, the
 .Ev SSH_CLIENT ,
 .Ev SSH_CONNECTION
 and
@@ -8313,6 +8313,14 @@ This is skipped for clients attached with
 or read-only, and variables given with
 .Fl e
 still take precedence.
+The first window of a new session uses the environment assembled when that
+session is created.
+For this window, a pattern such as
+.Ql SSH_*
+in
+.Ic update\-environment
+does not clear individual SSH variables missing from the client.
+List the three names explicitly to clear them when absent.
 .Nm
 also initialises the
 .Ev AMUX
