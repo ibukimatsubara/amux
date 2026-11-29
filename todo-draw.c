@@ -64,6 +64,9 @@ static int	todo_card_at(struct session *, u_int, u_int,
 		    struct todo_card *, int64_t *);
 static int	todo_card_heading(struct client *, struct session *, u_int, u_int);
 static void	todo_add_deferred_heading(struct evbuffer *, u_int);
+static u_int	todo_title_line_count(const char *, u_int, u_int);
+static void	todo_add_title_line(struct evbuffer *, const char *, u_int,
+		    u_int);
 static void	todo_add_todo_line(struct evbuffer *, struct todo *,
 		    struct session *, u_int, u_int);
 static u_int	todo_number_width(int64_t);
@@ -370,7 +373,7 @@ static const char *todo_home_title(const struct todo_home_item *);
  * The lines a title takes wrapped at width cells, at most rows lines. The
  * last line is cut when the title does not fit.
  */
-u_int
+static u_int
 todo_title_line_count(const char *title, u_int width, u_int rows)
 {
 	struct utf8_data	*ud, *loop;
@@ -393,7 +396,7 @@ todo_title_line_count(const char *title, u_int width, u_int rows)
 }
 
 /* Add the row-th line of a title wrapped at width cells. */
-void
+static void
 todo_add_title_line(struct evbuffer *line, const char *title, u_int width,
     u_int row)
 {

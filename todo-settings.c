@@ -1107,6 +1107,64 @@ todo_settings_clamp(struct client *c, struct todo_settings_row *rows, u_int n)
 	c->todo_settings_row = row;
 }
 
+/* Whether a line of a guide may end after this character. */
+static int
+todo_settings_wrap_after(const struct utf8_data *ud)
+{
+	if (ud->size == 1)
+		return (ud->data[0] == ' ');
+	return (ud->size == 3 && (memcmp(ud->data, "、", 3) == 0 ||
+	    memcmp(ud->data, "。", 3) == 0));
+}
+
+/*
+ * The lines text takes at width cells, adding the want-th to line when it is
+ * not NULL. A line ends after a space, 、 or 。 when it has one, so words and
+ * the punctuation stay whole; the next line starts after its spaces.
+ */
+static u_int
+todo_settings_wrap(const char *text, u_int width, struct evbuffer *line,
+    u_int want)
+{
+	struct utf8_data	*ud;
+	u_int			 i = 0, j, end, brk, used, n = 0, k;
+
+	if (text == NULL || width == 0)
+		return (1);
+	ud = utf8_fromcstr(text);
+	for (;;) {
+		while (ud[i].size == 1 && ud[i].data[0] == ' ')
+			i++;
+		if (ud[i].size == 0)
+			break;
+		used = 0;
+		brk = i;
+		for (j = i; ud[j].size != 0; j++) {
+			if (used + ud[j].width > width)
+				break;
+			used += ud[j].width;
+			if (todo_settings_wrap_after(&ud[j]))
+				brk = j + 1;
+		}
+		end = (ud[j].size != 0 && brk > i) ? brk : j;
+		if (end == i)
+			end = i + 1;
+		if (line != NULL && n == want) {
+			for (k = i; k < end; k++) {
+				if (ud[k].size == 1 && ud[k].data[0] == '#')
+					evbuffer_add(line, "##", 2);
+				else
+					evbuffer_add(line, ud[k].data,
+					    ud[k].size);
+			}
+		}
+		n++;
+		i = end;
+	}
+	free(ud);
+	return (n == 0 ? 1 : n);
+}
+
 /*
  * Draw the settings screen: the categories on the left, a line, then the
  * selected category's rows. The selection background is on the side the
@@ -1137,8 +1195,8 @@ todo_add_settings(struct evbuffer *buffer, struct client *c, u_int width)
 	for (i = 0; i < n; i++) {
 		count = 1;
 		if (rows[i].kind == TODO_SETTINGS_HEADING)
-			count = todo_title_line_count(rows[i].label, text,
-			    UINT_MAX);
+			count = todo_settings_wrap(rows[i].label, text, NULL,
+			    0);
 		if (i == c->todo_settings_row)
 			sel = nlines;
 		at = xreallocarray(at, nlines + count, sizeof *at);
@@ -1209,8 +1267,8 @@ todo_add_settings(struct evbuffer *buffer, struct client *c, u_int width)
 			} else {
 				evbuffer_add(line, " ", 1);
 				if (r->kind == TODO_SETTINGS_HEADING) {
-					todo_add_title_line(line, r->label,
-					    text, part[first + i]);
+					todo_settings_wrap(r->label, text,
+					    line, part[first + i]);
 				} else
 					todo_add_escaped(line, r->label);
 				if (r->value != NULL) {
