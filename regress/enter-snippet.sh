@@ -277,6 +277,29 @@ wait_for 'grep -q again "$HOME/claude-input"' \
 keys C-]
 wait_for 'screen | grep -q " board "' "C-] did not come back to the board"
 
+# A conversation split in two whose agent pane has closed is a conversation
+# no more: Enter offers the snippets again, and one starts a new conversation.
+close_cards
+wait_for 'screen | grep -q " board "' "the keys are not on the board after closing"
+keys Enter
+wait_for 'screen | grep -q "新規チャット"' "Enter does not offer a new chat"
+keys Down Enter
+wait_for '[ "$(grep -c . "$HOME/claude-args")" -eq 4 ]' \
+	"the snippet did not start a conversation to split"
+on_board "the keys left the board after a snippet started a conversation"
+W=$($INNER list-windows -t proj -F '#{window_id} #{@card_kind}' |
+    awk '$2 != "" { print $1 }')
+AGENT_PANE=$($INNER display -p -t "$W" '#{pane_id}')
+$INNER split-window -d -t "$W" "exec cat" || fail "split-window failed"
+$INNER kill-pane -t "$AGENT_PANE" || fail "kill-pane failed"
+keys Enter
+wait_for 'screen | grep -q "新規チャット"' \
+	"Enter skipped the snippets once the agent pane had closed"
+keys Down Enter
+wait_for '[ "$(grep -c . "$HOME/claude-args")" -eq 5 ]' \
+	"the snippet did not start a new conversation after the agent pane closed"
+on_board "the keys left the board after the snippet started a conversation"
+
 # The settings screen: a adds, Enter edits and d removes a snippet.
 keys ,
 wait_for 'screen | grep -q "スニペット"' "the settings screen has no スニペット"
