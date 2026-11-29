@@ -290,7 +290,23 @@ on_board "the keys left the board after a snippet started a conversation"
 W=$($INNER list-windows -t proj -F '#{window_id} #{@card_kind}' |
     awk '$2 != "" { print $1 }')
 AGENT_PANE=$($INNER display -p -t "$W" '#{pane_id}')
-$INNER split-window -d -t "$W" "exec cat" || fail "split-window failed"
+
+# Split with the shell pane active, Enter still types into the agent pane.
+$INNER split-window -t "$W" "exec cat >>'$HOME/split-input'" ||
+	fail "split-window failed"
+[ "$($INNER display -p -t "$W" '#{pane_id}')" != "$AGENT_PANE" ] ||
+	fail "the split did not make the shell pane active"
+keys Enter
+wait_for 'screen | grep -q " shell "' "Enter did not go into the conversation"
+keys -l "split-typed"
+keys Enter
+wait_for 'grep -q split-typed "$HOME/claude-input"' \
+	"the keys did not reach the agent pane of a split conversation"
+grep -q split-typed "$HOME/split-input" 2>/dev/null &&
+	fail "the keys reached the shell pane of a split conversation"
+keys C-]
+wait_for 'screen | grep -q " board "' "C-] did not come back to the board"
+
 $INNER kill-pane -t "$AGENT_PANE" || fail "kill-pane failed"
 keys Enter
 wait_for 'screen | grep -q "新規チャット"' \
@@ -299,6 +315,34 @@ keys Down Enter
 wait_for '[ "$(grep -c . "$HOME/claude-args")" -eq 5 ]' \
 	"the snippet did not start a new conversation after the agent pane closed"
 on_board "the keys left the board after the snippet started a conversation"
+
+# With two conversations, the right side shows the newer. Once its agent pane
+# closes and a shell is left, the right side moves to the older one before
+# any key, and Enter goes into it.
+OLD=$($INNER list-windows -t proj -F '#{window_id} #{@card_kind} #{@card_pane}' |
+    awk -v w="$W" '$2 != "" && $3 != "" && $1 != w { print $1 }')
+[ -n "$OLD" ] || fail "no conversation is left on the card"
+keys m
+wait_for 'screen | grep -q "シェルを開く"' "m does not offer the action menu"
+keys Down Enter
+wait_for '[ "$(grep -c . "$HOME/claude-args")" -eq 6 ]' \
+	"the menu did not start a second conversation"
+NEW=$($INNER list-windows -t proj -F '#{window_id} #{@card_kind} #{@card_pane}' |
+    awk -v w="$W" -v o="$OLD" '$2 != "" && $3 != "" && $1 != w && $1 != o { print $1 }')
+[ -n "$NEW" ] || fail "the second conversation has no window"
+wait_for '[ "$($INNER display -p -t proj "#{window_id}")" = "$NEW" ]' \
+	"the right side does not show the newer conversation"
+NEW_PANE=$($INNER display -p -t "$NEW" '#{pane_id}')
+$INNER split-window -d -t "$NEW" "exec cat" || fail "split-window failed"
+$INNER kill-pane -t "$NEW_PANE" || fail "kill-pane failed"
+wait_for '[ "$($INNER display -p -t proj "#{window_id}")" = "$OLD" ]' \
+	"the right side still shows the conversation whose agent pane closed"
+keys Enter
+wait_for 'screen | grep -q " shell "' "Enter did not go into the conversation"
+[ "$($INNER display -p -t proj "#{window_id}")" = "$OLD" ] ||
+	fail "Enter did not go into the conversation the right side shows"
+keys C-]
+wait_for 'screen | grep -q " board "' "C-] did not come back to the board"
 
 # The settings screen: a adds, Enter edits and d removes a snippet.
 keys ,
@@ -354,7 +398,9 @@ screen | grep -q "レビューして" && fail "the dialog still shows the remove
 # card while the dialog was open (as amux session start would).
 W=$($INNER new-window -d -P -F '#{window_id}' -t proj "exec cat") ||
 	fail "could not open a conversation on the card"
-$INNER set -w -t "$W" @card_kind todo \; set -w -t "$W" @card_id "$CARD_ID" ||
+P=$($INNER display -p -t "$W" '#{pane_id}')
+$INNER set -w -t "$W" @card_kind todo \; set -w -t "$W" @card_id "$CARD_ID" \; \
+    set -w -t "$W" @card_pane "${P#%}" ||
 	fail "could not put the conversation on the card"
 keys Enter
 wait_for '[ "$($INNER list-windows -t proj -F "#{@card_kind}" | grep -c .)" -eq 2 ]' \
