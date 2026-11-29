@@ -15,23 +15,25 @@ for b in release debug; do
 	d=$(readlink -f ../todo-server/target/$b)
 	[ -x "$d/amux-todo" ] && PATH=$d:$PATH && break
 done
-for b in release debug; do
-	d=$(readlink -f ../decide-server/target/$b)
-	[ -x "$d/amux-decide" ] && PATH=$d:$PATH && break
-done
 export PATH
 command -v amux-todo >/dev/null || {
 	echo "no amux-todo: build it with cargo build in todo-server" >&2
-	exit 1
-}
-command -v amux-decide >/dev/null || {
-	echo "no amux-decide: build it with cargo build in decide-server" >&2
 	exit 1
 }
 
 unset AMUX AMUX_PANE AMUX_BIN AMUX_TODO_ID TMUX TMUX_PANE
 DIR=$(mktemp -d /tmp/amux20.XXXX) || exit 1
 DIR=$(cd "$DIR" && pwd -P)
+mkdir "$DIR/bin"
+for b in release debug; do
+	f=$(readlink -f ../decide-server/target/$b/amux-decide)
+	[ -x "$f" ] && cp "$f" "$DIR/bin/" && break
+done
+[ -x "$DIR/bin/amux-decide" ] || {
+	echo "no amux-decide: build it with cargo build in decide-server" >&2
+	exit 1
+}
+PATH=$DIR/bin:$PATH
 TMUX_TMPDIR=$DIR
 HOME=$DIR/home
 export TMUX_TMPDIR HOME
@@ -63,10 +65,7 @@ cleanup()
 {
 	$OUTER kill-server 2>/dev/null
 	$INNER kill-server 2>/dev/null
-	for p in $(pgrep -f "amux-decide serve"); do
-		[ "$(tr '\0' '\n' <"/proc/$p/environ" 2>/dev/null |
-		    sed -n 's/^HOME=//p')" = "$HOME" ] && kill "$p"
-	done
+	pkill -f "$DIR/bin/amux-decide serve" 2>/dev/null
 	rm -rf "$DIR"
 }
 trap cleanup 0 1 15
@@ -148,10 +147,7 @@ wait_for '! header | grep -q "判断"' "the header still says decisions when non
 PORT=$(port)
 LISTEN=127.0.0.1:$PORT
 settings "$PORT"
-for p in $(pgrep -f "amux-decide serve"); do
-	[ "$(tr '\0' '\n' <"/proc/$p/environ" | sed -n 's/^HOME=//p')" = "$HOME" ] &&
-		kill "$p"
-done
+pkill -f "$DIR/bin/amux-decide serve"
 wait_for 'python3 -c "import socket; socket.create_connection((\"127.0.0.1\", $PORT))" 2>/dev/null' \
 	"amux-decide did not come back on the new address"
 waiting >/dev/null
