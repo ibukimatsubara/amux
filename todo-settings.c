@@ -1021,6 +1021,22 @@ todo_settings_rows(u_int category, struct client *c,
 			    todo_snippet_label(todo_settings.snippets[i]), NULL,
 			    i);
 		}
+		/* How to add, change and use one, under the list. */
+		if (todo_settings.nsnippets == 0) {
+			todo_settings_add(&rows, &n, TODO_SETTINGS_HEADING,
+			    xstrdup(tr(MSG_SET_SNIPPETS_EMPTY)), NULL, i);
+		} else {
+			todo_settings_add(&rows, &n, TODO_SETTINGS_HEADING,
+			    xstrdup(""), NULL, i);
+		}
+		value = todo_action_keys(TODO_ACTION_OPEN);
+		xasprintf(&label, tr(MSG_SET_SNIPPETS_KEYS), value);
+		todo_settings_add(&rows, &n, TODO_SETTINGS_HEADING, label,
+		    NULL, i);
+		xasprintf(&label, tr(MSG_SET_SNIPPETS_USE), value);
+		todo_settings_add(&rows, &n, TODO_SETTINGS_HEADING, label,
+		    NULL, i);
+		free(value);
 		break;
 	case TODO_SETTINGS_KEYS:
 		for (i = 0; i < nitems(todo_key_rows); i++) {
@@ -1056,6 +1072,19 @@ todo_settings_selectable(const struct todo_settings_row *row)
 	    row->kind != TODO_SETTINGS_SEPARATOR);
 }
 
+/* Whether the keys can go into the rows: a guide alone has nothing to pick. */
+static int
+todo_settings_any_selectable(const struct todo_settings_row *rows, u_int n)
+{
+	u_int	i;
+
+	for (i = 0; i < n; i++) {
+		if (todo_settings_selectable(&rows[i]))
+			return (1);
+	}
+	return (0);
+}
+
 /* Keep the selected row in the list and off the rows the selection skips. */
 static void
 todo_settings_clamp(struct client *c, struct todo_settings_row *rows, u_int n)
@@ -1078,18 +1107,78 @@ todo_settings_clamp(struct client *c, struct todo_settings_row *rows, u_int n)
 	c->todo_settings_row = row;
 }
 
+/* Whether a line of a guide may end after this character. */
+static int
+todo_settings_wrap_after(const struct utf8_data *ud)
+{
+	if (ud->size == 1)
+		return (ud->data[0] == ' ');
+	return (ud->size == 3 && (memcmp(ud->data, "、", 3) == 0 ||
+	    memcmp(ud->data, "。", 3) == 0));
+}
+
+/*
+ * The lines text takes at width cells, adding the want-th to line when it is
+ * not NULL. A line ends after a space, 、 or 。 when it has one, so words and
+ * the punctuation stay whole; the next line starts after its spaces.
+ */
+static u_int
+todo_settings_wrap(const char *text, u_int width, struct evbuffer *line,
+    u_int want)
+{
+	struct utf8_data	*ud;
+	u_int			 i = 0, j, end, brk, used, n = 0, k;
+
+	if (text == NULL || width == 0)
+		return (1);
+	ud = utf8_fromcstr(text);
+	for (;;) {
+		while (ud[i].size == 1 && ud[i].data[0] == ' ')
+			i++;
+		if (ud[i].size == 0)
+			break;
+		used = 0;
+		brk = i;
+		for (j = i; ud[j].size != 0; j++) {
+			if (used + ud[j].width > width)
+				break;
+			used += ud[j].width;
+			if (todo_settings_wrap_after(&ud[j]))
+				brk = j + 1;
+		}
+		end = (ud[j].size != 0 && brk > i) ? brk : j;
+		if (end == i)
+			end = i + 1;
+		if (line != NULL && n == want) {
+			for (k = i; k < end; k++) {
+				if (ud[k].size == 1 && ud[k].data[0] == '#')
+					evbuffer_add(line, "##", 2);
+				else
+					evbuffer_add(line, ud[k].data,
+					    ud[k].size);
+			}
+		}
+		n++;
+		i = end;
+	}
+	free(ud);
+	return (n == 0 ? 1 : n);
+}
+
 /*
  * Draw the settings screen: the categories on the left, a line, then the
  * selected category's rows. The selection background is on the side the
  * keys are on; the category keeps the accent while the keys are on its rows.
+ * A heading wraps to the right side, so a guide is read to its end.
  */
 void
 todo_add_settings(struct evbuffer *buffer, struct client *c, u_int width)
 {
 	struct todo_settings_row	*rows, *r;
 	struct evbuffer			*line;
-	u_int				 n, i, j, lines, left, right;
-	u_int				 first = 0;
+	u_int				 n, i, j, k, lines, left, right, text;
+	u_int				 first = 0, nlines = 0, sel = 0, last, count;
+	u_int				*at = NULL, *part = NULL;
 	int				 selected;
 
 	n = todo_settings_rows(c->todo_settings_category, c, &rows);
@@ -1100,8 +1189,39 @@ todo_add_settings(struct evbuffer *buffer, struct client *c, u_int width)
 	if (left + 1 > width)
 		left = width - 1;
 	right = width - left - 1;
-	if (c->todo_settings_row >= lines)
-		first = c->todo_settings_row - lines + 1;
+	text = (right > 1) ? right - 1 : 0;
+
+	/* The screen lines of each row: a heading may take more than one. */
+	for (i = 0; i < n; i++) {
+		count = 1;
+		if (rows[i].kind == TODO_SETTINGS_HEADING)
+			count = todo_settings_wrap(rows[i].label, text, NULL,
+			    0);
+		if (i == c->todo_settings_row)
+			sel = nlines;
+		at = xreallocarray(at, nlines + count, sizeof *at);
+		part = xreallocarray(part, nlines + count, sizeof *part);
+		for (k = 0; k < count; k++) {
+			at[nlines] = i;
+			part[nlines++] = k;
+		}
+	}
+
+	/*
+	 * Keep the selected row in view. On the last row that can be picked,
+	 * also show the rows after it, such as the guide under the snippets.
+	 */
+	for (last = n; last > 0; last--) {
+		if (todo_settings_selectable(&rows[last - 1]))
+			break;
+	}
+	if (c->todo_settings_row + 1 >= last) {
+		if (nlines > lines)
+			first = nlines - lines;
+		if (first > sel)
+			first = sel;
+	} else if (sel >= lines)
+		first = sel - lines + 1;
 
 	todo_add_fg(buffer, TODO_ROLE_TEXT);
 	for (i = 0; i < lines; i++) {
@@ -1128,10 +1248,11 @@ todo_add_settings(struct evbuffer *buffer, struct client *c, u_int width)
 		evbuffer_add(buffer, "#[bg=default]", strlen("#[bg=default]"));
 		todo_add_separator(buffer, 0);
 
-		if (first + i < n) {
-			r = &rows[first + i];
+		if (first + i < nlines) {
+			r = &rows[at[first + i]];
 			selected = (c->todo_settings_right &&
-			    first + i == c->todo_settings_row);
+			    at[first + i] == c->todo_settings_row &&
+			    todo_settings_selectable(r));
 			if (selected)
 				evbuffer_add_printf(buffer, "#[bg=%s]",
 				    todo_colour(TODO_ROLE_SELECTION_BG));
@@ -1145,7 +1266,11 @@ todo_add_settings(struct evbuffer *buffer, struct client *c, u_int width)
 				todo_add_fg(line, TODO_ROLE_TEXT);
 			} else {
 				evbuffer_add(line, " ", 1);
-				todo_add_escaped(line, r->label);
+				if (r->kind == TODO_SETTINGS_HEADING) {
+					todo_settings_wrap(r->label, text,
+					    line, part[first + i]);
+				} else
+					todo_add_escaped(line, r->label);
 				if (r->value != NULL) {
 					evbuffer_add(line, "  ‹ ",
 					    strlen("  ‹ "));
@@ -1160,6 +1285,8 @@ todo_add_settings(struct evbuffer *buffer, struct client *c, u_int width)
 		evbuffer_add(buffer, "#[bg=default]", strlen("#[bg=default]"));
 		todo_add_fg(buffer, TODO_ROLE_TEXT);
 	}
+	free(at);
+	free(part);
 	todo_settings_free(rows, n);
 }
 
@@ -2192,10 +2319,11 @@ todo_settings_key(struct client *c, key_code key)
 			c->todo_settings_row = 0;
 		} else if (todo_is_action_key(TODO_ACTION_RIGHT, key) ||
 		    todo_is_action_key(TODO_ACTION_OPEN, key))
-			c->todo_settings_right = (n != 0);
+			c->todo_settings_right =
+			    todo_settings_any_selectable(rows, n);
 		else
 			handled = 0;
-	} else if (n == 0)
+	} else if (!todo_settings_any_selectable(rows, n))
 		c->todo_settings_right = 0;
 	else if (todo_is_action_key(TODO_ACTION_DOWN, key)) {
 		while (++row < n && !todo_settings_selectable(&rows[row]))
@@ -2222,9 +2350,12 @@ todo_settings_key(struct client *c, key_code key)
 	    key == 'd')
 		todo_settings_remove(c);
 	else if (c->todo_settings_category == TODO_SETTINGS_SNIPPETS &&
-	    key == 'd')
+	    key == 'd') {
 		todo_settings_remove_snippet(rows[row].index);
-	else if (c->todo_settings_category == TODO_SETTINGS_SCHEDULES &&
+		/* With the last one gone, the keys go back to the categories. */
+		if (todo_settings.nsnippets == 0)
+			c->todo_settings_right = 0;
+	} else if (c->todo_settings_category == TODO_SETTINGS_SCHEDULES &&
 	    key == 'e')
 		todo_schedule_edit(c, rows[row].index, 0, 0);
 	else
