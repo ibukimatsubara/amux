@@ -24,8 +24,9 @@ DIR=$(test_tmpdir) || exit 1
 HOME=$DIR/home
 TMUX_TMPDIR=$DIR
 AMUX_GITHUB_SOCKET=$DIR/github.sock
+AMUX_GITHUB_DB=$DIR/github.db
 PATH=$DIR/bin:$(dirname "$TEST_AMUX_TODO"):$PATH
-export HOME TMUX_TMPDIR AMUX_GITHUB_SOCKET PATH
+export HOME TMUX_TMPDIR AMUX_GITHUB_SOCKET AMUX_GITHUB_DB PATH
 mkdir -p "$HOME/.config/amux" "$HOME/project" "$DIR/bin"
 printf '{"language":"ja","agent":"agy"}\n' >"$HOME/.config/amux/settings.json"
 INNER="$TEST_TMUX -Lboard-inner -f/dev/null"
