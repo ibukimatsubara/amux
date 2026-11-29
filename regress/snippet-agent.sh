@@ -61,7 +61,11 @@ cat >"$HOME/.codex/models_cache.json" <<'EOF'
   "description": "Fast model A.", "visibility": "list", "tags": [],
   "supported_reasoning_levels": [
    {"effort": "low", "description": "Fast"},
-   {"effort": "medium", "description": "Balanced"}]}
+   {"effort": "medium", "description": "Balanced"}]},
+ {"slug": "codex-model-b", "display_name": "Codex Model B",
+  "description": "Slow model B.", "visibility": "list", "tags": [],
+  "supported_reasoning_levels": [
+   {"effort": "high", "description": "Slow"}]}
 ]}
 EOF
 
@@ -211,6 +215,19 @@ run_args claude 既定のまま | grep -qx -- --effort &&
 	fail "the plain snippet gave Claude Code an effort"
 close_cards
 
+# The new-chat list shows what each snippet starts, so rows with the same text
+# can be told apart.
+keys Enter
+wait_for 'screen | grep -q "新規チャット"' "Enter does not offer a new chat"
+screen | grep -q "Codexで  Codex · Codex Model A · low" ||
+	fail "the Codex snippet's row does not show its agent, model and effort"
+screen | grep -q "GLMで  Claude Code · GLM 5.3 (OpenCode Go) · high" ||
+	fail "the GLM snippet's row does not show its agent, model and effort"
+screen | grep -Eq "既定のまま +[^ │]" &&
+	fail "the plain snippet's row shows a setting it does not have"
+keys Escape
+wait_for '! screen | grep -q "新規チャット"' "the picker did not close on Escape"
+
 # The settings screen shows each snippet's agent, and the model and effort of
 # one with an agent.
 keys ,
@@ -282,5 +299,49 @@ wait_for '[ "$(snippet 1)" = "{\"agent\": \"codex\", \"text\": \"同じ\"}" ]' \
 	"the second snippet did not get Codex: $(snippet 1)"
 [ "$(snippet 0)" = '"同じ"' ] || fail "the first snippet changed: $(snippet 0)"
 keys Escape
+
+# Same-text snippets differ in the new-chat list by what they start.
+keys Enter
+wait_for 'screen | grep -q "新規チャット"' "Enter does not offer a new chat"
+screen | grep -q "同じ  Codex" ||
+	fail "the picker does not show which same-text snippet starts Codex"
+keys Escape
+wait_for '! screen | grep -q "新規チャット"' "the picker did not close on Escape"
+
+# An effort list opened for one model does not save when another terminal has
+# changed the model while it was open.
+cat >"$CONF/settings.json" <<'EOF'
+{"language": "ja",
+ "snippets": [{"text": "指定で", "agent": "codex", "model": "codex-model-a"}]}
+EOF
+$INNER reload-settings
+keys , j j j l j j j Enter
+wait_for 'screen | grep -q "medium"' "the effort list does not open"
+cat >"$CONF/settings.json" <<'EOF'
+{"language": "ja",
+ "snippets": [{"text": "指定で", "agent": "codex", "model": "codex-model-b"}]}
+EOF
+$INNER reload-settings
+keys low Enter
+wait_for '[ "$(snippet 0)" = "{\"agent\": \"codex\", \"model\": \"codex-model-b\", \"text\": \"指定で\"}" ]' \
+	"an effort chosen for the old model was saved: $(snippet 0)"
+keys Escape
+
+# An agent list opened for one row does not save when another terminal has
+# deleted a row while it was open, even if a same-text row now sits at the
+# index.
+cat >"$CONF/settings.json" <<'EOF'
+{"language": "ja", "snippets": ["同じ", "同じ", "同じ"]}
+EOF
+$INNER reload-settings
+keys , j j j l j j j Enter
+wait_for 'screen | grep -q "Antigravity CLI"' "the second snippet's agent list does not open"
+cat >"$CONF/settings.json" <<'EOF'
+{"language": "ja", "snippets": ["同じ", "同じ"]}
+EOF
+$INNER reload-settings
+keys Codex Enter
+wait_for '[ "$(snippet 0)" = "\"同じ\"" -a "$(snippet 1)" = "\"同じ\"" ]' \
+	"a choice meant for a deleted row was saved: $(snippet 0) $(snippet 1)"
 
 exit 0
