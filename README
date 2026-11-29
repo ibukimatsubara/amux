@@ -52,7 +52,7 @@ Or open a GitHub issue or pull request.
 For documentation on using tmux, see the tmux.1 manpage. View it from the
 source tree with:
 
-	$ nroff -mdoc tmux.1|less
+	$ nroff -mdoc src/tmux.1|less
 
 A small example configuration is in example_tmux.conf.
 

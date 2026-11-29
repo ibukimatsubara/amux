@@ -154,7 +154,7 @@ sed -n 1p $TMP | grep -Fq "LONGTAIL" && \
 $TMUX2 send -X cancel || exit 1
 $TMUX resizew -x80 -y24 || exit 1
 $TMUX2 refresh -t"$CLIENT" -c || exit 1
-$TMUX2 new-window "cat ../tmux.c; exec sleep 100" || exit 1
+$TMUX2 new-window "cat ../src/tmux.c; exec sleep 100" || exit 1
 sleep 1
 $TMUX2 splitw -hd 'exec sleep 100' || exit 1
 sleep 1

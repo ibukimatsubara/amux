@@ -125,6 +125,7 @@ enum todo_message {
 	MSG_SET_THEME,
 	MSG_SET_WIDTH,
 	MSG_SET_AGENT,
+	MSG_SET_AGENT_MODEL,
 	MSG_SET_LANGUAGE,
 	MSG_SET_DONE_HOURS,
 	MSG_SET_NEVER,
@@ -140,6 +141,9 @@ enum todo_message {
 	MSG_SET_SCHEDULE_AGENT_SET,
 	MSG_SET_REMOVE_PROMPT,
 	MSG_SET_SNIPPET_PROMPT,
+	MSG_SET_SNIPPETS_EMPTY,
+	MSG_SET_SNIPPETS_KEYS,
+	MSG_SET_SNIPPETS_USE,
 	MSG_SET_AGENT_DIALOG,
 	MSG_SET_MODEL_DIALOG,
 	MSG_SET_MODEL_DEFAULT,
@@ -266,6 +270,10 @@ extern const char *todo_action_defaults[TODO_ACTION_COUNT][TODO_KEYS_MAX];
 
 /* Title of a TODO made with A until its first prompt names it. */
 #define TODO_WAITING_TITLE	"指示待ち"
+
+/* Asked of a conversation that was working when the amux server stopped. */
+#define TODO_OPEN_WINDOWS_RESUME \
+	"amux の再起動で中断されました。続きから作業を進めてください。"
 
 /* TODO item. */
 struct todo {
@@ -424,6 +432,8 @@ struct todo_settings {
 	u_int		width_percent;
 	u_int		title_lines;
 	enum todo_agent	agent;
+	char		*model;	/* the agent's model, NULL for its own */
+	char		*effort;	/* the agent's effort, NULL for its own */
 	char		*theme;	/* NULL is the terminal theme */
 	enum todo_language language;
 	u_int		done_hours;	/* 0: never hide by time */
@@ -685,6 +695,9 @@ struct winlink *todo_spawn_card_common(struct session *,
 
 struct winlink *todo_spawn_card(struct session *, struct client *,
 		    struct cmdq_item *, struct todo_card *, int);
+
+void	todo_reopen_card(int64_t, enum todo_card_kind, int64_t, const char *,
+		    const char *, const char *);
 
 struct winlink *todo_spawn_card_agent(struct session *, struct client *,
 		    struct cmdq_item *, struct todo_card *, enum todo_agent);

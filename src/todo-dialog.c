@@ -452,7 +452,8 @@ todo_dialog_snippet(struct client *c, struct cmdq_item *item,
 		return;
 	}
 	todo_spawn_card_common(sp, c, item, card, 0,
-	    todo_settings.agent, text, NULL, NULL, NULL, sp != c->session);
+	    todo_settings.agent, text, todo_settings.model,
+	    todo_settings.effort, NULL, sp != c->session);
 }
 
 /*

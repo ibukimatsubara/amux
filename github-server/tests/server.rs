@@ -1258,12 +1258,13 @@ fn the_verdict_line_of_the_latest_review_sets_the_task_state() {
             reviewed(pr(18, "OPEN", false, Value::Null, "", &[], T3), "APPROVED", "", "a", "a"),
             with_ci(reviewed(pr(19, "OPEN", false, Value::Null, "", &[], T3), "COMMENTED", "判定: マージ待ち", "a", "a"), Some("FAILURE"), "MERGEABLE"),
             with_ci(reviewed(pr(20, "OPEN", false, Value::Null, "", &[], T3), "COMMENTED", "判定: マージ待ち", "a", "a"), Some("SUCCESS"), "CONFLICTING"),
+            reviewed(pr(21, "OPEN", false, Value::Null, "", &[], T3), "COMMENTED", "判定: マージ待ち", "a", "b"),
         ];
     });
     s.conn.sync();
-    let r = s.conn.wait_until("11 cards with CI", |r| {
+    let r = s.conn.wait_until("12 cards with CI", |r| {
         let cards = r["cards"].as_array().unwrap();
-        cards.len() == 11 && !card(r, 19).unwrap()["ci"].is_null() && !card(r, 20).unwrap()["conflict"].is_null()
+        cards.len() == 12 && !card(r, 19).unwrap()["ci"].is_null() && !card(r, 20).unwrap()["conflict"].is_null()
     });
     let state = |n| card(&r, n).unwrap()["state"].clone();
     assert_eq!(state(10), "fix_waiting", "{r}");
@@ -1277,7 +1278,12 @@ fn the_verdict_line_of_the_latest_review_sets_the_task_state() {
     assert_eq!(state(18), "merge_waiting", "{r}");
     assert_eq!(state(19), "fix_waiting", "a failed CI wins over the verdict: {r}");
     assert_eq!(state(20), "action_needed", "a conflict wins over マージ待ち: {r}");
-    assert_eq!(card(&r, 10).unwrap()["column"], "review", "{r}");
+    let column = |n| card(&r, n).unwrap()["column"].clone();
+    assert_eq!(column(10), "review", "{r}");
+    assert_eq!(column(12), "approved", "マージ待ち on the latest commit counts as approved without APPROVED: {r}");
+    assert_eq!(column(21), "review", "a push after マージ待ち sends it back to review: {r}");
+    assert_eq!(column(18), "approved", "{r}");
+    assert_eq!(column(19), "review", "a failed CI keeps マージ待ち in review so it goes to the automatic fix: {r}");
 }
 
 #[test]

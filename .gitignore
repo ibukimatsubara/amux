@@ -14,7 +14,7 @@ aclocal.m4
 autom4te.cache/
 bench/logs/
 cmd-parse.c
-compat/.dirstamp
+src/compat/.dirstamp
 config.log
 config.status
 configure

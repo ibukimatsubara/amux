@@ -140,6 +140,33 @@ static struct event		 todo_done_timer;
 /* When todo_done_timer is armed for, 0 while it is not. */
 static time_t			 todo_done_at;
 
+/*
+ * todo_open_windows_requested stays set across a reconnect, so the same
+ * server does not open the same conversations twice. todo_disconnect clears
+ * it while todo_open_windows_ready is 0, so a list that never came back is
+ * asked for again.
+ */
+static int			 todo_open_windows_requested;
+static int			 todo_open_windows_ready;
+static struct event		 todo_open_windows_timer;
+
+/* A conversation of an open_windows list not yet opened. */
+struct todo_open_window {
+	int64_t			 project_id;
+	enum todo_card_kind	 kind;
+	int64_t			 number;
+	char			*resume;
+	char			*state;
+
+	TAILQ_ENTRY(todo_open_window) entry;
+};
+
+TAILQ_HEAD(todo_open_windows, todo_open_window);
+
+static struct todo_open_windows todo_open_windows =
+    TAILQ_HEAD_INITIALIZER(todo_open_windows);
+static struct event		 todo_open_windows_step;
+
 struct event		 todo_spin_timer;
 
 static int			 todo_fd = -1;
@@ -241,6 +268,14 @@ static struct todo_deferred *todo_deferred_find(struct todo_card *,
 		    int64_t);
 static void	todo_send_deferred(struct todo_card *, int64_t, int);
 static void	todo_handle_line(const char *);
+static void	todo_send_open_windows(void);
+static void	todo_request_open_windows(void);
+static void	todo_open_windows_update(struct json_node *);
+static void	todo_open_windows_next(void);
+static void	todo_open_windows_step_callback(int, short, void *);
+static void	todo_open_windows_soon(const char *, struct event_payload *,
+		    void *);
+static void	todo_open_windows_callback(int, short, void *);
 static void	todo_read_callback(struct bufferevent *, void *);
 static void	todo_error_callback(struct bufferevent *, short, void *);
 static void	todo_retry_callback(int, short, void *);
@@ -314,6 +349,12 @@ todo_set_unlinking(int unlinking)
 static void
 todo_disconnect(void)
 {
+	/*
+	 * A list that never came back is asked for again; one that came back is
+	 * still being opened and must not be opened twice.
+	 */
+	if (!todo_open_windows_ready && TAILQ_EMPTY(&todo_open_windows))
+		todo_open_windows_requested = 0;
 	if (todo_event != NULL) {
 		bufferevent_free(todo_event);
 		todo_event = NULL;
@@ -1315,21 +1356,49 @@ todo_ai_working(struct session *s, struct window *w)
 	todo_send_status(t->id, t->status);
 }
 
+/*
+ * Put the board in the order a state gives it, without an event for the
+ * schedules to answer: an interrupted turn, or a state restored at restart.
+ */
+void
+todo_ai_state_reflect(struct session *s, struct window *w)
+{
+	struct todo_project	*p;
+	struct session		*target = s;
+	const char		*value;
+	int64_t			 project_id;
+
+	if (w != NULL &&
+	    options_get_only(w->options, "@card_project") != NULL) {
+		value = options_get_string(w->options, "@card_project");
+		project_id = strtoll(value, NULL, 10);
+		if (project_id == 0)
+			target = todo_home_session();
+		else
+			target = todo_project_session(project_id);
+		if (target == NULL)
+			target = s;
+	}
+	if (target == NULL || !todo_board_project(target, &project_id))
+		return;
+	if ((p = todo_find_project(project_id)) != NULL)
+		todo_sort_todos(target, p);
+	github_cards_resort(project_id);
+	todo_redraw(project_id, 0);
+	todo_open_windows_changed();
+}
+
 /* The AI state of a card changed: put the columns in order again. */
 void
 todo_ai_state_changed(struct session *s, struct window *w, const char *state)
 {
-	struct todo_project	*p;
-	int64_t			 project_id;
+	int64_t	project_id;
 
 	if (s == NULL || !todo_board_project(s, &project_id))
 		return;
 	if (state != NULL && strcmp(state, "working") == 0)
 		todo_ai_working(s, w);
-	if ((p = todo_find_project(project_id)) != NULL)
-		todo_sort_todos(s, p);
-	github_cards_resort(project_id);
-	todo_redraw(project_id, 0);
+	todo_ai_state_reflect(s, w);
 }
 
 static int
@@ -1743,6 +1812,93 @@ todo_deferred_update(struct json_node *cards)
 	todo_redraw(0, 1);
 }
 
+/*
+ * Take the conversations of a list to open, in its order. They are opened
+ * from the event loop one at a time, not here: opening all of them would
+ * keep the loop from replying for longer than it may. A project with no
+ * session has nothing to open in and is skipped when its turn comes.
+ */
+static void
+todo_open_windows_update(struct json_node *array)
+{
+	struct json_node	*node;
+	struct todo_open_window	*ow;
+	const char	*agent, *kind, *session, *state;
+	int64_t		 project_id, number;
+	u_int		 i;
+
+	for (node = json_array_first(array); node != NULL;
+	    node = json_array_next(node)) {
+		if (json_find_number(node, "project_id", &project_id, NULL) != 0 ||
+		    json_find_string(node, "kind", &kind, NULL) != 0 ||
+		    json_find_number(node, "number", &number, NULL) != 0 ||
+		    json_find_string(node, "agent", &agent, NULL) != 0 ||
+		    json_find_string(node, "resume_id", &session, NULL) != 0)
+			continue;
+		for (i = 0; i < nitems(todo_card_kind_names); i++) {
+			if (strcmp(kind, todo_card_kind_names[i]) == 0)
+				break;
+		}
+		if (i == nitems(todo_card_kind_names) ||
+		    strcmp(agent, todo_agent_names[TODO_AGENT_CLAUDE]) != 0 ||
+		    *session == '\0')
+			continue;
+		ow = xcalloc(1, sizeof *ow);
+		ow->project_id = project_id;
+		ow->kind = i;
+		ow->number = number;
+		ow->resume = json_decode_string(session);
+		state = NULL;
+		if (json_find_string(node, "state", &state, NULL) == 0)
+			ow->state = xstrdup(state);
+		TAILQ_INSERT_TAIL(&todo_open_windows, ow, entry);
+	}
+	/*
+	 * The list is opened again, so what is open is not known until this
+	 * drains: a half-open list must not be sent.
+	 */
+	todo_open_windows_ready = 0;
+	todo_open_windows_next();
+}
+
+/* Open the next held conversation from the event loop. */
+static void
+todo_open_windows_next(void)
+{
+	struct timeval	tv = { 0, 0 };
+
+	if (evtimer_pending(&todo_open_windows_step, NULL))
+		return;
+	evtimer_add(&todo_open_windows_step, &tv);
+}
+
+static void
+todo_open_windows_step_callback(__unused int fd, __unused short events,
+    __unused void *data)
+{
+	struct todo_open_window	*ow;
+	const char		*prompt;
+
+	if ((ow = TAILQ_FIRST(&todo_open_windows)) != NULL) {
+		TAILQ_REMOVE(&todo_open_windows, ow, entry);
+		prompt = (ow->state != NULL &&
+		    strcmp(ow->state, "working") == 0) ?
+		    TODO_OPEN_WINDOWS_RESUME : NULL;
+		todo_reopen_card(ow->project_id, ow->kind, ow->number, prompt,
+		    ow->resume, ow->state);
+		free(ow->resume);
+		free(ow->state);
+		free(ow);
+	}
+	if (!TAILQ_EMPTY(&todo_open_windows)) {
+		todo_open_windows_next();
+		return;
+	}
+	/* Nothing left to open, so the list of what is open now is complete. */
+	todo_open_windows_ready = 1;
+	todo_open_windows_changed();
+}
+
 static void
 todo_handle_line(const char *line)
 {
@@ -1773,7 +1929,22 @@ todo_handle_line(const char *line)
 			TAILQ_FOREACH_SAFE(c, &clients, entry, c1)
 				todo_open_home(c);
 			todo_redraw(0, 1);
-		} else if (strcmp(event, "candidates") == 0 &&
+			/*
+			 * The project sessions exist now. Ask for what to
+			 * open again once, so a reconnect does not open them a
+			 * second time; todo_disconnect clears the request while
+			 * nothing came back. A list already opened is sent again
+			 * here for a reconnect that missed the send.
+			 */
+			if (!todo_open_windows_requested) {
+				todo_open_windows_requested = 1;
+				todo_request_open_windows();
+			} else
+				todo_open_windows_changed();
+		} else if (strcmp(event, "open_windows") == 0 &&
+		    json_find_array(root, "windows", &array, NULL) == 0)
+			todo_open_windows_update(array);
+		else if (strcmp(event, "candidates") == 0 &&
 		    json_find_array(root, "candidates", &array, NULL) == 0) {
 			todo_candidates_update(array);
 			todo_first_picker();
@@ -2074,6 +2245,130 @@ todo_send_deferred(struct todo_card *card, int64_t project_id, int deferred)
 	    (long long)card->id, deferred ? "true" : "false");
 }
 
+/*
+ * The conversations open now: the agent windows of the project sessions,
+ * with the id to resume them by. Sent as one line, so the todo server
+ * replaces this socket's list in one go.
+ */
+static void
+todo_send_open_windows(void)
+{
+	struct evbuffer	*buffer;
+	struct session	*s;
+	struct winlink	*wl;
+	struct todo_card card;
+	struct options	*oo;
+	const char	*agent, *state;
+	char		*escaped, *resume, *out;
+	int64_t		 project_id;
+	int		 any = 0;
+
+	if (todo_event == NULL || socket_path == NULL)
+		return;
+	/*
+	 * The sessions are gone by now, so the list would be empty and would
+	 * take the saved one away. What was open has to survive an exit, or
+	 * the next server has nothing to open again.
+	 */
+	if (server_is_exiting())
+		return;
+	buffer = evbuffer_new();
+	if (buffer == NULL)
+		fatalx("out of memory");
+	escaped = todo_json_escape(socket_path);
+	evbuffer_add_printf(buffer,
+	    "{\"op\":\"set_open_windows\",\"socket\":\"%s\","
+	    "\"windows\":[", escaped);
+	free(escaped);
+	RB_FOREACH(s, sessions, &sessions) {
+		if (!todo_project_id(s, &project_id))
+			continue;
+		RB_FOREACH(wl, winlinks, &s->windows) {
+			oo = wl->window->options;
+			if (options_get_only(oo, "@card_shell") !=
+			    NULL ||
+			    options_get_only(oo, "@card_agent") == NULL ||
+			    options_get_only(oo, "@conversation") == NULL)
+				continue;
+			agent = options_get_string(oo, "@card_agent");
+			if (strcmp(agent,
+			    todo_agent_names[TODO_AGENT_CLAUDE]) != 0)
+				continue;
+			if (!todo_window_card(wl->window, &card))
+				continue;
+			resume = todo_json_escape(options_get_string(oo,
+			    "@conversation"));
+			evbuffer_add_printf(buffer,
+			    "%s{\"project_id\":%lld,\"kind\":\"%s\","
+			    "\"number\":%lld,\"agent\":\"%s\","
+			    "\"resume_id\":\"%s\"", any ? "," : "",
+			    (long long)project_id,
+			    todo_card_kind_names[card.kind],
+			    (long long)card.id, agent, resume);
+			free(resume);
+			if (options_get_only(oo, "@ai_state") != NULL) {
+				state = options_get_string(oo, "@ai_state");
+				escaped = todo_json_escape(state);
+				evbuffer_add_printf(buffer,
+				    ",\"state\":\"%s\"", escaped);
+				free(escaped);
+			}
+			evbuffer_add(buffer, "}", 1);
+			any = 1;
+		}
+	}
+	evbuffer_add(buffer, "]}\n", 3);
+	out = xmemdup(EVBUFFER_DATA(buffer), EVBUFFER_LENGTH(buffer));
+	todo_send("%s", out);
+	free(out);
+	evbuffer_free(buffer);
+}
+
+static void
+todo_request_open_windows(void)
+{
+	char	*escaped;
+
+	if (todo_event == NULL || socket_path == NULL)
+		return;
+	escaped = todo_json_escape(socket_path);
+	todo_send("{\"op\":\"list_open_windows\",\"socket\":\"%s\"}\n",
+	    escaped);
+	free(escaped);
+}
+
+/*
+ * The open conversations changed. Send the whole list a second after the
+ * first change, not once at each: a server that stops meanwhile drops the
+ * pending send with it, so a closing window does not take the saved list
+ * with it.
+ */
+void
+todo_open_windows_changed(void)
+{
+	struct timeval	tv = { 1, 0 };
+
+	if (!todo_open_windows_ready)
+		return;
+	if (evtimer_pending(&todo_open_windows_timer, NULL))
+		return;
+	evtimer_add(&todo_open_windows_timer, &tv);
+}
+
+static void
+todo_open_windows_soon(__unused const char *name,
+    __unused struct event_payload *ep, __unused void *data)
+{
+	todo_open_windows_changed();
+}
+
+static void
+todo_open_windows_callback(__unused int fd, __unused short events,
+    __unused void *data)
+{
+	todo_send_open_windows();
+}
+
 static void
 todo_move(struct client *c, int dcolumn, int drow)
 {
@@ -2254,6 +2549,22 @@ int
 todo_view_only(struct client *c)
 {
 	return (todo_is_board(c->session) && !todo_typing(c));
+}
+
+/*
+ * Whether the active pane is in a mode that reads every key itself, such as
+ * choose-tree. Copy mode has its own key table, so the keys it does not bind
+ * still reach the board.
+ */
+int
+todo_mode_keys(struct client *c)
+{
+	struct window_mode_entry	*wme;
+
+	if (c->session == NULL || c->session->curw == NULL)
+		return (0);
+	wme = TAILQ_FIRST(&c->session->curw->window->active->modes);
+	return (wme != NULL && wme->mode->key_table == NULL);
 }
 
 static void
@@ -2822,6 +3133,9 @@ todo_start(void)
 	evtimer_set(&todo_retry, todo_retry_callback, NULL);
 	evtimer_set(&todo_save_timer, todo_save_callback, NULL);
 	evtimer_set(&todo_done_timer, todo_done_callback, NULL);
+	evtimer_set(&todo_open_windows_timer, todo_open_windows_callback, NULL);
+	evtimer_set(&todo_open_windows_step, todo_open_windows_step_callback,
+	    NULL);
 	todo_reload_settings(NULL);
 	todo_retry_callback(-1, 0, NULL);
 	events_add_sink("client-session-changed", todo_session_changed, NULL);
@@ -2829,6 +3143,8 @@ todo_start(void)
 	evtimer_set(&todo_reshow_timer, todo_reshow_callback, NULL);
 	evtimer_set(&todo_spin_timer, todo_spin_callback, NULL);
 	events_add_sink("window-unlinked", todo_reshow_soon, NULL);
+	events_add_sink("window-linked", todo_open_windows_soon, NULL);
+	events_add_sink("window-unlinked", todo_open_windows_soon, NULL);
 	events_add_sink("window-closed", todo_window_closed, NULL);
 	events_add_sink("window-resized", todo_reshow_soon, NULL);
 }

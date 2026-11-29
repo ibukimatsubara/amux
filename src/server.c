@@ -443,6 +443,13 @@ server_send_exit(void)
 		session_destroy(s, 1, __func__);
 }
 
+/* Whether the server is on its way out, so nothing new is worth saving. */
+int
+server_is_exiting(void)
+{
+	return (server_exit);
+}
+
 /* Update socket execute permissions based on whether sessions are attached. */
 void
 server_update_socket(void)

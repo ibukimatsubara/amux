@@ -1673,7 +1673,8 @@ todo_spawn_card(struct session *sp, struct client *c, struct cmdq_item *item,
     struct todo_card *card, int shell)
 {
 	return (todo_spawn_card_common(sp, c, item, card, shell,
-	    todo_settings.agent, NULL, NULL, NULL, NULL, sp != c->session));
+	    todo_settings.agent, NULL, todo_settings.model,
+	    todo_settings.effort, NULL, sp != c->session));
 }
 
 struct winlink *
@@ -1681,7 +1682,36 @@ todo_spawn_card_agent(struct session *sp, struct client *c,
     struct cmdq_item *item, struct todo_card *card, enum todo_agent agent)
 {
 	return (todo_spawn_card_common(sp, c, item, card, 0, agent,
-	    NULL, NULL, NULL, NULL, sp != c->session));
+	    NULL, todo_settings.model, todo_settings.effort, NULL,
+	    sp != c->session));
+}
+
+/* Open a card's conversation again after the amux server restarted. */
+void
+todo_reopen_card(int64_t project_id, enum todo_card_kind kind, int64_t number,
+    const char *prompt, const char *resume, const char *state)
+{
+	struct session		*s;
+	struct todo_card	 card;
+	struct winlink		*wl;
+	struct options		*oo;
+
+	if ((s = todo_project_session(project_id)) == NULL)
+		return;
+	card.kind = kind;
+	card.id = number;
+	wl = todo_spawn_card_common(s, NULL, NULL, &card, 0, TODO_AGENT_CLAUDE,
+	    prompt, NULL, NULL, resume, 1);
+	if (wl == NULL || state == NULL)
+		return;
+	/*
+	 * Show the state the conversation had, so the home keeps showing it.
+	 * Not window_ai_state_changed: an old state is no new event for the
+	 * schedules to answer.
+	 */
+	oo = wl->window->options;
+	options_set_string(oo, "@ai_state", 0, "%s", state);
+	todo_ai_state_reflect(s, wl->window);
 }
 
 /* Start a schedule's conversation on a card without switching to it. */

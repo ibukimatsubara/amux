@@ -224,6 +224,18 @@ struct Conversation {
     created_at: u64,
 }
 
+// A conversation that was open in an amux server, so a restarted server opens
+// it again. The socket tells the servers sharing one database apart.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct OpenWindow {
+    project_id: i64,
+    kind: ConversationKind,
+    number: i64,
+    agent: String,
+    resume_id: String,
+    state: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Request {
@@ -270,6 +282,13 @@ enum Request {
         title: Option<String>,
     },
     ListConversations { project_id: i64 },
+    SetOpenWindows {
+        socket: String,
+        windows: Vec<OpenWindow>,
+    },
+    ListOpenWindows {
+        socket: String,
+    },
     Subscribe,
 }
 
@@ -299,6 +318,11 @@ enum Change {
     ConversationRemoved {
         project_id: i64,
         session_id: String,
+    },
+    // The whole list of one socket, saved as a replacement of that socket's rows.
+    OpenWindows {
+        socket: String,
+        windows: Vec<OpenWindow>,
     },
 }
 
@@ -438,6 +462,13 @@ struct ConversationsEvent<'a> {
     conversations: ProjectConversations<'a>,
 }
 
+#[derive(Serialize)]
+struct OpenWindowsEvent<'a> {
+    event: &'static str,
+    socket: &'a str,
+    windows: &'a [OpenWindow],
+}
+
 #[derive(Deserialize)]
 struct PromptHook {
     session_id: String,
@@ -484,9 +515,10 @@ struct State {
     card_states: BTreeMap<(i64, CardKind, i64), CardState>,
     deferred_cards: BTreeSet<DeferredCard>,
     conversations: BTreeMap<String, Conversation>,
+    open_windows: BTreeMap<String, Vec<OpenWindow>>,
     received_prompt: BTreeSet<i64>,
     waiting: BTreeSet<i64>,
-    subscribers: Vec<Sender<Change>>,
+    subscribers: Vec<Sender<Outgoing>>,
     subscribed: usize,
     candidates: Option<Arc<Vec<Candidate>>>,
     usage: Arc<Vec<Service>>,
@@ -791,6 +823,17 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
             number INTEGER NOT NULL,
             title TEXT,
             created_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS open_windows (
+            socket TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            project_id INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            number INTEGER NOT NULL,
+            agent TEXT NOT NULL,
+            resume_id TEXT NOT NULL,
+            state TEXT,
+            PRIMARY KEY (socket, position)
         )",
     )?;
     add_project_columns(&conn)?;
@@ -799,6 +842,7 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let card_states = load_card_states(&conn)?;
     let deferred_cards = load_deferred_cards(&conn)?;
     let conversations = load_conversations(&conn)?;
+    let open_windows = load_open_windows(&conn)?;
 
     let (save_tx, save_rx) = mpsc::channel();
     thread::spawn(move || saver(conn, save_rx));
@@ -811,6 +855,7 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
         card_states,
         deferred_cards,
         conversations,
+        open_windows,
         received_prompt: BTreeSet::new(),
         waiting: BTreeSet::new(),
         subscribers: Vec::new(),
@@ -997,6 +1042,36 @@ fn load_conversations(conn: &Connection) -> rusqlite::Result<BTreeMap<String, Co
     Ok(conversations)
 }
 
+fn load_open_windows(
+    conn: &Connection,
+) -> rusqlite::Result<BTreeMap<String, Vec<OpenWindow>>> {
+    let mut windows: BTreeMap<String, Vec<OpenWindow>> = BTreeMap::new();
+    let mut stmt = conn.prepare(
+        "SELECT socket, project_id, kind, number, agent, resume_id, state
+         FROM open_windows ORDER BY socket, position",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        let socket: String = row.get(0)?;
+        let kind: String = row.get(2)?;
+        Ok((
+            socket,
+            OpenWindow {
+                project_id: row.get(1)?,
+                kind: ConversationKind::from_db(&kind),
+                number: row.get(3)?,
+                agent: row.get(4)?,
+                resume_id: row.get(5)?,
+                state: row.get(6)?,
+            },
+        ))
+    })?;
+    for row in rows {
+        let (socket, window) = row?;
+        windows.entry(socket).or_default().push(window);
+    }
+    Ok(windows)
+}
+
 // None は、それまでの変更を書き切ってから終了する合図。
 fn saver(mut conn: Connection, rx: Receiver<Option<Change>>) {
     let mut pending: Vec<Change> = Vec::new();
@@ -1122,6 +1197,30 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
                     params![session_id],
                 )?;
             }
+            Change::OpenWindows { socket, windows } => {
+                tx.execute(
+                    "DELETE FROM open_windows WHERE socket = ?1",
+                    params![socket],
+                )?;
+                for (position, window) in windows.iter().enumerate() {
+                    tx.execute(
+                        "INSERT INTO open_windows
+                            (socket, position, project_id, kind, number, agent,
+                             resume_id, state)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                        params![
+                            socket,
+                            position as i64,
+                            window.project_id,
+                            window.kind.as_str(),
+                            window.number,
+                            &window.agent,
+                            &window.resume_id,
+                            &window.state
+                        ],
+                    )?;
+                }
+            }
             Change::Project(project) => {
                 tx.execute(
                     "INSERT INTO projects (id, name, dir, position, archived)
@@ -1153,7 +1252,7 @@ fn handle_connection(
     let mut reader = BufReader::new(stream.try_clone()?);
     // A subscribed connection only carries events back, so its writes get no reply line.
     let mut writer = Some(stream);
-    let mut _subscription = None;
+    let mut _subscription: Option<Subscription> = None;
     let mut line = String::new();
 
     loop {
@@ -1624,6 +1723,24 @@ fn handle_connection(
                     },
                 )?;
             }
+            Request::SetOpenWindows { socket, windows } => {
+                {
+                    let mut guard = state.lock().unwrap();
+                    guard.open_windows.insert(socket.clone(), windows.clone());
+                }
+                let change = Change::OpenWindows { socket, windows };
+                let _ = save_tx.send(Some(change));
+                reply(&mut writer, &json!({"ok": true}))?;
+            }
+            // The amux server subscribes before it asks, so its list comes back
+            // as an event on the same connection.
+            Request::ListOpenWindows { socket } => {
+                if let Some(subscription) = &_subscription {
+                    let _ = subscription
+                        .list_tx
+                        .send(Outgoing::OpenWindows { socket });
+                }
+            }
             Request::AddProject { dir } => {
                 if dir.is_empty() {
                     let error = "dir is empty";
@@ -1746,10 +1863,11 @@ fn handle_connection(
             }
             Request::Subscribe => {
                 if let Some(stream) = writer.take() {
-                    subscribe(stream, &state);
+                    let list_tx = subscribe(stream, &state);
                     _subscription = Some(Subscription {
                         state: Arc::clone(&state),
                         save_tx: save_tx.clone(),
+                        list_tx,
                     });
                 }
             }
@@ -1761,6 +1879,7 @@ fn handle_connection(
 struct Subscription {
     state: Arc<Mutex<State>>,
     save_tx: Sender<Option<Change>>,
+    list_tx: Sender<Outgoing>,
 }
 
 impl Drop for Subscription {
@@ -1775,8 +1894,16 @@ impl Drop for Subscription {
     }
 }
 
-fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) {
-    let (tx, rx) = mpsc::channel::<Change>();
+// What goes to one subscribed connection: a change for everyone, or the one
+// connection's open windows, which the others must not see.
+enum Outgoing {
+    Change(Change),
+    OpenWindows { socket: String },
+}
+
+fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) -> Sender<Outgoing> {
+    let (tx, rx) = mpsc::channel::<Outgoing>();
+    let state = Arc::clone(state);
     // Keep a snapshot in the subscriber thread so publishing a change only clones
     // the changed item instead of the whole list on the request thread.
     let (
@@ -1796,7 +1923,7 @@ fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) {
         let local_deferred = guard.deferred_cards.clone();
         let found = guard.candidates.clone();
         let usage = Arc::clone(&guard.usage);
-        guard.subscribers.push(tx);
+        guard.subscribers.push(tx.clone());
         guard.subscribed += 1;
         (
             local,
@@ -1850,7 +1977,23 @@ fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) {
         if !local_deferred.is_empty() && send_deferred(&mut stream, &local_deferred).is_err() {
             return;
         }
-        while let Ok(change) = rx.recv() {
+        while let Ok(message) = rx.recv() {
+            let change = match message {
+                Outgoing::Change(change) => change,
+                Outgoing::OpenWindows { socket } => {
+                    let windows = state
+                        .lock()
+                        .unwrap()
+                        .open_windows
+                        .get(&socket)
+                        .cloned()
+                        .unwrap_or_default();
+                    if send_open_windows(&mut stream, &socket, &windows).is_err() {
+                        break;
+                    }
+                    continue;
+                }
+            };
             match change {
                 Change::Todo(todo) => {
                     let project_id = todo.project_id;
@@ -1942,9 +2085,12 @@ fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) {
                         break;
                     }
                 }
+                // Saved only: a socket's list goes to that connection alone.
+                Change::OpenWindows { .. } => {}
             }
         }
     });
+    tx
 }
 
 fn send_projects(stream: &mut UnixStream, projects: &BTreeMap<i64, Project>) -> io::Result<()> {
@@ -2020,6 +2166,19 @@ fn send_conversations(
             conversations,
             project_id,
         },
+    };
+    send_json(stream, &event)
+}
+
+fn send_open_windows(
+    stream: &mut UnixStream,
+    socket: &str,
+    windows: &[OpenWindow],
+) -> io::Result<()> {
+    let event = OpenWindowsEvent {
+        event: "open_windows",
+        socket,
+        windows,
     };
     send_json(stream, &event)
 }
@@ -2156,7 +2315,7 @@ fn publish(state: &mut State, change: &Change) {
     }
     state
         .subscribers
-        .retain(|subscriber| subscriber.send(change.clone()).is_ok());
+        .retain(|subscriber| subscriber.send(Outgoing::Change(change.clone())).is_ok());
 }
 
 fn project_name(dir: &str) -> String {

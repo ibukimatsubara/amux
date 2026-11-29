@@ -1,5 +1,7 @@
 # amux
 
+![amux — agent multiplexer](logo/amux-social.png)
+
 amux は、TODO・GitHub の Issue・PR と、それを進める AI エージェントの会話を1つの端末にまとめるターミナルマルチプレクサです。
 [tmux](https://github.com/tmux/tmux) のフォークで、tmux のセッション・ウィンドウの上に看板（カンバン）を載せています。
 
@@ -21,7 +23,9 @@ amux では、カード1枚ごとにエージェントの会話を持たせ、�
 
 ## インストール
 
-いまはソースからビルドします。
+[Releases](https://github.com/ibukimatsubara/amux/releases) で公開している版を、`install.sh` で入れます。
+Release にビルド済みのファイルは付けていません。
+`install.sh` がその版のソースを取ってきて手元でビルドするので、先に下の「必要なもの」を入れておきます。
 Linux と macOS で動かしています。
 
 ### 必要なもの
@@ -32,15 +36,35 @@ Linux と macOS で動かしています。
 - `gh`: GitHub にログインしておきます（`gh auth status` で確かめられます）。
 - エージェントを1つ以上: `claude`（Claude Code）・`codex`・`pi`・`dsh-tui`・`agy` のどれか。
 
-### ビルドと配置
+### Release の版を入れる
 
-`install.sh` が、指定した版をソースからビルドして `~/.local/bin` に入れます。
-版は `latest`（いちばん新しい版）・`stable`（公開から7日以上たった版）・`v0.1.0` のように選べます。
-`stable` は、最初の Release から7日たつと選べるようになります。
+次のコマンドで、指定した版をビルドして `~/.local/bin` に入れます。
+最後に、入った版を `amux 0.1.0 (tmux next-3.9)` のように表示します。
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ibukimatsubara/amux/main/install.sh | sh -s -- latest
 ```
+
+末尾の `latest` で、入れる版を選べます。
+
+| 指定 | 入る版 |
+|---|---|
+| `latest` | いちばん新しい Release |
+| `stable` | 公開から7日以上たった、いちばん新しい Release。最初の Release から7日たつまでは選べない |
+| `v0.1.0` など | その番号の Release。番号は [Releases](https://github.com/ibukimatsubara/amux/releases) で確かめる |
+
+入れる場所は `PREFIX`（既定は `~/.local`）で変えられます。
+`~/.local/bin` を `PATH` に入れておきます。
+
+### 更新する
+
+1. 新しい版の中身を [Releases](https://github.com/ibukimatsubara/amux/releases) か [CHANGELOG.md](CHANGELOG.md) で確かめます。
+2. 入れたときと同じコマンドを、もう一度実行します。`latest`・`stable` なら、その時点で当てはまる版に置き換わります。
+3. 動いている amux のサーバーは古い版のままなので、`amux kill-server` で止めてから `amux` を起動し直します。
+
+`amux kill-server` を実行すると、カードで開いている会話とシェルも終了します。
+Claude Code の会話は、カードから `claude --resume` で続きを再開できます。
+TODO・プロジェクト・設定は `~/.local/state/amux/` と `~/.config/amux/` に残るので、更新しても消えません。
 
 必要なツールの版や、手でビルドする手順は [docs/build.md](docs/build.md) にあります。
 
@@ -119,5 +143,5 @@ args = ["mcp"]
 
 amux で足した部分は MIT です（[LICENSE](LICENSE)）。
 tmux から引き継いだ部分は tmux の ISC ライセンスです（[COPYING](COPYING)）。
-`compat/` など、冒頭に別の表示があるファイルはその表示に従います。
+`src/compat/` など、冒頭に別の表示があるファイルはその表示に従います。
 tmux 本体の説明は [README](README) にあります。
