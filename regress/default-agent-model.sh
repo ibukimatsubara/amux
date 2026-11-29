@@ -3,8 +3,12 @@
 # The default agent has a model and an effort too (#21). Under 既定のエージェント
 # on 表示, a モデル and an effort row open the same lists as a schedule's, with
 # the models of claude_models for Claude Code, and save to settings.json
-# (agent_model, agent_effort). A card's conversation then starts with them;
-# 既定 starts the agent with its own settings, and another agent drops them.
+# (agent_model, agent_effort). A card's conversation then starts with them,
+# from its own Enter too; 既定 starts the agent with its own settings, and
+# another agent drops them. A choice made against a list another client or the
+# file has left behind - an effort list opened before the model changed, the
+# same model without a list entry, an effort chosen over a changed file - does
+# not save what the screen no longer shows.
 
 PATH=/bin:/usr/bin
 TERM=screen
@@ -95,6 +99,17 @@ screen()
 	$OUTER capture-pane -pt outer
 }
 
+keys2()
+{
+	$OUTER send-keys -t outer2 "$@" || exit 1
+	sleep 0.2
+}
+
+screen2()
+{
+	$OUTER capture-pane -pt outer2
+}
+
 board()
 {
 	screen | grep -q "TODO .*実装 .*レビュー .*承認済み"
@@ -143,6 +158,8 @@ $TEST_AMUX_TODO serve &
 TODO_PID=$!
 wait_for '[ -S "$SOCKET" ]' "amux-todo did not start"
 $TEST_AMUX_TODO add 1 "fix the bug" >/dev/null || fail "add failed"
+# A card the first new_chat has not touched, for the direct Enter below.
+$TEST_AMUX_TODO add 1 "second bug" >/dev/null || fail "add failed"
 
 $INNER new-session -d -s main -x 170 -y 40 "exec sleep 100" || exit 1
 $INNER set -g status-interval 0 || exit 1
@@ -177,6 +194,23 @@ wait_for '[ "$(jq_ "$CONF/settings.json" "j.get(\"agent_model\")")" = glm-5.3 ]'
 wait_for 'screen | grep -Eq "モデル +‹ GLM 5.3 \(OpenCode Go\) ›"' \
 	"the モデル row does not show GLM 5.3 by name"
 
+# Another default agent takes the chosen model out too.
+keys k Enter
+wait_for '[ "$(jq_ "$CONF/settings.json" "j.get(\"agent\")")" = codex ]' \
+	"Enter on 既定のエージェント did not move to codex with a model chosen"
+[ "$(jq_ "$CONF/settings.json" '"agent_model" in j')" = False ] ||
+	fail "changing the agent kept the old agent's model"
+wait_for 'screen | grep -Eq "モデル +‹ 既定 ›"' \
+	"the モデル row does not go back to 既定"
+keys Enter Enter Enter Enter
+wait_for '[ "$(jq_ "$CONF/settings.json" "j.get(\"agent\")")" = claude ]' \
+	"Enter does not cycle the agent back to Claude Code"
+keys j Enter
+wait_for 'screen | grep -q "┌─モデル"' "the model list does not open again"
+keys "GLM 5.3" Enter
+wait_for '[ "$(jq_ "$CONF/settings.json" "j.get(\"agent_model\")")" = glm-5.3 ]' \
+	"choosing GLM 5.3 again did not save agent_model"
+
 # Enter on effort lists the levels and saves the one chosen.
 keys j Enter
 wait_for 'screen | grep -q "xhigh"' "Enter on effort does not list the levels"
@@ -187,9 +221,46 @@ wait_for 'screen | grep -Eq "effort +‹ high ›"' "the effort row does not sho
 [ "$(jq_ "$CONF/settings.json" 'j["claude_models"][0]["id"]')" = glm-5.3 ] ||
 	fail "saving the model changed claude_models"
 
+# An effort list opened before another client changed the model does not save
+# its choice for the new model. The other client sits on the main session: a
+# list is of the window, so sharing proj's window would feed it the keys.
+$OUTER new-session -d -s outer2 -x 170 -y 40 "$INNER attach -t main" || exit 1
+keys Enter
+wait_for 'screen | grep -q "┌─effort"' "Enter on effort does not open the list again"
+keys2 ,
+wait_for 'screen2 | grep -q "既定のエージェント"' \
+	"the second client does not open the settings screen"
+keys2 l j j j Enter
+wait_for 'screen2 | grep -q "Opus 5.5"' \
+	"the second client does not open the model list"
+keys2 "Opus 5.5" Enter
+wait_for '[ "$(jq_ "$CONF/settings.json" "j.get(\"agent_model\")")" = opus ]' \
+	"the second client did not save the Opus model"
+keys xhigh Enter
+sleep 1
+[ "$(jq_ "$CONF/settings.json" "j.get(\"agent_effort\")")" = high ] ||
+	fail "an effort chosen from the old list was saved for the new model"
+wait_for 'screen | grep -Eq "effort +‹ high ›"' \
+	"the effort row does not stay at high"
+keys k Enter
+wait_for 'screen | grep -q "┌─モデル"' "the model list does not open again"
+keys "GLM 5.3" Enter
+wait_for '[ "$(jq_ "$CONF/settings.json" "j.get(\"agent_model\")")" = glm-5.3 ]' \
+	"choosing GLM 5.3 again did not save agent_model"
+
 # A card's conversation starts with them, from the board and from the dialog.
 keys Escape
 wait_for 'board' "Escape does not go back to the board"
+before=$(runs)
+keys j
+keys Enter
+wait_for '[ "$(runs)" -gt "$before" ]' "Enter on the card did not start a conversation"
+has_pair "$(last_args claude)" --model glm-5.3 ||
+	fail "the card's Enter did not start Claude Code with --model glm-5.3"
+has_pair "$(last_args claude)" --effort high ||
+	fail "the card's Enter did not start Claude Code with --effort high"
+keys C-]
+wait_for 'board' "C-] does not go back to the board"
 new_chat
 has_pair "$(last_args claude)" --model glm-5.3 ||
 	fail "the card did not start Claude Code with --model glm-5.3"
@@ -217,6 +288,29 @@ new_chat
 last_args claude | grep -qx -- --model && fail "Claude Code was given a model at 既定"
 has_pair "$(last_args claude)" --effort high || fail "taking the model out dropped the effort"
 
+# Selecting only an effort does not roll back an agent changed in the file.
+python3 - "$CONF/settings.json" <<'EOF' || fail "could not change the agent in the file"
+import json, sys
+p = sys.argv[1]
+with open(p) as f:
+    j = json.load(f)
+j["agent"] = "codex"
+with open(p, "w") as f:
+    json.dump(j, f)
+EOF
+keys ,
+wait_for 'screen | grep -q "既定のエージェント"' ", does not open the settings screen again"
+keys l j j j j Enter
+wait_for 'screen | grep -q "┌─effort"' "the effort list does not open"
+keys xhigh Enter
+sleep 1
+[ "$(jq_ "$CONF/settings.json" "j.get(\"agent\")")" = codex ] ||
+	fail "saving an effort rolled the file's agent back"
+[ "$(jq_ "$CONF/settings.json" "j.get(\"agent_effort\")")" = xhigh ] ||
+	fail "the chosen effort was not saved"
+keys Escape
+wait_for 'board' "Escape does not go back to the board"
+
 # Another default agent drops the model and effort, which were Claude Code's.
 keys ,
 wait_for 'screen | grep -q "既定のエージェント"' ", does not open the settings screen again"
@@ -232,5 +326,28 @@ new_chat
 codex_args=$(last_args codex) || fail "the card did not start Codex"
 printf '%s\n' "$codex_args" | grep -q model_reasoning_effort &&
 	fail "Codex was given an effort it was not chosen for"
+
+# Choosing the same model again keeps its effort when no list has the model.
+python3 - "$CONF/settings.json" <<'EOF' || fail "could not set the saved model"
+import json, sys
+p = sys.argv[1]
+with open(p) as f:
+    j = json.load(f)
+j["agent_model"] = "gpt-5.4"
+j["agent_effort"] = "high"
+with open(p, "w") as f:
+    json.dump(j, f)
+EOF
+$INNER reload-settings || fail "reload-settings failed"
+keys ,
+wait_for 'screen | grep -q "既定のエージェント"' ", does not open the settings screen again"
+keys l j j j Enter
+wait_for 'screen | grep -q "┌─モデル"' "the model list does not open"
+keys gpt-5.4 Enter
+sleep 1
+[ "$(jq_ "$CONF/settings.json" '"agent_effort" in j')" = True ] ||
+	fail "choosing the same model again dropped its effort"
+wait_for 'screen | grep -Eq "effort +‹ high ›"' \
+	"the effort row does not keep high"
 
 exit 0
