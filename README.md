@@ -64,6 +64,10 @@ curl -fsSL https://raw.githubusercontent.com/ibukimatsubara/amux/main/install.sh
 Claude Code の会話は、カードから `claude --resume` で続きを再開できます。
 TODO・プロジェクト・設定は `~/.local/state/amux/` と `~/.config/amux/` に残るので、更新しても消えません。
 
+版を戻すときは、先に `~/.config/amux/settings.json` の写しを取っておいてください。
+スニペットごとに選んだエージェント・モデル・effort は settings.json の新しい形で保存されますが、この機能より前の版はその形を読めないため、前の版でスニペットを追加・直す・消すと、その設定が消えた形で settings.json が書き直されます。
+新しい版へ戻したら、写しを settings.json へ戻してください。
+
 必要なツールの版や、手でビルドする手順は [docs/build.md](docs/build.md) にあります。
 
 ## 使い方
