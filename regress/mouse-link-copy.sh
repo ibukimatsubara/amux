@@ -82,8 +82,8 @@ sleep 0.5
 
 mouse 4 1 1
 mouse 36 5 1
-mouse 36 9 1
-mouse 4 9 1 m
+mouse 36 10 1
+mouse 4 10 1 m
 sleep 0.5
 [ "$($TMUX show-buffer 2>/dev/null)" = SHIFTTEXT ] ||
 	fail "Shift+drag did not copy: '$($TMUX show-buffer 2>/dev/null)'"
@@ -104,11 +104,16 @@ cmp -s "$TMP/expected" "$TMP/opened" ||
 [ -s "$TMP/app.in" ] &&
 	fail "Ctrl+click on a link reached the application"
 
-mouse 16 3 6
-mouse 16 3 6 m
-sleep 0.5
-[ -s "$TMP/app.in" ] ||
-	fail "Ctrl+click off a link did not reach the application"
+for at in "4 2" "3 6"; do
+	: >"$TMP/app.in"
+	mouse 16 $at
+	mouse 16 $at m
+	sleep 0.5
+	[ -s "$TMP/app.in" ] ||
+		fail "Ctrl+click off a link at $at did not reach the application"
+done
+cmp -s "$TMP/expected" "$TMP/opened" ||
+	fail "Ctrl+click off a link opened: $(cat "$TMP/opened")"
 
 cleanup
 exit 0

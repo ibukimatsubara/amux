@@ -24,6 +24,12 @@
 
 #include "tmux.h"
 
+#ifdef __APPLE__
+#define DEFAULT_OPEN_COMMAND "open"
+#else
+#define DEFAULT_OPEN_COMMAND "xdg-open"
+#endif
+
 #define DEFAULT_SESSION_MENU \
 	" #{S/t:#{?#{&&:#{<:#{loop_index},6},#{!:#{session_active}}},'Switch To #[underscore]#{session_name}' '' {switch-client -t=#{session_id}#} ,}}" \
 	" ''" \
@@ -64,6 +70,7 @@
 	" ''" \
 	" '#{?mouse_hyperlink,Type #[underscore]#{=/9/...:mouse_hyperlink},}' 'C-h' {copy-mode -q; send-keys -l -- \"#{q:mouse_hyperlink}\"}" \
 	" '#{?mouse_hyperlink,Copy #[underscore]#{=/9/...:mouse_hyperlink},}' 'h' {copy-mode -q; set-buffer -- \"#{q:mouse_hyperlink}\"}" \
+	" '#{?mouse_link,Open #[underscore]#{=/9/...:mouse_link},}' 'o' {run -b \"" DEFAULT_OPEN_COMMAND " #{q:mouse_link}\"}" \
 	" ''" \
 	" '#{?#{#{pane_floating_flag}},Move,}' '' {display-menu -xL -yL -T '#[align=centre]Move' " DEFAULT_MOVE_MENU " }" \
 	" '#{?#{#{pane_floating_flag}},Move & Resize,}' '' {display-menu -xL -yL -T '#[align=centre]Move & Resize' " DEFAULT_MOVE_RESIZE_MENU " }" \
@@ -531,9 +538,12 @@ key_bindings_init(void)
 
 		/* Mouse button 1 down on pane. */
 		"bind -n MouseDown1Pane { select-pane -t=; send -M }",
+		"bind -n C-MouseDown1Pane { select-pane -t=; if -F '#{&&:#{mouse_any_flag},#{!:#{mouse_link}}}' { send -M } }",
+		"bind -n C-MouseUp1Pane { if -F '#{mouse_link}' { run -b \"" DEFAULT_OPEN_COMMAND " #{q:mouse_link}\" } { if -F '#{mouse_any_flag}' { send -M } } }",
 
 		/* Mouse button 1 drag on pane. */
 		"bind -n MouseDrag1Pane { if -F '#{||:#{pane_in_mode},#{mouse_any_flag}}' { send -M } { copy-mode -M } }",
+		"bind -n S-MouseDrag1Pane { copy-mode -M }",
 		"bind -n C-MouseDrag1Pane { new-pane -M }",
 		"bind -n C-MouseDrag1Empty { new-pane -M }",
 		"bind -n M-MouseDrag1Pane { move-pane -M }",
@@ -642,7 +652,9 @@ key_bindings_init(void)
 		"bind -Tcopy-mode End { send -X end-of-line }",
 		"bind -Tcopy-mode MouseDown1Pane select-pane",
 		"bind -Tcopy-mode MouseDrag1Pane { select-pane; send -X begin-selection }",
+		"bind -Tcopy-mode S-MouseDrag1Pane { select-pane; send -X begin-selection }",
 		"bind -Tcopy-mode MouseDragEnd1Pane { send -X copy-pipe-and-cancel }",
+		"bind -Tcopy-mode S-MouseDragEnd1Pane { send -X copy-pipe-and-cancel }",
 		"bind -Tcopy-mode WheelUpPane { select-pane; send -N5 -X scroll-up }",
 		"bind -Tcopy-mode WheelDownPane { select-pane; send -N5 -X scroll-down }",
 		"bind -Tcopy-mode DoubleClick1Pane { select-pane; send -X select-word; run -d0.3; send -X copy-pipe-and-cancel }",
@@ -759,7 +771,9 @@ key_bindings_init(void)
 		"bind -Tcopy-mode-vi End { send -X end-of-line }",
 		"bind -Tcopy-mode-vi MouseDown1Pane { select-pane }",
 		"bind -Tcopy-mode-vi MouseDrag1Pane { select-pane; send -X begin-selection }",
+		"bind -Tcopy-mode-vi S-MouseDrag1Pane { select-pane; send -X begin-selection }",
 		"bind -Tcopy-mode-vi MouseDragEnd1Pane { send -X copy-pipe-and-cancel }",
+		"bind -Tcopy-mode-vi S-MouseDragEnd1Pane { send -X copy-pipe-and-cancel }",
 		"bind -Tcopy-mode-vi WheelUpPane { select-pane; send -N5 -X scroll-up }",
 		"bind -Tcopy-mode-vi WheelDownPane { select-pane; send -N5 -X scroll-down }",
 		"bind -Tcopy-mode-vi DoubleClick1Pane { select-pane; send -X select-word; run -d0.3; send -X copy-pipe-and-cancel }",

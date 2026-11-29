@@ -43,6 +43,7 @@ struct format_expand_state;
 
 static char	*format_job_get(struct format_expand_state *, const char *);
 static char	*format_quote_shell_single(const char *);
+static char	*format_grid_link(struct grid *, u_int, u_int);
 static char	*format_expand1(struct format_expand_state *, const char *);
 static int	 format_replace(struct format_expand_state *, const char *,
 		     size_t, char **, size_t *, size_t *);
@@ -1379,6 +1380,40 @@ format_cb_mouse_hyperlink(struct format_tree *ft)
 	}
 	gd = wp->base.grid;
 	return (format_grid_hyperlink(gd, x, gd->hsize + y, wp->screen));
+}
+
+/* Callback for mouse_link. */
+static void *
+format_cb_mouse_link(struct format_tree *ft)
+{
+	struct window_pane	*wp;
+	struct grid		*gd;
+	char			*link;
+	u_int			 x, y;
+
+	if (!ft->m.valid)
+		return (NULL);
+	wp = cmd_mouse_pane(&ft->m, NULL, NULL);
+	if (wp == NULL)
+		return (NULL);
+	if (cmd_mouse_at(wp, &ft->m, &x, &y, 0) != 0)
+		return (NULL);
+
+	if (!TAILQ_EMPTY(&wp->modes)) {
+		if (window_pane_mode(wp) == WINDOW_PANE_NO_MODE)
+			return (NULL);
+		link = window_copy_get_hyperlink(wp, x, y);
+		if (link != NULL)
+			return (link);
+		gd = wp->screen->grid;
+	} else {
+		gd = wp->base.grid;
+		link = format_grid_hyperlink(gd, x, gd->hsize + y,
+		    wp->screen);
+		if (link != NULL)
+			return (link);
+	}
+	return (format_grid_link(gd, x, gd->hsize + y));
 }
 
 /* Callback for mouse_line. */
@@ -3985,6 +4020,9 @@ static const struct format_table_entry format_table[] = {
 	},
 	{ "mouse_line", FORMAT_TABLE_STRING,
 	  format_cb_mouse_line
+	},
+	{ "mouse_link", FORMAT_TABLE_STRING,
+	  format_cb_mouse_link
 	},
 	{ "mouse_pane", FORMAT_TABLE_STRING,
 	  format_cb_mouse_pane
@@ -7470,4 +7508,94 @@ format_grid_hyperlink(struct grid *gd, u_int x, u_int y, struct screen* s)
 	if (!hyperlinks_get(s->hyperlinks, gc.link, &uri, NULL, NULL))
 		return (NULL);
 	return (xstrdup(uri));
+}
+
+static int
+format_is_space(const struct grid_cell *gc)
+{
+	return ((gc->flags & GRID_FLAG_TAB) ||
+	    (gc->data.size == 1 && isspace((u_char)*gc->data.data)));
+}
+
+/* Return URL at given coordinates. Caller frees. */
+static char *
+format_grid_link(struct grid *gd, u_int x, u_int y)
+{
+	const struct grid_line	*gl;
+	struct grid_cell	 gc;
+	struct utf8_data	*ud = NULL;
+	u_int			 end;
+	size_t			 size = 0, len;
+	char			*s;
+	int			 found = 0;
+
+	grid_get_cell(gd, x, y, &gc);
+	if (~gc.flags & GRID_FLAG_PADDING && format_is_space(&gc))
+		return (NULL);
+	for (;;) {
+		grid_get_cell(gd, x, y, &gc);
+		if (~gc.flags & GRID_FLAG_PADDING && format_is_space(&gc)) {
+			found = 1;
+			break;
+		}
+
+		if (x == 0) {
+			if (y == 0)
+				break;
+			gl = grid_peek_line(gd, y - 1);
+			if (~gl->flags & GRID_LINE_WRAPPED)
+				break;
+			y--;
+			x = grid_line_length(gd, y);
+			if (x == 0)
+				break;
+		}
+		x--;
+	}
+	for (;;) {
+		if (found) {
+			end = grid_line_length(gd, y);
+			if (end == 0 || x == end - 1) {
+				if (y == gd->hsize + gd->sy - 1)
+					break;
+				gl = grid_peek_line(gd, y);
+				if (~gl->flags & GRID_LINE_WRAPPED)
+					break;
+				y++;
+				x = 0;
+			} else
+				x++;
+		}
+		found = 1;
+
+		grid_get_cell(gd, x, y, &gc);
+		if (gc.flags & GRID_FLAG_PADDING)
+			continue;
+		if (format_is_space(&gc))
+			break;
+
+		ud = xreallocarray(ud, size + 2, sizeof *ud);
+		memcpy(&ud[size++], &gc.data, sizeof *ud);
+	}
+	if (size == 0) {
+		free(ud);
+		return (NULL);
+	}
+	ud[size].size = 0;
+	s = utf8_tocstr(ud);
+	free(ud);
+
+	if (strncmp(s, "http://", 7) != 0 &&
+	    strncmp(s, "https://", 8) != 0) {
+		free(s);
+		return (NULL);
+	}
+	len = strlen(s);
+	while (len > 0 && strchr(".,;:)]}>'\"", s[len - 1]) != NULL)
+		s[--len] = '\0';
+	if (len == 0) {
+		free(s);
+		return (NULL);
+	}
+	return (s);
 }

@@ -7148,6 +7148,20 @@ to copy text and to change window using the status line.
 These take effect if the
 .Ic mouse
 option is turned on.
+.Pp
+Holding Shift while dragging the mouse starts a selection in
+.Nm
+and copies it on release, even if the application in the pane has enabled the
+mouse.
+Holding Control and clicking a hyperlink, or a URL starting with
+.Ql http://
+or
+.Ql https:// ,
+opens it with
+.Ql open
+on macOS or
+.Ql xdg-open
+elsewhere; the click is not passed to the application.
 .Sh FORMATS
 Certain commands accept the
 .Fl F
@@ -7795,6 +7809,7 @@ The following variables are available, where appropriate:
 .It Li "mouse_button_flag" Ta "" Ta "Pane mouse button flag"
 .It Li "mouse_hyperlink" Ta "" Ta "Hyperlink under mouse, if any"
 .It Li "mouse_line" Ta "" Ta "Line under mouse, if any"
+.It Li "mouse_link" Ta "" Ta "Hyperlink or URL under mouse, if any"
 .It Li "mouse_sgr_flag" Ta "" Ta "Pane mouse SGR flag"
 .It Li "mouse_standard_flag" Ta "" Ta "Pane mouse standard flag"
 .It Li "mouse_status_line" Ta "" Ta "Status line on which mouse event took place"
