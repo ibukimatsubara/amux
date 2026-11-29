@@ -27,7 +27,7 @@ LC_ALL=C.UTF-8
 export TERM LANG LC_ALL
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
-UPSTREAM_CONF=$(readlink -f upstream.conf)
+UPSTREAM_CONF=./upstream.conf
 TMUX="$TEST_TMUX -LtestA$$ -f$UPSTREAM_CONF"
 $TMUX kill-server 2>/dev/null
 

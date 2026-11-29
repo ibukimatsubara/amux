@@ -12,7 +12,7 @@ LC_ALL=C.UTF-8
 export PATH TERM LC_ALL
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
-UPSTREAM_CONF=$(readlink -f upstream.conf)
+UPSTREAM_CONF=./upstream.conf
 TMP=$(test_tmpdir) || exit 1
 TMUX="$TEST_TMUX -S$TMP/outer -f$UPSTREAM_CONF"
 TMUX2="$TEST_TMUX -S$TMP/inner -f$UPSTREAM_CONF"

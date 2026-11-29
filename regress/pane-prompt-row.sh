@@ -1,7 +1,7 @@
 #!/bin/sh
 
 # With amux's own defaults (status-position split), a pane prompt is drawn on
-# the pane's bottom row, the row its cursor and mouse clicks use.
+# the pane's bottom row, together with its cursor.
 
 . ./regress-common.inc
 
@@ -11,7 +11,7 @@ export PATH TERM
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
 TMUX="$TEST_TMUX -LtestA$$ -f/dev/null"
-TMUX2="$TEST_TMUX -LtestB$$ -f$(readlink -f upstream.conf)"
+TMUX2="$TEST_TMUX -LtestB$$ -f./upstream.conf"
 
 cleanup()
 {

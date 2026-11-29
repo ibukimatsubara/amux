@@ -20,7 +20,7 @@ LANG=C.UTF-8
 export TERM LC_ALL LANG
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
-UPSTREAM_CONF=$(readlink -f upstream.conf)
+UPSTREAM_CONF=./upstream.conf
 OUT="$TEST_TMUX -LtestA$$ -f$UPSTREAM_CONF"		# outer (host for the client)
 IN="$TEST_TMUX -LtestB$$ -f$UPSTREAM_CONF"		# inner (under test)
 
