@@ -255,6 +255,28 @@ keys Escape
 wait_for '! screen | grep -q "新規チャット"' "the picker did not close on Escape"
 
 cat >"$CONF/settings.json" <<'EOF'
+{"language": "ja", "claude_models": [
+ {"id": "claude-sonnet-4-5-20250929", "name": "Claude Sonnet 4"},
+ {"id": "claude-sonnet-4-20250514", "name": "Claude Sonnet 4"}],
+ "snippets": [
+ {"text": "同じ長い本文が先頭から続きます。これはレビューのための長い共通部分です。 結末 A", "agent": "claude", "model": "claude-sonnet-4-5-20250929", "effort": "high"},
+ {"text": "同じ長い本文が先頭から続きます。これはレビューのための長い共通部分です。 結末 A", "agent": "claude", "model": "claude-sonnet-4-20250514", "effort": "high"}]}
+EOF
+$INNER reload-settings || fail "reload-settings failed"
+$OUTER resize-window -t outer -x 80 || fail "resize-window failed"
+sleep 0.3
+keys Enter
+wait_for 'screen | grep -q "新規チャット"' "Enter does not offer a new chat"
+screen | grep -Eq '同じ長い.*….*結末 A.*claude-sonnet-4-5-20250929.*high' ||
+	fail "the first long snippet with a same-name model does not show its ending and model ID"
+screen | grep -Eq '同じ長い.*….*結末 A.*claude-sonnet-4-20250514.*high' ||
+	fail "the second long snippet with a same-name model does not show its ending and model ID"
+keys Escape
+wait_for '! screen | grep -q "新規チャット"' "the picker did not close on Escape"
+$OUTER resize-window -t outer -x 160 || fail "resize-window failed"
+sleep 0.3
+
+cat >"$CONF/settings.json" <<'EOF'
 {"language": "ja", "snippets": [
  {"text": "同じ長い本文が先頭から続きます。これはレビューのための長い共通部分です。 結末 A", "agent": "codex", "model": "codex-model-a", "effort": "low"},
  {"text": "同じ長い本文が先頭から続きます。これはレビューのための長い共通部分です。 結末 B", "agent": "codex", "model": "codex-model-a", "effort": "low"}]}
