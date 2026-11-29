@@ -727,6 +727,34 @@ todo_menu(struct client *c)
 	todo_dialog_open(c, 0);
 }
 
+/* What a snippet's row shows of the agent, model and effort it starts. */
+static char *
+todo_snippet_settings(const struct todo_snippet *sn)
+{
+	const char	*model, *name;
+	char		*out;
+
+	if (!sn->agent_set)
+		return (NULL);
+	model = NULL;
+	if (sn->model != NULL) {
+		name = todo_agent_model_name(sn->agent, sn->model);
+		model = name != NULL ? name : sn->model;
+	}
+	if (model != NULL && sn->effort != NULL)
+		xasprintf(&out, "  %s · %s · %s",
+		    todo_agent_display_names[sn->agent], model, sn->effort);
+	else if (model != NULL)
+		xasprintf(&out, "  %s · %s",
+		    todo_agent_display_names[sn->agent], model);
+	else if (sn->effort != NULL)
+		xasprintf(&out, "  %s · %s",
+		    todo_agent_display_names[sn->agent], sn->effort);
+	else
+		xasprintf(&out, "  %s", todo_agent_display_names[sn->agent]);
+	return (out);
+}
+
 /*
  * Enter with snippets: the card's conversation, or a new chat if it has none,
  * then each snippet.
@@ -741,6 +769,7 @@ todo_snippet_dialog(struct client *c)
 	struct session			*sp;
 	struct todo_snippet		*sn;
 	char				**items = NULL, *title, *item, *label;
+	char				*settings;
 	int64_t				 project_id;
 	u_int				 n = 0, i;
 
@@ -758,11 +787,17 @@ todo_snippet_dialog(struct client *c)
 		sn = &todo_settings.snippets[i];
 		/* A row starting with - could not be chosen. */
 		label = todo_snippet_label(sn->text);
+		settings = todo_snippet_settings(sn);
 		if (*label == '-') {
-			xasprintf(&item, " %s", label);
+			xasprintf(&item, " %s%s", label,
+			    settings != NULL ? settings : "");
+			free(label);
+		} else if (settings != NULL) {
+			xasprintf(&item, "%s%s", label, settings);
 			free(label);
 		} else
 			item = label;
+		free(settings);
 		todo_dialog_add_row(&items, &rows, &n, item,
 		    TODO_DIALOG_SNIPPET);
 		rows[n - 1].text = xstrdup(sn->text);

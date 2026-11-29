@@ -139,10 +139,12 @@ struct todo_settings_choice {
 	struct client	*c;
 	enum todo_settings_target target;
 	u_int		 index;
+	u_int		 nsnippets;	/* the snippets when the list opened */
 	int		 is_agent;
 	int		 is_effort;
 	char		*name;	/* the schedule's name when the list opened */
 	char		*text;	/* the snippet's text when the list opened */
+	char		*model;	/* the target's model when an effort list opened */
 	enum todo_agent	 agent;	/* the agent when a model list opened */
 	char		*value;	/* the chosen agent, model or effort, NULL for 既定 */
 	char		**values;
@@ -2264,7 +2266,17 @@ todo_settings_choice_free(struct todo_settings_choice *ch)
 	free(ch->value);
 	free(ch->name);
 	free(ch->text);
+	free(ch->model);
 	free(ch);
+}
+
+/* Whether two models are the same, NULL included. */
+static int
+todo_settings_same_model(const char *a, const char *b)
+{
+	if (a == NULL || b == NULL)
+		return (a == b);
+	return (strcmp(a, b) == 0);
 }
 
 /* Choose the agent or model on a later turn, after the menu has closed. */
@@ -2283,14 +2295,19 @@ todo_settings_choice_apply(__unused struct cmdq_item *item, void *data)
 			free(trigger);
 			if (ch->name != NULL && strcmp(name, ch->name) == 0 &&
 			    (ch->is_agent ||
-			    schedule_agent(ch->index) == ch->agent))
+			    schedule_agent(ch->index) == ch->agent) &&
+			    (!ch->is_effort || todo_settings_same_model(ch->model,
+			    todo_settings_model(ch->target, ch->index))))
 				ok = 1;
 		}
-	} else if (ch->index < todo_settings.nsnippets) {
+	} else if (ch->index < todo_settings.nsnippets &&
+	    ch->nsnippets == todo_settings.nsnippets) {
 		sn = &todo_settings.snippets[ch->index];
 		if (ch->text != NULL && strcmp(sn->text, ch->text) == 0) {
-			if (ch->is_agent || (sn->agent_set &&
-			    sn->agent == ch->agent))
+			if ((ch->is_agent || (sn->agent_set &&
+			    sn->agent == ch->agent)) &&
+			    (!ch->is_effort || todo_settings_same_model(ch->model,
+			    todo_settings_model(ch->target, ch->index))))
 				ok = 1;
 		}
 	}
@@ -2392,9 +2409,10 @@ todo_settings_open_agent(struct client *c, enum todo_settings_target target,
 	ch->target = target;
 	ch->index = index;
 	ch->is_agent = 1;
-	if (snippet)
+	if (snippet) {
+		ch->nsnippets = todo_settings.nsnippets;
 		ch->text = xstrdup(todo_settings.snippets[index].text);
-	else
+	} else
 		ch->name = todo_settings_schedule_name(index);
 	ch->values = values;
 	ch->n = n;
@@ -2452,9 +2470,10 @@ todo_settings_open_model(struct client *c, enum todo_settings_target target,
 	c->references++;
 	ch->target = target;
 	ch->index = index;
-	if (snippet)
+	if (snippet) {
+		ch->nsnippets = todo_settings.nsnippets;
 		ch->text = xstrdup(todo_settings.snippets[index].text);
-	else
+	} else
 		ch->name = todo_settings_schedule_name(index);
 	ch->agent = agent;
 	ch->values = values;
@@ -2472,7 +2491,7 @@ todo_settings_open_effort(struct client *c, enum todo_settings_target target,
 {
 	struct todo_settings_choice	*ch;
 	const char			**levels;
-	const char			*current;
+	const char			*current, *model;
 	char				**items, **values;
 	u_int				 count, n, i;
 	enum todo_agent			 agent = todo_settings_agent(target, index);
@@ -2484,9 +2503,9 @@ todo_settings_open_effort(struct client *c, enum todo_settings_target target,
 	if (snippet && (index >= todo_settings.nsnippets ||
 	    !todo_settings.snippets[index].agent_set))
 		return;
+	model = todo_settings_model(target, index);
 	current = todo_settings_effort(target, index);
-	count = todo_agent_efforts(agent, todo_settings_model(target, index),
-	    &levels);
+	count = todo_agent_efforts(agent, model, &levels);
 	n = count + 1;
 	items = xcalloc(n, sizeof *items);
 	values = xcalloc(n, sizeof *values);
@@ -2510,10 +2529,13 @@ todo_settings_open_effort(struct client *c, enum todo_settings_target target,
 	ch->target = target;
 	ch->index = index;
 	ch->is_effort = 1;
-	if (snippet)
+	if (snippet) {
+		ch->nsnippets = todo_settings.nsnippets;
 		ch->text = xstrdup(todo_settings.snippets[index].text);
-	else
+	} else
 		ch->name = todo_settings_schedule_name(index);
+	if (model != NULL)
+		ch->model = xstrdup(model);
 	ch->agent = agent;
 	ch->values = values;
 	ch->n = n;
