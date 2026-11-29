@@ -133,13 +133,11 @@ wait_for 'header | grep -q "判断 1件 $LISTEN *$"' \
 	"one waiting decision is not on the right of the header"
 header | grep -q "^ *amux v[0-9]" || fail "the app name moved off the left"
 
-# Shorten the name if that makes room for both the count and address.
-$OUTER resize-window -t outer -x 35 || exit 1
+$OUTER resize-window -t outer -x $((${#LISTEN} + 20)) || exit 1
 wait_for 'header | grep -q "^ *amux  *判断 1件 $LISTEN *$"' \
 	"the address is missing even though it fits with the short name"
 
-# Too narrow even with the short name: keep the count and omit the address.
-$OUTER resize-window -t outer -x 28 || exit 1
+$OUTER resize-window -t outer -x $((${#LISTEN} + 13)) || exit 1
 wait_for 'header | grep -q "^ *amux v[0-9.]*  *判断 1件 *$"' \
 	"a narrow header does not keep the count apart from the app name"
 $OUTER resize-window -t outer -x 120 || exit 1
