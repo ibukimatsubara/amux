@@ -21,7 +21,7 @@ with tempfile.TemporaryDirectory(dir=os.environ["HOME"]) as tmp:
     result = subprocess.run(
         ["make", "-f", "Makefile", "TESTS=" + str(fixture), "LOGDIR=" + str(work / "logs")],
         stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
+        stderr=subprocess.PIPE,
         text=True,
     )
     if result.returncode == 0:
