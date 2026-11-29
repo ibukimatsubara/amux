@@ -275,7 +275,7 @@ EOF
 $INNER reload-settings || fail "reload-settings failed"
 keys , j j j
 wait_for 'screen | grep -q "同じ"' "スニペット does not list the same snippets"
-keys l j j Enter
+keys l j j j Enter
 wait_for 'screen | grep -q "Antigravity CLI"' "the second snippet's agent list does not open"
 keys Codex Enter
 wait_for '[ "$(snippet 1)" = "{\"agent\": \"codex\", \"text\": \"同じ\"}" ]' \
