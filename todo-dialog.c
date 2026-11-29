@@ -44,7 +44,6 @@ enum todo_dialog_type {
 	TODO_DIALOG_STATE,
 	TODO_DIALOG_DEFER,
 	TODO_DIALOG_MOVE,
-	TODO_DIALOG_OPEN,
 	TODO_DIALOG_SNIPPET
 };
 
@@ -478,7 +477,6 @@ todo_dialog_run(struct cmdq_item *item, void *data)
 	struct todo_dialog_data	*dd = data;
 	struct todo_dialog_row	*row = &dd->rows[dd->chosen];
 	struct client		*c = dd->c;
-	struct winlink		*wl;
 	struct todo_card	 card;
 	struct todo		*t;
 	struct github_card	 gc = { 0 };
@@ -515,13 +513,6 @@ todo_dialog_run(struct cmdq_item *item, void *data)
 			break;
 		case TODO_DIALOG_MOVE:
 			todo_move_project(c, &card, row->project_id);
-			break;
-		case TODO_DIALOG_OPEN:
-			wl = todo_dialog_agent_window(sp, &card, &gc);
-			if (wl != NULL)
-				todo_enter_card(c, sp, wl);
-			else
-				todo_new(c, item, 0);
 			break;
 		case TODO_DIALOG_SNIPPET:
 			todo_dialog_snippet(c, item, sp, &card, row->text);
@@ -763,7 +754,7 @@ todo_snippet_dialog(struct client *c)
 	else
 		xasprintf(&title, "#%lld %s", (long long)gc.number, gc.title);
 	todo_dialog_add_row(&items, &rows, &n,
-	    xstrdup(tr(MSG_DIALOG_NEW_CHAT)), TODO_DIALOG_OPEN);
+	    xstrdup(tr(MSG_DIALOG_NEW_CHAT)), TODO_DIALOG_NEW);
 	for (i = 0; i < todo_settings.nsnippets; i++) {
 		text = todo_settings.snippets[i];
 		/* A row starting with - could not be chosen. */
