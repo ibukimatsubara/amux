@@ -138,25 +138,33 @@ while True:
     threading.Thread(target=serve, args=(c,), daemon=True).start()
 EOF
 
-# A stand-in for amux-decide that writes down each line amux sends it.
+# A stand-in for amux-decide that writes down each notify amux sends it. The
+# watch amux keeps open for the header row (#20) is left open and not written.
 cat >"$DIR/fake-decide.py" <<'EOF'
-import socket, sys
+import socket, sys, threading
 path, log = sys.argv[1:3]
 srv = socket.socket(socket.AF_UNIX)
 srv.bind(path)
 srv.listen()
-while True:
-    c, _ = srv.accept()
+lock = threading.Lock()
+watches = []
+def serve(c):
     data = b""
     while True:
         chunk = c.recv(65536)
         if not chunk:
             break
         data += chunk
+        if b'"op":"watch"' in data:
+            watches.append(c)
+            return
     c.close()
     if data:
-        with open(log, "ab") as f:
+        with lock, open(log, "ab") as f:
             f.write(data)
+while True:
+    c, _ = srv.accept()
+    threading.Thread(target=serve, args=(c,), daemon=True).start()
 EOF
 
 cat >"$HOME/.config/amux/schedules.json" <<'EOF'

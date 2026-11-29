@@ -490,3 +490,62 @@ fn a_post_that_is_not_json_is_refused() {
     assert_eq!(status, 415);
     assert_eq!(env.decision(id)["state"], "ai");
 }
+
+struct Watch {
+    lines: BufReader<UnixStream>,
+}
+
+impl Watch {
+    fn next(&mut self) -> Value {
+        let mut line = String::new();
+        assert!(self.lines.read_line(&mut line).unwrap() > 0, "watch closed");
+        serde_json::from_str(&line).expect("watch sends JSON lines")
+    }
+}
+
+fn watch(env: &Env) -> Watch {
+    let mut s = UnixStream::connect(env.socket()).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    s.write_all(b"{\"op\":\"watch\"}\n").unwrap();
+    Watch { lines: BufReader::new(s) }
+}
+
+#[test]
+fn a_watcher_hears_how_many_cards_wait_for_the_human_and_where_to_answer() {
+    let env = Env::new("watch", &[]);
+    env.set_panes(&["%12"]);
+    let _server = env.start();
+    let listen = format!("127.0.0.1:{}", env.port);
+    let waiting = env.ask_id("%12", CARD);
+    env.http("POST", &format!("/api/decisions/{waiting}/human"), Some(&json!({})));
+
+    let mut w = watch(&env);
+    assert_eq!(w.next(), json!({"human": 1, "listen": listen}), "the count is sent at once");
+
+    let second = env.ask_id("%12", CARD);
+    env.http("POST", &format!("/api/decisions/{second}/human"), Some(&json!({})));
+    assert_eq!(w.next(), json!({"human": 2, "listen": listen}));
+
+    env.http("POST", &format!("/api/decisions/{waiting}/answer"), Some(&json!({"option": "A案", "by": "human"})));
+    assert_eq!(w.next(), json!({"human": 1, "listen": listen}));
+
+    let mut other = watch(&env);
+    assert_eq!(other.next(), json!({"human": 1, "listen": listen}));
+    env.http("POST", &format!("/api/decisions/{second}/answer"), Some(&json!({"option": "B案", "by": "muse"})));
+    assert_eq!(w.next(), json!({"human": 0, "listen": listen}));
+    assert_eq!(other.next(), json!({"human": 0, "listen": listen}));
+}
+
+#[test]
+fn a_watcher_that_went_away_does_not_stop_the_others() {
+    let env = Env::new("watch-gone", &[]);
+    let _server = env.start();
+    let listen = format!("127.0.0.1:{}", env.port);
+    let gone = watch(&env);
+    let mut w = watch(&env);
+    assert_eq!(w.next(), json!({"human": 0, "listen": listen}));
+    drop(gone);
+    let id = env.ask_id("%12", CARD);
+    env.http("POST", &format!("/api/decisions/{id}/human"), Some(&json!({})));
+    assert_eq!(w.next(), json!({"human": 1, "listen": listen}));
+}
