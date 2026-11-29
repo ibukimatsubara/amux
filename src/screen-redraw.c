@@ -1956,18 +1956,47 @@ redraw_make_pane_prompt(struct window_pane *wp, struct screen *screen)
 	screen_write_stop(&ctx);
 }
 
-/* Draw a pane's prompt over its content. */
+/* Draw part of a pane's prompt over a scene span. */
+static void
+redraw_draw_pane_prompt_span(struct redraw_draw_ctx *dctx,
+    struct redraw_span *span, u_int y)
+{
+	struct redraw_scene	*scene = dctx->scene;
+	struct window_pane	*wp = span->data.p.wp;
+	struct tty		*tty = &scene->c->tty;
+	struct screen		 screen;
+	u_int			 px = span->data.p.px, width, prompt_y;
+	u_int			 x = dctx->side_left + span->x;
+
+	if (wp->prompt == NULL || wp->sx == 0 || wp->sy == 0)
+		return;
+	if (dctx->flags & REDRAW_STATUS_TOP)
+		prompt_y = 0;
+	else
+		prompt_y = wp->sy - 1;
+	if (span->data.p.py != prompt_y)
+		return;
+	redraw_make_pane_prompt(wp, &screen);
+	if (px < screen_size_x(&screen)) {
+		width = span->width;
+		if (width > screen_size_x(&screen) - px)
+			width = screen_size_x(&screen) - px;
+#ifdef ENABLE_IMAGES
+		image_redraw_start(tty, x, y, width, 1);
+#endif
+		tty_draw_line(tty, &screen, px, 0, width, x, y, NULL);
+	}
+	screen_free(&screen);
+}
+
+/* Draw a pane's prompt over its content, clipped to its scene spans. */
 static void
 redraw_draw_pane_prompt(struct redraw_draw_ctx *dctx, struct window_pane *wp)
 {
 	struct redraw_scene	*scene = dctx->scene;
-	struct client		*c = scene->c;
-	struct tty		*tty = &c->tty;
-	struct screen		 screen;
-	int			 ox = scene->ox, oy = scene->oy;
-	int			 sx = scene->sx, sy = scene->sy;
-	int			 line, cy, px, offset, width, wy;
-	u_int			 side_left = dctx->side_left;
+	struct redraw_span	*span;
+	int			 oy = scene->oy, sy = scene->sy;
+	int			 line, cy, wy;
 
 	if (wp->prompt == NULL || wp->sx == 0 || wp->sy == 0)
 		return;
@@ -1984,25 +2013,10 @@ redraw_draw_pane_prompt(struct redraw_draw_ctx *dctx, struct window_pane *wp)
 	else
 		cy = line;
 
-	if (wp->xoff + (int)wp->sx <= ox || wp->xoff >= ox + sx)
-		return;
-	if (wp->xoff < ox) {
-		offset = ox - wp->xoff;
-		px = 0;
-	} else {
-		offset = 0;
-		px = wp->xoff - ox;
+	TAILQ_FOREACH(span, &scene->lines[line].spans[REDRAW_SPAN_PANE], entry) {
+		if (span->data.p.wp == wp)
+			redraw_draw_pane_prompt_span(dctx, span, cy);
 	}
-	width = wp->sx - offset;
-	if (px + width > sx)
-		width = sx - px;
-
-#ifdef ENABLE_IMAGES
-	image_redraw_start(tty, side_left + px, cy, width, 1);
-#endif
-	redraw_make_pane_prompt(wp, &screen);
-	tty_draw_line(tty, &screen, offset, 0, width, side_left + px, cy, NULL);
-	screen_free(&screen);
 }
 
 /* Draw scene to client. */
@@ -2275,39 +2289,6 @@ redraw_damage_refresh_status(struct redraw_draw_ctx *dctx,
 	}
 }
 
-/* Draw a pane's prompt over a damaged span. */
-static void
-redraw_damage_draw_pane_prompt(struct redraw_draw_ctx *dctx,
-    struct redraw_span *span, u_int y)
-{
-	struct redraw_scene	*scene = dctx->scene;
-	struct window_pane	*wp = span->data.p.wp;
-	struct tty		*tty = &scene->c->tty;
-	struct screen		 screen;
-	u_int			 px = span->data.p.px, width, prompt_y;
-	u_int			 x = dctx->side_left + span->x;
-
-	if (wp->prompt == NULL || wp->sx == 0 || wp->sy == 0)
-		return;
-	if (dctx->flags & REDRAW_STATUS_TOP)
-		prompt_y = 0;
-	else
-		prompt_y = wp->sy - 1;
-	if (span->data.p.py != prompt_y)
-		return;
-	redraw_make_pane_prompt(wp, &screen);
-	if (px < screen_size_x(&screen)) {
-		width = span->width;
-		if (width > screen_size_x(&screen) - px)
-			width = screen_size_x(&screen) - px;
-#ifdef ENABLE_IMAGES
-		image_redraw_start(tty, x, y, width, 1);
-#endif
-		tty_draw_line(tty, &screen, px, 0, width, x, y, NULL);
-	}
-	screen_free(&screen);
-}
-
 /* Draw the spans intersecting a damaged rectangle. */
 static void
 redraw_draw_damage_rectangle(struct redraw_draw_ctx *dctx, u_int x, u_int y,
@@ -2396,7 +2377,7 @@ redraw_draw_damage_rectangle(struct redraw_draw_ctx *dctx, u_int x, u_int y,
 				continue;
 			if (span->x + span->width <= x)
 				continue;
-			redraw_damage_draw_pane_prompt(dctx, span, cy);
+			redraw_draw_pane_prompt_span(dctx, span, cy);
 		}
 		spans = &line->spans[REDRAW_SPAN_STATUS];
 		TAILQ_FOREACH(span, spans, entry) {
