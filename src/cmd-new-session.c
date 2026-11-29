@@ -315,7 +315,8 @@ cmd_new_session_exec(struct cmd *self, struct cmdq_item *item)
 	sc.idx = -1;
 	sc.cwd = args_get(args, 'c');
 
-	sc.flags = 0;
+	/* The session environment above already follows -e and -E. */
+	sc.flags = SPAWN_SESSIONENV;
 
 	if (spawn_window(&sc, &cause) == NULL) {
 		session_destroy(s, 0, __func__);
