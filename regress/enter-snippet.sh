@@ -133,6 +133,40 @@ screen | grep -q "新規チャット" && fail "Enter showed the dialog with no s
 keys C-]
 keys j
 
+# With no snippets, スニペット says so and how to add one (#15). The keys and
+# how a snippet is used on the board stay shown once there is one, and the
+# empty line comes back when the last one is removed.
+keys ,
+wait_for 'screen | grep -q "スニペット"' "the settings screen has no スニペット"
+keys j j j
+wait_for 'screen | grep -q "スニペットはまだありません。a で追加します。"' \
+	"スニペット does not say there are none"
+screen | grep -q "a 追加   Enter 直す   d 消す" ||
+	fail "スニペット does not show its keys"
+screen | grep -q "看板のカードで Enter を押すと" ||
+	fail "スニペット does not say how to use a snippet"
+keys a
+wait_for 'screen | grep -q "スニペット:"' "a does not ask for the first snippet"
+keys -l "最初の一件"
+keys Enter
+wait_for '[ "$(snippets)" = "最初の一件" ]' \
+	"a did not save the first snippet: $(snippets)"
+wait_for 'screen | grep -q "最初の一件"' "スニペット does not list the first snippet"
+screen | grep -q "スニペットはまだありません" &&
+	fail "スニペット still says there are none"
+screen | grep -q "a 追加   Enter 直す   d 消す" ||
+	fail "スニペット hides its keys once there is a snippet"
+screen | grep -q "看板のカードで Enter を押すと" ||
+	fail "スニペット hides how to use a snippet once there is one"
+keys l d
+wait_for '[ -z "$(snippets)" ]' "d did not remove the snippet: $(snippets)"
+wait_for 'screen | grep -q "スニペットはまだありません"' \
+	"スニペット does not say there are none after the last one is removed"
+keys d Enter
+[ -z "$(snippets)" ] || fail "a key on the guide changed the snippets: $(snippets)"
+keys Escape
+wait_for 'screen | grep -q "承認済み"' "Escape did not go back to the board"
+
 printf '{"language": "ja", "snippets": ["実装して PR 出しておいて", "レビューして"]}\n' \
 	>"$CONF/settings.json"
 $INNER reload-settings || fail "reload-settings failed"
