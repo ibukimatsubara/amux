@@ -4,12 +4,13 @@
 #
 # - An application's OSC 52 copy reaches the clipboard (set-clipboard on).
 # - Shift+drag selects and copies with amux even when the application has
-#   the mouse.
+#   the mouse, and the application gets none of it.
 # - Ctrl+click opens the link under the mouse (OSC 8 or plain URL, including
 #   one wrapped over two rows) and is not passed to the application. What the
 #   opener prints does not cover the pane, so later clicks still work.
 # - A URL ends at a space (also a full-width one or one left at the end of a
-#   wrapped row) and keeps a closing bracket that has its opening one.
+#   wrapped row, or after a wide character moved to the next row), keeps a
+#   closing bracket that has its opening one and a trailing ! or ?.
 # - Open in the pane menu passes the URL unchanged to the opener.
 # - Applications cannot read the clipboard by default (get-clipboard off).
 #
@@ -72,15 +73,18 @@ printf '%38shttps://example.com/a suffix\r\n'
 printf 'https://example.com/b\343\200\200x\r\n'
 printf '(https://example.com/Go_(game)), (https://example.com/c).\r\n'
 printf 'https://example.com/q?a=1&b=2;c\r\n'
+printf 'https://example.com/Hello!\r\n'
+printf '\343\200\200https://example.com/space\r\n'
+printf '%39shttps://example.com/\346\227\245\346\234\254\r\n'
 printf '\033[?1002h\033[?1006h'
 exec cat >$TMP/app.in
 EOF
 
-$TMUX new-session -d -s t -x 60 -y 12 "sh $TMP/app.sh" || fail "no session"
+$TMUX new-session -d -s t -x 60 -y 16 "sh $TMP/app.sh" || fail "no session"
 $TMUX set -g status off
 $TMUX set -g side-status off
 $TMUX set -g mouse on
-$TMUX2 new-session -d -x 60 -y 12 "$TMUX attach -t t" || fail "no outer"
+$TMUX2 new-session -d -x 60 -y 16 "$TMUX attach -t t" || fail "no outer"
 $TMUX2 set -g status off
 OUTER=$($TMUX2 list-panes -F '#{pane_id}' | head -1)
 sleep 1
@@ -99,6 +103,8 @@ mouse 4 10 1 m
 sleep 0.5
 [ "$($TMUX show-buffer 2>/dev/null)" = SHIFTTEXT ] ||
 	fail "Shift+drag did not copy: '$($TMUX show-buffer 2>/dev/null)'"
+[ -s "$TMP/app.in" ] &&
+	fail "Shift+drag reached the application: $(od -c "$TMP/app.in")"
 
 : >"$TMP/app.in"
 mouse 16 10 2
@@ -117,6 +123,12 @@ mouse 16 5 9
 mouse 16 5 9 m
 mouse 16 40 9
 mouse 16 40 9 m
+mouse 16 20 11
+mouse 16 20 11 m
+mouse 16 50 13
+mouse 16 50 13 m
+mouse 16 2 14
+mouse 16 2 14 m
 sleep 1
 cat >"$TMP/expected" <<EOF
 https://example.com/plain
@@ -127,6 +139,9 @@ https://example.com/a
 https://example.com/b
 https://example.com/Go_(game)
 https://example.com/c
+https://example.com/Hello!
+https://example.com/日本
+https://example.com/日本
 EOF
 cmp -s "$TMP/expected" "$TMP/opened" ||
 	fail "Ctrl+click opened: $(cat "$TMP/opened" 2>/dev/null)"
@@ -135,7 +150,7 @@ cmp -s "$TMP/expected" "$TMP/opened" ||
 [ -s "$TMP/app.in" ] &&
 	fail "Ctrl+click on a link reached the application"
 
-for at in "4 2" "3 12" "3 7"; do
+for at in "4 2" "3 16" "3 7" "2 12"; do
 	: >"$TMP/app.in"
 	mouse 16 $at
 	mouse 16 $at m
