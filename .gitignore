@@ -13,7 +13,7 @@ Makefile.in
 aclocal.m4
 autom4te.cache/
 bench/logs/
-src/cmd-parse.c
+cmd-parse.c
 src/compat/.dirstamp
 config.log
 config.status
