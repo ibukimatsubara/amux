@@ -98,6 +98,7 @@ static const char *todo_messages[MSG_COUNT][LANG_COUNT] = {
 	[MSG_SET_THEME]			= { "Theme", "テーマ" },
 	[MSG_SET_WIDTH]			= { "Board width", "TODO 欄の幅" },
 	[MSG_SET_AGENT]			= { "Default agent", "既定のエージェント" },
+	[MSG_SET_AGENT_MODEL]		= { "  Model", "  モデル" },
 	[MSG_SET_LANGUAGE]		= { "Language", "言語" },
 	[MSG_SET_DONE_HOURS]		= { "Hide done after", "完了を隠すまで" },
 	[MSG_SET_NEVER]			= { "Never", "隠さない" },
