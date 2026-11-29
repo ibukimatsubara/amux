@@ -1193,16 +1193,14 @@ char *
 todo_header(struct client *c)
 {
 	struct evbuffer	*buffer;
-	const char	*name = "amux v0.1.0", *listen;
-	char		*label, *out;
-	u_int		 waiting, width;
+	const char	*name = "amux v0.1.0", *short_name = "amux";
+	const char	*shown = name, *listen;
+	char		*label = NULL, *out;
+	u_int		 waiting, right;
+	int		 address = 0;
 
-	buffer = evbuffer_new();
-	if (buffer == NULL)
-		fatalx("out of memory");
-	evbuffer_add_printf(buffer, "#[fg=%s]%s#[default]",
-	    todo_colour(TODO_ROLE_TEXT_DIM), name);
-	if ((waiting = server_decide_waiting()) != 0) {
+	waiting = server_decide_waiting();
+	if (waiting != 0) {
 		listen = server_decide_listen();
 		if (listen == NULL)
 			listen = "";
@@ -1214,6 +1212,22 @@ todo_header(struct client *c)
 #ifdef __GNUC__
 #pragma GCC diagnostic pop
 #endif
+		right = 1 + utf8_cstrwidth(label) + 1 +
+		    utf8_cstrwidth(listen);
+		if (c == NULL || utf8_cstrwidth(name) + right <= c->tty.sx) {
+			address = 1;
+		} else if (utf8_cstrwidth(short_name) + right <= c->tty.sx) {
+			shown = short_name;
+			address = 1;
+		}
+	}
+
+	buffer = evbuffer_new();
+	if (buffer == NULL)
+		fatalx("out of memory");
+	evbuffer_add_printf(buffer, "#[fg=%s]%s#[default]",
+	    todo_colour(TODO_ROLE_TEXT_DIM), shown);
+	if (waiting != 0) {
 		evbuffer_add(buffer, "#[align=right]",
 		    strlen("#[align=right]"));
 		todo_add_fg(buffer, TODO_ROLE_ATTENTION);
@@ -1222,9 +1236,7 @@ todo_header(struct client *c)
 		 * format_draw_none cuts the right part from its start, so a
 		 * narrow header would lose the count and keep the address.
 		 */
-		width = utf8_cstrwidth(name) + 1 + utf8_cstrwidth(label) + 1 +
-		    utf8_cstrwidth(listen);
-		if (c == NULL || width <= c->tty.sx) {
+		if (address) {
 			todo_add_fg(buffer, TODO_ROLE_TEXT_DIM);
 			evbuffer_add(buffer, " ", 1);
 			todo_add_escaped(buffer, listen);
