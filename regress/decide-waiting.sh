@@ -133,6 +133,14 @@ wait_for 'header | grep -q "判断 1件 $LISTEN *$"' \
 	"one waiting decision is not on the right of the header"
 header | grep -q "^ *amux v[0-9]" || fail "the app name moved off the left"
 
+# Too narrow for the address: the count stays and the address goes.
+$OUTER resize-window -t outer -x 30 || exit 1
+wait_for 'header | grep -q "^ *amux v[0-9.]*  *判断 1件 *$"' \
+	"a narrow header does not keep the count apart from the app name"
+$OUTER resize-window -t outer -x 120 || exit 1
+wait_for 'header | grep -q "判断 1件 $LISTEN *$"' \
+	"the address did not come back on a wide header"
+
 TWO=$(waiting)
 wait_for 'header | grep -q "判断 2件 $LISTEN *$"' "the count did not go to 2"
 
