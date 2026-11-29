@@ -125,6 +125,7 @@ enum todo_message {
 	MSG_SET_THEME,
 	MSG_SET_WIDTH,
 	MSG_SET_AGENT,
+	MSG_SET_AGENT_MODEL,
 	MSG_SET_LANGUAGE,
 	MSG_SET_DONE_HOURS,
 	MSG_SET_NEVER,
@@ -431,6 +432,8 @@ struct todo_settings {
 	u_int		width_percent;
 	u_int		title_lines;
 	enum todo_agent	agent;
+	char		*model;	/* the agent's model, NULL for its own */
+	char		*effort;	/* the agent's effort, NULL for its own */
 	char		*theme;	/* NULL is the terminal theme */
 	enum todo_language language;
 	u_int		done_hours;	/* 0: never hide by time */

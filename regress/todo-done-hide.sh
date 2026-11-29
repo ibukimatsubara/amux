@@ -186,7 +186,7 @@ screen | grep "完了を隠すまで" | grep -q "6時間" ||
 	fail "表示 does not show the hours row at 6時間"
 screen | grep "完了を出す数" | grep -q "10件" ||
 	fail "表示 does not show the limit row at 10件"
-keys l j j j Enter
+keys l j j j j j Enter
 wait_for 'screen | grep "完了を隠すまで" | grep -q "12時間"' \
 	"Enter does not move the hours to 12時間"
 wait_for '[ "$(jq_ "$CONF/settings.json" "j.get(\"todo_done_hours\")")" = 12 ]' \

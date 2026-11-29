@@ -1673,7 +1673,8 @@ todo_spawn_card(struct session *sp, struct client *c, struct cmdq_item *item,
     struct todo_card *card, int shell)
 {
 	return (todo_spawn_card_common(sp, c, item, card, shell,
-	    todo_settings.agent, NULL, NULL, NULL, NULL, sp != c->session));
+	    todo_settings.agent, NULL, todo_settings.model,
+	    todo_settings.effort, NULL, sp != c->session));
 }
 
 struct winlink *
@@ -1681,7 +1682,8 @@ todo_spawn_card_agent(struct session *sp, struct client *c,
     struct cmdq_item *item, struct todo_card *card, enum todo_agent agent)
 {
 	return (todo_spawn_card_common(sp, c, item, card, 0, agent,
-	    NULL, NULL, NULL, NULL, sp != c->session));
+	    NULL, todo_settings.model, todo_settings.effort, NULL,
+	    sp != c->session));
 }
 
 /* Open a card's conversation again after the amux server restarted. */
