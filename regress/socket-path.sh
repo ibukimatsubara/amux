@@ -18,7 +18,6 @@ DEFAULT="$(cd /tmp && pwd -P)/amux-$(id -u)/$L"
 
 cleanup()
 {
-	stop_server "$TEST_TMUX" -S "$TMP/amux-$(id -u)/$L" || exit 1
 	rm -rf "$TMP"
 }
 trap cleanup 0 1 15
@@ -27,29 +26,25 @@ trap cleanup 0 1 15
 check_path()
 {
 	expected=$1; shift
-	env "$@" "$TEST_TMUX" -L"$L" -f/dev/null new -d 'sleep 60' || exit 1
-	actual=$(env "$@" "$TEST_TMUX" -L"$L" display -p '#{socket_path}')
-	stop_server "$TEST_TMUX" -S "$actual" || exit 1
-	[ "$actual" = "$expected" ] || exit 1
+	if actual=$(env "$@" "$TEST_TMUX" -N -L"$L" -f/dev/null \
+	    display-message -p '#{socket_path}' 2>&1); then
+		exit 1
+	fi
+	[ "$actual" = "error connecting to $expected (No such file or directory)" ] || exit 1
 }
 
 # check_error expected env...
 check_error()
 {
 	expected=$1; shift
-	if actual=$(env "$@" "$TEST_TMUX" -L"$L" -f/dev/null new -d \
-	    'sleep 60' 2>&1); then
-		env "$@" "$TEST_TMUX" -L"$L" kill-server
+	if actual=$(env "$@" "$TEST_TMUX" -N -L"$L" -f/dev/null \
+	    display-message -p '#{socket_path}' 2>&1); then
 		exit 1
 	fi
 	[ "$actual" = "$expected" ] || exit 1
 }
 
-if actual=$(env TMUX_TMPDIR= "$TEST_TMUX" -N -L"$L" -f/dev/null \
-    display-message -p '#{socket_path}' 2>&1); then
-	exit 1
-fi
-[ "$actual" = "error connecting to $DEFAULT (No such file or directory)" ] || exit 1
+check_path "$DEFAULT" TMUX_TMPDIR=
 check_path "$TMP/amux-$(id -u)/$L" TMUX_TMPDIR="$TMP"
 
 check_error "socket directory tmp is not an absolute path" TMUX_TMPDIR=tmp
