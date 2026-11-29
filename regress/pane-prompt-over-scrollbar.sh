@@ -71,6 +71,22 @@ for mode in auto-hide modal; do
 	$OUTER pipe-pane -t outer:0.0 || exit 1
 	$OUTER send-keys -t outer:0.0 Escape || exit 1
 	wait_until prompt_closed || fail "$mode: prompt did not close"
+	$INNER command-prompt -b -P -p '中' -I Z -t "$CLIENT" || exit 1
+	wait_for_text Z bottom_row || fail "$mode: wide prompt input not displayed: $(bottom_row)"
+	case $(bottom_row) in
+		'中 Z'*) ;;
+		*) fail "$mode: wide prompt hidden by scrollbar: $(bottom_row)" ;;
+	esac
+	$OUTER pipe-pane -O -t outer:0.0 "cat >'$DIR/redraw-wide-$mode'" || exit 1
+	$INNER refresh-client -t "$CLIENT" || exit 1
+	wait_for_text Z cat "$DIR/redraw-wide-$mode" || fail "$mode: wide redraw output not received"
+	case $(bottom_row) in
+		'中 Z'*) ;;
+		*) fail "$mode: wide prompt hidden after redraw: $(bottom_row)" ;;
+	esac
+	$OUTER pipe-pane -t outer:0.0 || exit 1
+	$OUTER send-keys -t outer:0.0 Escape || exit 1
+	wait_until prompt_closed || fail "$mode: wide prompt did not close"
 	$INNER send-keys -X cancel || exit 1
 	echo "$mode: prompt visible before and after redraw"
 done
