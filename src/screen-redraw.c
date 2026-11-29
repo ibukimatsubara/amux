@@ -1962,11 +1962,27 @@ redraw_draw_pane_prompt_span(struct redraw_draw_ctx *dctx,
     struct redraw_span *span, u_int y)
 {
 	struct redraw_scene	*scene = dctx->scene;
-	struct window_pane	*wp = span->data.p.wp;
+	struct window_pane	*wp;
 	struct tty		*tty = &scene->c->tty;
 	struct screen		 screen;
-	u_int			 px = span->data.p.px, width, prompt_y;
+	u_int			 px, py, width, prompt_y;
 	u_int			 x = dctx->side_left + span->x;
+	int			 wx;
+
+	if (span->data.type == REDRAW_SPAN_PANE) {
+		wp = span->data.p.wp;
+		px = span->data.p.px;
+		py = span->data.p.py;
+	} else if (span->data.type == REDRAW_SPAN_SCROLLBAR &&
+	    span->data.sb.flags & REDRAW_SCROLLBAR_OVERLAY) {
+		wp = span->data.sb.wp;
+		wx = scene->ox + span->x;
+		if (wx < wp->xoff || wx >= wp->xoff + (int)wp->sx)
+			return;
+		px = wx - wp->xoff;
+		py = span->data.sb.y;
+	} else
+		return;
 
 	if (wp->prompt == NULL || wp->sx == 0 || wp->sy == 0)
 		return;
@@ -1974,7 +1990,7 @@ redraw_draw_pane_prompt_span(struct redraw_draw_ctx *dctx,
 		prompt_y = 0;
 	else
 		prompt_y = wp->sy - 1;
-	if (span->data.p.py != prompt_y)
+	if (py != prompt_y)
 		return;
 	redraw_make_pane_prompt(wp, &screen);
 	if (px < screen_size_x(&screen)) {
@@ -2015,6 +2031,10 @@ redraw_draw_pane_prompt(struct redraw_draw_ctx *dctx, struct window_pane *wp)
 
 	TAILQ_FOREACH(span, &scene->lines[line].spans[REDRAW_SPAN_PANE], entry) {
 		if (span->data.p.wp == wp)
+			redraw_draw_pane_prompt_span(dctx, span, cy);
+	}
+	TAILQ_FOREACH(span, &scene->lines[line].spans[REDRAW_SPAN_SCROLLBAR], entry) {
+		if (span->data.sb.wp == wp)
 			redraw_draw_pane_prompt_span(dctx, span, cy);
 	}
 }
@@ -2372,6 +2392,14 @@ redraw_draw_damage_rectangle(struct redraw_draw_ctx *dctx, u_int x, u_int y,
 		else
 			cy = yy;
 		spans = &line->spans[REDRAW_SPAN_PANE];
+		TAILQ_FOREACH(span, spans, entry) {
+			if (span->x >= x + sx)
+				continue;
+			if (span->x + span->width <= x)
+				continue;
+			redraw_draw_pane_prompt_span(dctx, span, cy);
+		}
+		spans = &line->spans[REDRAW_SPAN_SCROLLBAR];
 		TAILQ_FOREACH(span, spans, entry) {
 			if (span->x >= x + sx)
 				continue;
