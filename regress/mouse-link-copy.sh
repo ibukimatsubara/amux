@@ -8,6 +8,10 @@
 # - Ctrl+click opens the link under the mouse (OSC 8 or plain URL, including
 #   one wrapped over two rows) and is not passed to the application. What the
 #   opener prints does not cover the pane, so later clicks still work.
+# - A URL ends at a space (also a full-width one or one left at the end of a
+#   wrapped row) and keeps a closing bracket that has its opening one.
+# - Open in the pane menu passes the URL unchanged to the opener.
+# - Applications cannot read the clipboard by default (get-clipboard off).
 #
 # A real client is attached inside an outer tmux pane and mouse sequences are
 # written to it, as in format-mouse.sh.
@@ -54,6 +58,8 @@ export PATH
 
 [ "$($TMUX -f/dev/null start \; show -sv set-clipboard)" = on ] ||
 	fail "set-clipboard default is not on"
+[ "$($TMUX -f/dev/null start \; show -sv get-clipboard)" = off ] ||
+	fail "get-clipboard default is not off"
 $TMUX kill-server >/dev/null 2>&1
 
 cat >"$TMP/app.sh" <<EOF
@@ -61,7 +67,11 @@ stty raw -echo
 printf 'SHIFTTEXT here\r\n'
 printf 'see https://example.com/plain, ok\r\n'
 printf 'link \033]8;;https://example.com/osc8\033\\\\LINK8\033]8;;\033\\\\ end\r\n'
-printf '%30shttps://example.com/wrapped/0123456789abcdef'
+printf '%30shttps://example.com/wrapped/0123456789abcdef\r\n'
+printf '%38shttps://example.com/a suffix\r\n'
+printf 'https://example.com/b\343\200\200x\r\n'
+printf '(https://example.com/Go_(game)), (https://example.com/c).\r\n'
+printf 'https://example.com/q?a=1&b=2;c\r\n'
 printf '\033[?1002h\033[?1006h'
 exec cat >$TMP/app.in
 EOF
@@ -99,8 +109,25 @@ mouse 16 55 4
 mouse 16 55 4 m
 mouse 16 5 5
 mouse 16 5 5 m
+mouse 16 45 6
+mouse 16 45 6 m
+mouse 16 5 8
+mouse 16 5 8 m
+mouse 16 5 9
+mouse 16 5 9 m
+mouse 16 40 9
+mouse 16 40 9 m
 sleep 1
-printf 'https://example.com/plain\nhttps://example.com/osc8\nhttps://example.com/wrapped/0123456789abcdef\nhttps://example.com/wrapped/0123456789abcdef\n' >"$TMP/expected"
+cat >"$TMP/expected" <<EOF
+https://example.com/plain
+https://example.com/osc8
+https://example.com/wrapped/0123456789abcdef
+https://example.com/wrapped/0123456789abcdef
+https://example.com/a
+https://example.com/b
+https://example.com/Go_(game)
+https://example.com/c
+EOF
 cmp -s "$TMP/expected" "$TMP/opened" ||
 	fail "Ctrl+click opened: $(cat "$TMP/opened" 2>/dev/null)"
 [ "$($TMUX display -pt t '#{pane_in_mode}')" = 0 ] ||
@@ -108,7 +135,7 @@ cmp -s "$TMP/expected" "$TMP/opened" ||
 [ -s "$TMP/app.in" ] &&
 	fail "Ctrl+click on a link reached the application"
 
-for at in "4 2" "3 6"; do
+for at in "4 2" "3 12" "3 7"; do
 	: >"$TMP/app.in"
 	mouse 16 $at
 	mouse 16 $at m
@@ -118,6 +145,13 @@ for at in "4 2" "3 6"; do
 done
 cmp -s "$TMP/expected" "$TMP/opened" ||
 	fail "Ctrl+click off a link opened: $(cat "$TMP/opened")"
+
+mouse 10 5 10
+$TMUX2 send-keys -t "$OUTER" o
+sleep 1
+echo 'https://example.com/q?a=1&b=2;c' >>"$TMP/expected"
+cmp -s "$TMP/expected" "$TMP/opened" ||
+	fail "Open in the pane menu opened: $(tail -1 "$TMP/opened")"
 
 cleanup
 exit 0
