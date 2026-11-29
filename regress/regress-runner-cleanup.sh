@@ -1,5 +1,7 @@
 #!/bin/sh
 
+command -v python3 >/dev/null || exit 101
+
 python3 - <<'PY'
 import os
 from pathlib import Path
@@ -12,7 +14,7 @@ with tempfile.TemporaryDirectory(dir=os.environ["HOME"]) as tmp:
     marker = work / "directory"
     fixture = work / "failure.sh"
     fixture.write_text(
-        "#!/bin/sh\nprintf '%s' \"$TMUX_TMPDIR\" > "
+        "#!/bin/sh\nset +x\nprintf '%s' \"$TMUX_TMPDIR\" > "
         + shlex.quote(str(marker))
         + "\nexit 1\n"
     )
@@ -29,7 +31,7 @@ with tempfile.TemporaryDirectory(dir=os.environ["HOME"]) as tmp:
         if not directory.is_dir():
             raise SystemExit("failing test directory was removed")
         log = (work / "logs" / "failure.log").read_text()
-        if str(directory) not in result.stdout and str(directory) not in log:
+        if str(directory) not in result.stdout or str(directory) not in log:
             raise SystemExit("failing test directory was not reported")
     finally:
         if directory.is_dir():
