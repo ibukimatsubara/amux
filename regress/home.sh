@@ -450,20 +450,32 @@ wait_for 'screen | grep -q "claude in home"' \
 	"the conversation of 指示待ち does not run in the home folder"
 keys C-]
 
-# With snippets, Enter on a gathered card offers its conversation in the
-# project, and a snippet is typed into it.
+# With snippets, Enter on a gathered card with a conversation goes into it,
+# and the menu's snippet starts a new conversation in the card's project.
 printf '{"language": "ja", "snippets": ["スニペットを送る"]}\n' >"$HOME/.config/amux/settings.json"
 $INNER reload-settings || fail "reload-settings failed"
 keys l
 in_column "fix login" 1
 keys Enter
-wait_for 'screen | grep -q "会話を開く"' \
-	"Enter with snippets on the home does not offer fix login's conversation"
+wait_for 'screen | grep -q " shell "' \
+	"Enter with snippets did not go into fix login's conversation"
+screen | grep -q "会話を開く" &&
+	fail "Enter with snippets still offers the dialog on the home"
+keys -l ping2
+keys Enter
+wait_for 'grep -qx ping2 "$HOME/claude-input" 2>/dev/null' \
+	"the keys did not reach fix login's conversation"
+keys C-]
+wait_for 'screen | grep -q " home "' "C-] did not come back to the home"
+OLD=$(newest_window alpha todo 1)
+keys m
+wait_for 'screen | grep -q "スニペットを送る"' \
+	"the action menu does not offer the snippet on the home"
 keys Down Enter
-wait_for 'grep -q "スニペットを送る" "$HOME/claude-input" 2>/dev/null' \
-	"the snippet was not typed into fix login's conversation"
+wait_for '[ "$(newest_window alpha todo 1)" != "$OLD" ]' \
+	"the snippet from the menu did not start a new conversation"
 [ -n "$(card_window alpha todo 1)" ] ||
-	fail "the snippet took fix login's conversation out of alpha"
+	fail "the new conversation is not in alpha"
 printf '{"language": "ja"}\n' >"$HOME/.config/amux/settings.json"
 $INNER reload-settings || fail "reload-settings failed"
 keys h

@@ -115,7 +115,6 @@ enum todo_message {
 	MSG_DIALOG_MERGE,
 	MSG_DIALOG_CLOSE,
 	MSG_DIALOG_MOVE_PROJECT,
-	MSG_DIALOG_OPEN_CONV,
 	MSG_DIALOG_NEW_CHAT,
 	MSG_CAT_DISPLAY,
 	MSG_CAT_PROJECTS,
@@ -665,7 +664,7 @@ int	todo_todo_exists(int64_t);
 void	todo_move_project(struct client *, struct todo_card *, int64_t);
 
 struct winlink *todo_card_window(struct session *, struct todo_card *,
-		    const struct github_card *);
+		    const struct github_card *, int);
 
 void	todo_draw_view(struct session *, struct winlink *,
 		    struct todo_card *, struct todo *, struct github_card *,
@@ -704,6 +703,7 @@ struct winlink *todo_spawn_card_agent(struct session *, struct client *,
 
 void	todo_new(struct client *, struct cmdq_item *, int);
 
+int	todo_card_enter_conversation(struct client *);
 void	todo_snippet_dialog(struct client *);
 
 struct window_pane *todo_api_card_pane(struct window *);
