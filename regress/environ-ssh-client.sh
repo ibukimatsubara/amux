@@ -138,7 +138,8 @@ server="SSH_CLIENT=10.0.0.1 50000 22 SSH_CONNECTION=10.0.0.1 50000 10.0.0.2 22 S
 [ "$out" = "$server" ] || fail "new-session -E: expected '$server' but got '$out'"
 
 $TMUX set -g update-environment "SSH_CONNECTION SSH_TTY" || fail "could not set update-environment"
-$TMUX set-environment -t main SSH_CLIENT kept || fail "could not set session environment"
+$TMUX set-environment -g SSH_CLIENT kept || fail "could not set global environment"
+$TMUX set-environment -u -t main SSH_CLIENT || fail "could not unset session environment"
 rm -f "$OUT"
 $TMUX2 send-keys -t local F6 || fail "could not send F6 to local"
 wait_until test -f "$OUT" || fail "local client did not open a window"
@@ -146,9 +147,12 @@ out=$(tr '\n' ' ' <"$OUT")
 [ "$out" = "SSH_CLIENT=kept " ] || fail "custom update-environment: expected SSH_CLIENT=kept but got '$out'"
 
 $TMUX set -g update-environment "SSH_CLIENT SSH_CONNECTION SSH_TTY" || fail "could not reset update-environment"
-$TMUX set-environment -t main SSH_CLIENT manual || fail "could not set session environment"
-$TMUX set-environment -t main SSH_CONNECTION manual || fail "could not set session environment"
-$TMUX set-environment -t main SSH_TTY manual || fail "could not set session environment"
+$TMUX set-environment -g SSH_CLIENT manual || fail "could not set global environment"
+$TMUX set-environment -g SSH_CONNECTION manual || fail "could not set global environment"
+$TMUX set-environment -g SSH_TTY manual || fail "could not set global environment"
+$TMUX set-environment -u -t main SSH_CLIENT || fail "could not unset session environment"
+$TMUX set-environment -u -t main SSH_CONNECTION || fail "could not unset session environment"
+$TMUX set-environment -u -t main SSH_TTY || fail "could not unset session environment"
 $TMUX2 new-session -d -s no-update -x 90 -y 30 \
     "env -u SSH_CLIENT -u SSH_CONNECTION -u SSH_TTY $TMUX attach -E -t main" ||
     fail "could not start -E client"
