@@ -295,3 +295,23 @@ libutil changes and syncing those files into `compat/` as appropriate.
    Makefile. Commit it, and run `make` to replace `%%RELEASE%%`. Push the
    result out.
 7. Change version back to master in `configure.ac`.
+
+# amux: 本家を取り込んだあとに src/ へ移す
+
+amux は、tmux 由来のソース（`*.c`・`*.h`・`cmd-parse.y`・`tmux.1`・`compat/` など）を `src/` に置いている。
+本家はこれらを直下に置いているので、取り込むたびに次の手直しが要る。
+
+- 本家で変更されたファイルは、Git が `src/` 側の同じファイルへ自動で当てる。
+- 本家で新しく増えたファイルは直下にできる。Git は直下まるごとの移動を検出しないため。
+
+取り込んだあと、本家で増えたファイルを一覧にし、直下にあるものを `src/` へ移す。
+マージが衝突で止まったときは、マージを終える前に `git status --short` で同じものを探す。
+
+```sh
+git merge <本家のブランチ>
+git diff --name-only --diff-filter=A ORIG_HEAD HEAD
+git mv <直下に増えたファイル> src/
+```
+
+本家の `Makefile.am` で足されたソースは、`src/` を付けた名前に直す。
+直したあと `sh autogen.sh`・`./configure`・`make` でビルドできることを確かめる。

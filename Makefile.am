@@ -1,15 +1,15 @@
 # Obvious program stuff.
 bin_PROGRAMS = tmux
-CLEANFILES = tmux.1.mdoc tmux.1.man cmd-parse.c
+CLEANFILES = src/tmux.1.mdoc src/tmux.1.man src/cmd-parse.c
 
 # Distribution tarball options.
 EXTRA_DIST = \
 	CHANGES README COPYING LICENSE example_tmux.conf \
-	osdep-*.c mdoc2man.awk tmux.1
-dist_EXTRA_tmux_SOURCES = compat/*.[ch]
+	src/osdep-*.c src/mdoc2man.awk src/tmux.1
+dist_EXTRA_tmux_SOURCES = src/compat/*.[ch]
 
 # Preprocessor flags.
-AM_CPPFLAGS += @XOPEN_DEFINES@ \
+AM_CPPFLAGS += -I$(srcdir)/src @XOPEN_DEFINES@ \
 	-DTMUX_VERSION='"@VERSION@"' \
 	-DAMUX_VERSION='"@AMUX_VERSION@"' \
 	-DTMUX_CONF='"$(sysconfdir)/amux.conf:~/.amux.conf:$$XDG_CONFIG_HOME/amux/amux.conf:~/.config/amux/amux.conf"' \
@@ -45,7 +45,7 @@ AM_CFLAGS += -Wno-deprecated-declarations -Wno-macro-redefined
 endif
 AM_CPPFLAGS += -DDEBUG
 endif
-AM_CPPFLAGS += -iquote.
+AM_CPPFLAGS += -iquote$(srcdir)/src
 if IS_ASAN
 AM_CPPFLAGS += -DASAN
 AM_CFLAGS += -fsanitize=address -fno-omit-frame-pointer
@@ -89,199 +89,199 @@ endif
 
 # List of sources.
 dist_tmux_SOURCES = \
-	alerts.c \
-	amux-dialog.c \
-	api.c \
-	arguments.c \
-	attributes.c \
-	cfg.c \
-	client.c \
-	cmd-attach-session.c \
-	cmd-bind-key.c \
-	cmd-break-pane.c \
-	cmd-capture-pane.c \
-	cmd-choose-tree.c \
-	cmd-command-prompt.c \
-	cmd-confirm-before.c \
-	cmd-copy-mode.c \
-	cmd-detach-client.c \
-	cmd-display-menu.c \
-	cmd-display-message.c \
-	cmd-find-window.c \
-	cmd-find.c \
-	cmd-if-shell.c \
-	cmd-join-pane.c \
-	cmd-kill-pane.c \
-	cmd-kill-server.c \
-	cmd-kill-session.c \
-	cmd-kill-window.c \
-	cmd-list-buffers.c \
-	cmd-list-clients.c \
-	cmd-list-commands.c \
-	cmd-list-keys.c \
-	cmd-list-panes.c \
-	cmd-list-sessions.c \
-	cmd-list-windows.c \
-	cmd-load-buffer.c \
-	cmd-lock-server.c \
-	cmd-move-window.c \
-	cmd-new-session.c \
-	cmd-new-window.c \
-	cmd-parse.y \
-	cmd-paste-buffer.c \
-	cmd-pipe-pane.c \
-	cmd-project.c \
-	cmd-queue.c \
-	cmd-refresh-client.c \
-	cmd-reload-settings.c \
-	cmd-rename-session.c \
-	cmd-rename-window.c \
-	cmd-resize-pane.c \
-	cmd-resize-window.c \
-	cmd-respawn-pane.c \
-	cmd-respawn-window.c \
-	cmd-rotate-window.c \
-	cmd-run-shell.c \
-	cmd-save-buffer.c \
-	cmd-select-layout.c \
-	cmd-select-pane.c \
-	cmd-select-window.c \
-	cmd-send-keys.c \
-	cmd-server-access.c \
-	cmd-set-buffer.c \
-	cmd-set-environment.c \
-	cmd-set-option.c \
-	cmd-show-environment.c \
-	cmd-show-messages.c \
-	cmd-show-options.c \
-	cmd-show-prompt-history.c \
-	cmd-source-file.c \
-	cmd-split-window.c \
-	cmd-swap-pane.c \
-	cmd-swap-window.c \
-	cmd-switch-client.c \
-	cmd-unbind-key.c \
-	cmd-wait-for.c \
-	cmd.c \
-	colour.c \
-	compat.h \
-	control-notify.c \
-	control.c \
-	environ.c \
-	events-payload.c \
-	events.c \
-	file.c \
-	format-draw.c \
-	format.c \
-	fuzzy.c \
-	github.c \
-	grid-reader.c \
-	grid-view.c \
-	grid.c \
-	hooks.c \
-	hyperlinks.c \
-	input-keys.c \
-	input.c \
-	job.c \
-	json.c \
-	key-bindings.c \
-	key-string.c \
-	layout-custom.c \
-	layout-set.c \
-	layout.c \
-	log.c \
-	menu.c \
-	mode-tree.c \
-	monitor.c \
-	names.c \
-	options-table.c \
-	options.c \
-	paste.c \
-	proc.c \
-	prompt-history.c \
-	prompt.c \
-	regsub.c \
-	resize.c \
-	schedule.c \
-	screen-redraw.c \
-	screen-write.c \
-	screen.c \
-	server-acl.c \
-	server-client.c \
-	server-fn.c \
-	server.c \
-	session.c \
-	sort.c \
-	spawn.c \
-	status.c \
-	style.c \
-	tmux-protocol.h \
-	tmux.c \
-	tmux-image.h \
-	tmux.h \
-	todo-agent.c \
-	todo-api.c \
-	todo-dialog.c \
-	todo-draw.c \
-	todo-i18n.c \
-	todo-onboarding.c \
-	todo-project.c \
-	todo-settings.c \
-	todo-usage.c \
-	todo.c \
-	todo.h \
-	tty-acs.c \
-	tty-draw.c \
-	tty-features.c \
-	tty-keys.c \
-	tty-term.c \
-	tty.c \
-	utf8-combined.c \
-	utf8.c \
-	window-border.c \
-	window-buffer.c \
-	window-client.c \
-	window-clock.c \
-	window-copy.c \
-	window-customize.c \
-	window-panes.c \
-	window-switch.c \
-	window-tree.c \
-	window-visible.c \
-	window.c \
-	xmalloc.c \
-	xmalloc.h
-nodist_tmux_SOURCES = osdep-@PLATFORM@.c
+	src/alerts.c \
+	src/amux-dialog.c \
+	src/api.c \
+	src/arguments.c \
+	src/attributes.c \
+	src/cfg.c \
+	src/client.c \
+	src/cmd-attach-session.c \
+	src/cmd-bind-key.c \
+	src/cmd-break-pane.c \
+	src/cmd-capture-pane.c \
+	src/cmd-choose-tree.c \
+	src/cmd-command-prompt.c \
+	src/cmd-confirm-before.c \
+	src/cmd-copy-mode.c \
+	src/cmd-detach-client.c \
+	src/cmd-display-menu.c \
+	src/cmd-display-message.c \
+	src/cmd-find-window.c \
+	src/cmd-find.c \
+	src/cmd-if-shell.c \
+	src/cmd-join-pane.c \
+	src/cmd-kill-pane.c \
+	src/cmd-kill-server.c \
+	src/cmd-kill-session.c \
+	src/cmd-kill-window.c \
+	src/cmd-list-buffers.c \
+	src/cmd-list-clients.c \
+	src/cmd-list-commands.c \
+	src/cmd-list-keys.c \
+	src/cmd-list-panes.c \
+	src/cmd-list-sessions.c \
+	src/cmd-list-windows.c \
+	src/cmd-load-buffer.c \
+	src/cmd-lock-server.c \
+	src/cmd-move-window.c \
+	src/cmd-new-session.c \
+	src/cmd-new-window.c \
+	src/cmd-parse.y \
+	src/cmd-paste-buffer.c \
+	src/cmd-pipe-pane.c \
+	src/cmd-project.c \
+	src/cmd-queue.c \
+	src/cmd-refresh-client.c \
+	src/cmd-reload-settings.c \
+	src/cmd-rename-session.c \
+	src/cmd-rename-window.c \
+	src/cmd-resize-pane.c \
+	src/cmd-resize-window.c \
+	src/cmd-respawn-pane.c \
+	src/cmd-respawn-window.c \
+	src/cmd-rotate-window.c \
+	src/cmd-run-shell.c \
+	src/cmd-save-buffer.c \
+	src/cmd-select-layout.c \
+	src/cmd-select-pane.c \
+	src/cmd-select-window.c \
+	src/cmd-send-keys.c \
+	src/cmd-server-access.c \
+	src/cmd-set-buffer.c \
+	src/cmd-set-environment.c \
+	src/cmd-set-option.c \
+	src/cmd-show-environment.c \
+	src/cmd-show-messages.c \
+	src/cmd-show-options.c \
+	src/cmd-show-prompt-history.c \
+	src/cmd-source-file.c \
+	src/cmd-split-window.c \
+	src/cmd-swap-pane.c \
+	src/cmd-swap-window.c \
+	src/cmd-switch-client.c \
+	src/cmd-unbind-key.c \
+	src/cmd-wait-for.c \
+	src/cmd.c \
+	src/colour.c \
+	src/compat.h \
+	src/control-notify.c \
+	src/control.c \
+	src/environ.c \
+	src/events-payload.c \
+	src/events.c \
+	src/file.c \
+	src/format-draw.c \
+	src/format.c \
+	src/fuzzy.c \
+	src/github.c \
+	src/grid-reader.c \
+	src/grid-view.c \
+	src/grid.c \
+	src/hooks.c \
+	src/hyperlinks.c \
+	src/input-keys.c \
+	src/input.c \
+	src/job.c \
+	src/json.c \
+	src/key-bindings.c \
+	src/key-string.c \
+	src/layout-custom.c \
+	src/layout-set.c \
+	src/layout.c \
+	src/log.c \
+	src/menu.c \
+	src/mode-tree.c \
+	src/monitor.c \
+	src/names.c \
+	src/options-table.c \
+	src/options.c \
+	src/paste.c \
+	src/proc.c \
+	src/prompt-history.c \
+	src/prompt.c \
+	src/regsub.c \
+	src/resize.c \
+	src/schedule.c \
+	src/screen-redraw.c \
+	src/screen-write.c \
+	src/screen.c \
+	src/server-acl.c \
+	src/server-client.c \
+	src/server-fn.c \
+	src/server.c \
+	src/session.c \
+	src/sort.c \
+	src/spawn.c \
+	src/status.c \
+	src/style.c \
+	src/tmux-protocol.h \
+	src/tmux.c \
+	src/tmux-image.h \
+	src/tmux.h \
+	src/todo-agent.c \
+	src/todo-api.c \
+	src/todo-dialog.c \
+	src/todo-draw.c \
+	src/todo-i18n.c \
+	src/todo-onboarding.c \
+	src/todo-project.c \
+	src/todo-settings.c \
+	src/todo-usage.c \
+	src/todo.c \
+	src/todo.h \
+	src/tty-acs.c \
+	src/tty-draw.c \
+	src/tty-features.c \
+	src/tty-keys.c \
+	src/tty-term.c \
+	src/tty.c \
+	src/utf8-combined.c \
+	src/utf8.c \
+	src/window-border.c \
+	src/window-buffer.c \
+	src/window-client.c \
+	src/window-clock.c \
+	src/window-copy.c \
+	src/window-customize.c \
+	src/window-panes.c \
+	src/window-switch.c \
+	src/window-tree.c \
+	src/window-visible.c \
+	src/window.c \
+	src/xmalloc.c \
+	src/xmalloc.h
+nodist_tmux_SOURCES = src/osdep-@PLATFORM@.c
 
 # Add compat file for forkpty.
 if NEED_FORKPTY
-nodist_tmux_SOURCES += compat/forkpty-@PLATFORM@.c
+nodist_tmux_SOURCES += src/compat/forkpty-@PLATFORM@.c
 endif
 
 # Add compat file for Linux session keyrings.
 if HAVE_KEYCTL
-nodist_tmux_SOURCES += compat/keyring-linux.c
+nodist_tmux_SOURCES += src/compat/keyring-linux.c
 endif
 
 # Add compat file for systemd.
 if HAVE_SYSTEMD
-nodist_tmux_SOURCES += compat/systemd.c
+nodist_tmux_SOURCES += src/compat/systemd.c
 endif
 
 # Add compat file for utf8proc.
 if HAVE_UTF8PROC
-nodist_tmux_SOURCES += compat/utf8proc.c
+nodist_tmux_SOURCES += src/compat/utf8proc.c
 endif
 
 # Enable image support.
 if ENABLE_IMAGES
 dist_tmux_SOURCES += \
-	image.c \
-	image-decode.c \
-	image-grid.c \
-	image-sixel.c \
-	image-kitty.c \
-	image-fallback.c
+	src/image.c \
+	src/image-decode.c \
+	src/image-grid.c \
+	src/image-sixel.c \
+	src/image-kitty.c \
+	src/image-fallback.c
 endif
 
 # Add bits for fuzzing if enabled.
@@ -324,14 +324,14 @@ install-exec-hook:
 	prog="`echo tmux | sed '$(transform)'`"; \
 	man_sed="s|@SYSCONFDIR@|$(sysconfdir)|g; s|\$$ tmux |\$$ $$prog |g; s|\.tmux\.conf|.$$prog.conf|g"; \
 	if test x@MANFORMAT@ = xmdoc; then \
-		sed -e "$$man_sed" $(srcdir)/tmux.1 \
-			>$(srcdir)/tmux.1.mdoc; \
+		sed -e "$$man_sed" $(srcdir)/src/tmux.1 \
+			>$(srcdir)/src/tmux.1.mdoc; \
 	else \
-		sed -e "$$man_sed" $(srcdir)/tmux.1| \
-			$(AWK) -f $(srcdir)/mdoc2man.awk >$(srcdir)/tmux.1.man; \
+		sed -e "$$man_sed" $(srcdir)/src/tmux.1| \
+			$(AWK) -f $(srcdir)/src/mdoc2man.awk >$(srcdir)/src/tmux.1.man; \
 	fi; \
 	$(mkdir_p) $(DESTDIR)$(mandir)/man1; \
-	$(INSTALL_DATA) $(srcdir)/tmux.1.@MANFORMAT@ \
+	$(INSTALL_DATA) $(srcdir)/src/tmux.1.@MANFORMAT@ \
 		$(DESTDIR)$(mandir)/man1/$$prog.1
 
 # And uninstall it.
