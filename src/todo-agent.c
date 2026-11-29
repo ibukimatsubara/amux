@@ -382,7 +382,8 @@ todo_selected_card(struct client *c, struct todo_card *card, struct todo **tp,
 
 /*
  * A card's newest conversation, the window Enter goes into and the right side
- * shows. With no conversation, its newest shell when shell is set, else NULL.
+ * shows: not a shell, with the pane it started in still open. With no
+ * conversation, its newest window when shell is set, else NULL.
  */
 struct winlink *
 todo_card_window(struct session *s, struct todo_card *card,
@@ -394,7 +395,8 @@ todo_card_window(struct session *s, struct todo_card *card,
 	n = todo_card_windows(s, card, gc, &wlp);
 	for (i = 0; i < n; i++) {
 		if (options_get_only(wlp[i]->window->options,
-		    "@card_shell") == NULL) {
+		    "@card_shell") == NULL &&
+		    todo_api_card_pane(wlp[i]->window) != NULL) {
 			wl = wlp[i];
 			break;
 		}
