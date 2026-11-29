@@ -17,13 +17,14 @@ TERM=screen
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
 TMUX="$TEST_TMUX -LtestA$$ -f/dev/null"
 TMUX2="$TEST_TMUX -LtestB$$ -f/dev/null"
-OUT=$(mktemp)
+DIR=$(test_tmpdir) || exit 1
+OUT=$DIR/env
 
 cleanup()
 {
 	stop_server $TMUX || exit 1
 	stop_server $TMUX2 || exit 1
-	rm -f "$OUT"
+	rm -rf "$DIR"
 }
 fail()
 {
@@ -38,9 +39,9 @@ fail()
 pane_ssh()
 {
 	rm -f "$OUT"
-	$TMUX new-window -d -t main "env >$OUT.tmp; mv $OUT.tmp $OUT" ||
+	$TMUX new-window -d -t main "env | grep '^SSH_\\(CLIENT\\|CONNECTION\\|TTY\\)=' | sort >$OUT.tmp; mv $OUT.tmp $OUT" ||
 	    fail "could not open window"
-	wait_until test -s "$OUT" || fail "pane did not write its environment"
+	wait_until test -f "$OUT" || fail "pane did not write its environment"
 	grep '^SSH_\(CLIENT\|CONNECTION\|TTY\)=' "$OUT" | sort | tr '\n' ' '
 }
 
@@ -64,7 +65,7 @@ out=$(pane_ssh)
 stop_server $TMUX2 || exit 1
 wait_for_clients 0 $TMUX || fail "local client did not detach"
 
-$TMUX2 new-session -d -x 90 -y 30 \
+$TMUX2 new-session -d -s ssh -x 90 -y 30 \
 	"env SSH_CLIENT='10.0.0.3 50001 22' SSH_CONNECTION='10.0.0.3 50001 10.0.0.2 22' SSH_TTY=/dev/pts/8 $TMUX attach -t main" \
 	|| fail "could not start SSH client"
 wait_for_clients 1 $TMUX || fail "SSH client did not attach"
@@ -73,5 +74,61 @@ out=$(pane_ssh)
 want="SSH_CLIENT=10.0.0.3 50001 22 SSH_CONNECTION=10.0.0.3 50001 10.0.0.2 22 SSH_TTY=/dev/pts/8 "
 [ "$out" = "$want" ] || fail "SSH client: expected '$want' but got '$out'"
 
+# Both clients stay attached to the same session. F6 opens a detached window
+# from the client whose terminal received the key.
+$TMUX bind-key -T root F6 new-window -d -t main \
+    "env | grep '^SSH_\\(CLIENT\\|CONNECTION\\|TTY\\)=' | sort >$OUT.tmp; mv $OUT.tmp $OUT" ||
+    fail "could not bind F6"
+$TMUX2 new-session -d -s local -x 90 -y 30 \
+    "env -u SSH_CLIENT -u SSH_CONNECTION -u SSH_TTY $TMUX attach -t main" ||
+    fail "could not start second local client"
+wait_for_clients 2 $TMUX || fail "both clients did not attach"
+
+for client in ssh local ssh local; do
+    rm -f "$OUT"
+    $TMUX2 send-keys -t "$client" F6 || fail "could not send F6 to $client"
+    wait_until test -f "$OUT" || fail "$client did not open a window"
+    out=$(tr '\n' ' ' <"$OUT")
+    if [ "$client" = ssh ]; then
+        [ "$out" = "$want" ] || fail "simultaneous SSH client: expected '$want' but got '$out'"
+    else
+        [ -z "$out" ] || fail "simultaneous local client: pane sees SSH variables: '$out'"
+    fi
+done
+
+$TMUX bind-key -T root F7 new-window -d -t main -e SSH_CLIENT=explicit \
+    "env | grep '^SSH_\\(CLIENT\\|CONNECTION\\|TTY\\)=' | sort >$OUT.tmp; mv $OUT.tmp $OUT" ||
+    fail "could not bind F7"
+rm -f "$OUT"
+$TMUX2 send-keys -t ssh F7 || fail "could not send F7 to ssh"
+wait_until test -f "$OUT" || fail "SSH client did not open an explicit environment window"
+out=$(tr '\n' ' ' <"$OUT")
+explicit="SSH_CLIENT=explicit SSH_CONNECTION=10.0.0.3 50001 10.0.0.2 22 SSH_TTY=/dev/pts/8 "
+[ "$out" = "$explicit" ] || fail "explicit -e: expected '$explicit' but got '$out'"
+
+$TMUX set -g update-environment "SSH_CONNECTION SSH_TTY" || fail "could not set update-environment"
+$TMUX set-environment -t main SSH_CLIENT kept || fail "could not set session environment"
+rm -f "$OUT"
+$TMUX2 send-keys -t local F6 || fail "could not send F6 to local"
+wait_until test -f "$OUT" || fail "local client did not open a window"
+out=$(tr '\n' ' ' <"$OUT")
+[ "$out" = "SSH_CLIENT=kept " ] || fail "custom update-environment: expected SSH_CLIENT=kept but got '$out'"
+
+$TMUX set -g update-environment "SSH_CLIENT SSH_CONNECTION SSH_TTY" || fail "could not reset update-environment"
+$TMUX set-environment -t main SSH_CLIENT manual || fail "could not set session environment"
+$TMUX set-environment -t main SSH_CONNECTION manual || fail "could not set session environment"
+$TMUX set-environment -t main SSH_TTY manual || fail "could not set session environment"
+$TMUX2 new-session -d -s no-update -x 90 -y 30 \
+    "env -u SSH_CLIENT -u SSH_CONNECTION -u SSH_TTY $TMUX attach -E -t main" ||
+    fail "could not start -E client"
+wait_for_clients 3 $TMUX || fail "-E client did not attach"
+rm -f "$OUT"
+$TMUX2 send-keys -t no-update F6 || fail "could not send F6 to -E client"
+wait_until test -f "$OUT" || fail "-E client did not open a window"
+out=$(tr '\n' ' ' <"$OUT")
+[ "$out" = "SSH_CLIENT=manual SSH_CONNECTION=manual SSH_TTY=manual " ] ||
+    fail "attach -E: expected session SSH variables but got '$out'"
+
+echo "PASS: local and SSH clients receive their own SSH variables"
 cleanup
 exit 0
