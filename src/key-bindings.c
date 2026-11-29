@@ -70,7 +70,7 @@
 	" ''" \
 	" '#{?mouse_hyperlink,Type #[underscore]#{=/9/...:mouse_hyperlink},}' 'C-h' {copy-mode -q; send-keys -l -- \"#{q:mouse_hyperlink}\"}" \
 	" '#{?mouse_hyperlink,Copy #[underscore]#{=/9/...:mouse_hyperlink},}' 'h' {copy-mode -q; set-buffer -- \"#{q:mouse_hyperlink}\"}" \
-	" '#{?mouse_link,Open #[underscore]#{=/9/...:mouse_link},}' 'o' {run -b \"" DEFAULT_OPEN_COMMAND " #{q:mouse_link} >/dev/null 2>&1\"}" \
+	" '#{?mouse_link,Open #[underscore]#{=/9/...:mouse_link},}' 'o' {run -b \"" DEFAULT_OPEN_COMMAND " ##{q:mouse_link} >/dev/null 2>&1\"}" \
 	" ''" \
 	" '#{?#{#{pane_floating_flag}},Move,}' '' {display-menu -xL -yL -T '#[align=centre]Move' " DEFAULT_MOVE_MENU " }" \
 	" '#{?#{#{pane_floating_flag}},Move & Resize,}' '' {display-menu -xL -yL -T '#[align=centre]Move & Resize' " DEFAULT_MOVE_RESIZE_MENU " }" \

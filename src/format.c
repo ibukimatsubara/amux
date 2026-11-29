@@ -44,6 +44,8 @@ struct format_expand_state;
 static char	*format_job_get(struct format_expand_state *, const char *);
 static char	*format_quote_shell_single(const char *);
 static char	*format_grid_link(struct grid *, u_int, u_int);
+static size_t	 format_count_char(const char *, size_t, char);
+static u_int	 format_grid_link_length(struct grid *, u_int);
 static char	*format_expand1(struct format_expand_state *, const char *);
 static int	 format_replace(struct format_expand_state *, const char *,
 		     size_t, char **, size_t *, size_t *);
@@ -7513,8 +7515,18 @@ format_grid_hyperlink(struct grid *gd, u_int x, u_int y, struct screen* s)
 static int
 format_is_space(const struct grid_cell *gc)
 {
-	return ((gc->flags & GRID_FLAG_TAB) ||
-	    (gc->data.size == 1 && isspace((u_char)*gc->data.data)));
+	return ((gc->flags & GRID_FLAG_TAB) || utf8_has_whitespace(&gc->data));
+}
+
+/* Length of a line for finding a URL, keeping spaces on wrapped lines. */
+static u_int
+format_grid_link_length(struct grid *gd, u_int y)
+{
+	const struct grid_line	*gl = grid_peek_line(gd, y);
+
+	if ((gl->flags & GRID_LINE_WRAPPED) && gl->cellsize <= gd->sx)
+		return (gl->cellsize);
+	return (grid_line_length(gd, y));
 }
 
 /* Return URL at given coordinates. Caller frees. */
@@ -7526,7 +7538,9 @@ format_grid_link(struct grid *gd, u_int x, u_int y)
 	struct utf8_data	*ud = NULL;
 	u_int			 end;
 	size_t			 size = 0, len;
-	char			*s;
+	char			*s, *start, *link;
+	const char		*cp;
+	char			 open;
 	int			 found = 0;
 
 	grid_get_cell(gd, x, y, &gc);
@@ -7546,7 +7560,7 @@ format_grid_link(struct grid *gd, u_int x, u_int y)
 			if (~gl->flags & GRID_LINE_WRAPPED)
 				break;
 			y--;
-			x = grid_line_length(gd, y);
+			x = format_grid_link_length(gd, y);
 			if (x == 0)
 				break;
 		}
@@ -7554,7 +7568,7 @@ format_grid_link(struct grid *gd, u_int x, u_int y)
 	}
 	for (;;) {
 		if (found) {
-			end = grid_line_length(gd, y);
+			end = format_grid_link_length(gd, y);
 			if (end == 0 || x == end - 1) {
 				if (y == gd->hsize + gd->sy - 1)
 					break;
@@ -7585,17 +7599,40 @@ format_grid_link(struct grid *gd, u_int x, u_int y)
 	s = utf8_tocstr(ud);
 	free(ud);
 
-	if (strncmp(s, "http://", 7) != 0 &&
-	    strncmp(s, "https://", 8) != 0) {
+	start = s;
+	while (*start != '\0' && strchr("([{<'\"", *start) != NULL)
+		start++;
+	if (strncmp(start, "http://", 7) != 0 &&
+	    strncmp(start, "https://", 8) != 0) {
 		free(s);
 		return (NULL);
 	}
-	len = strlen(s);
-	while (len > 0 && strchr(".,;:)]}>'\"", s[len - 1]) != NULL)
-		s[--len] = '\0';
-	if (len == 0) {
-		free(s);
-		return (NULL);
+	len = strlen(start);
+	while (len > 0) {
+		cp = strchr(")]}", start[len - 1]);
+		if (cp != NULL) {
+			/* Keep a closing bracket that has its opening one. */
+			open = "([{"[cp - ")]}"];
+			if (format_count_char(start, len, open) >=
+			    format_count_char(start, len, *cp))
+				break;
+		} else if (strchr(".,;:!?>'\"", start[len - 1]) == NULL)
+			break;
+		len--;
 	}
-	return (s);
+	link = xstrndup(start, len);
+	free(s);
+	return (link);
+}
+
+static size_t
+format_count_char(const char *s, size_t len, char ch)
+{
+	size_t	i, n = 0;
+
+	for (i = 0; i < len; i++) {
+		if (s[i] == ch)
+			n++;
+	}
+	return (n);
 }
