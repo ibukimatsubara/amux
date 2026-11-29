@@ -40,16 +40,17 @@ $(TESTS): prepare
 	    HOME="$$dir" TMUX_TMPDIR="$$dir" \
 	    sh -x "$@" >"$$log" 2>&1; \
 	result=$$?; \
-	rm -rf "$$dir"; \
 	end=$$(date +%s); \
 	case $$result in \
 	0) \
+		rm -rf "$$dir"; \
 		rm -f "$$log"; \
 		printf '%-40s PASS (%ss)\n' "$@" "$$((end - start))" ;; \
 	101) \
+		rm -rf "$$dir"; \
 		rm -f "$$log"; \
 		printf '%-40s SKIP (%ss)\n' "$@" "$$((end - start))" ;; \
 	*) \
-		printf '%-40s FAIL (%ss)\n log: %s\n' \
-		    "$@" "$$((end - start))" "$$log" ;; \
+		printf '%-40s FAIL (%ss)\n log: %s\n test directory: %s\n' \
+		    "$@" "$$((end - start))" "$$log" "$$dir" ;; \
 	esac
