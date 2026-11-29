@@ -229,6 +229,8 @@ wait_for 'screen | grep -Eq "effort +‹ 既定 ›"' "the effort row does not g
 keys Escape
 wait_for 'board' "Escape does not go back to the board"
 new_chat
-last_args codex | grep -q model_reasoning_effort && fail "Codex was given an effort it was not chosen for"
+codex_args=$(last_args codex) || fail "the card did not start Codex"
+printf '%s\n' "$codex_args" | grep -q model_reasoning_effort &&
+	fail "Codex was given an effort it was not chosen for"
 
 exit 0
