@@ -40,7 +40,7 @@ See [docs/poc.md](../docs/poc.md) for macOS notes, installation, and usage.
   When running tests concurrently, give each `make` its own `LOGDIR`.
   The suite clears the environment: `card-agents.sh` needs Node.js on the
   default shell `PATH`, and `project-picker-edge.sh` and `project-start.sh`
-  need `lsof` in `/bin` or `/usr/bin`.
+  need `lsof` in `/bin`, `/usr/bin`, or `/usr/sbin`.
   Use a clean build with the default `./configure` socket settings. After
   changing the configuration, run `make clean` before rebuilding: old objects
   can retain the previous socket settings. `--with-socket-path` can bypass
