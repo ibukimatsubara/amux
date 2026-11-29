@@ -33,6 +33,11 @@ bottom_row()
 	$OUTER capture-pane -pt outer:0.0 -S9 -E9
 }
 
+prompt_closed()
+{
+	! bottom_row | grep -q Z
+}
+
 $INNER new-session -d -s inner -x40 -y10 'sh -c "seq 50; exec sleep 100"' || exit 1
 $INNER set -g status off || exit 1
 $INNER set -g side-status off || exit 1
@@ -65,6 +70,7 @@ for mode in auto-hide modal; do
 	esac
 	$OUTER pipe-pane -t outer:0.0 || exit 1
 	$OUTER send-keys -t outer:0.0 Escape || exit 1
+	wait_until prompt_closed || fail "$mode: prompt did not close"
 	$INNER send-keys -X cancel || exit 1
 	echo "$mode: prompt visible before and after redraw"
 done
