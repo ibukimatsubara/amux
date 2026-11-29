@@ -1,5 +1,7 @@
 # amux
 
+![amux — agent multiplexer](logo/amux-social.png)
+
 amux は、TODO・GitHub の Issue・PR と、それを進める AI エージェントの会話を1つの端末にまとめるターミナルマルチプレクサです。
 [tmux](https://github.com/tmux/tmux) のフォークで、tmux のセッション・ウィンドウの上に看板（カンバン）を載せています。
 
