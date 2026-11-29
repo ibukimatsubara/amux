@@ -2679,7 +2679,7 @@ todo_open(struct client *c, struct cmdq_item *item, int full)
 	if (!todo_selected_card(c, &card, &t, &gc, &sp, &project_id))
 		return;
 
-	wl = todo_card_window(sp, &card, &gc);
+	wl = todo_card_window(sp, &card, &gc, 1);
 	if (wl == NULL)
 		wl = todo_spawn_card(sp, c, item, &card, 0);
 	if (wl != NULL) {

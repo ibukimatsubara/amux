@@ -661,7 +661,7 @@ int	todo_todo_exists(int64_t);
 void	todo_move_project(struct client *, struct todo_card *, int64_t);
 
 struct winlink *todo_card_window(struct session *, struct todo_card *,
-		    const struct github_card *);
+		    const struct github_card *, int);
 
 void	todo_draw_view(struct session *, struct winlink *,
 		    struct todo_card *, struct todo *, struct github_card *,

@@ -414,26 +414,6 @@ todo_dialog_conversation(struct client *c, struct cmdq_item *item,
 		todo_enter_card(c, sp, wl);
 }
 
-/* The card's conversation: its newest window that is not a shell. */
-static struct winlink *
-todo_dialog_agent_window(struct session *s, struct todo_card *card,
-    const struct github_card *gc)
-{
-	struct winlink	**wlp, *wl = NULL;
-	u_int		  n, i;
-
-	n = todo_card_windows(s, card, gc, &wlp);
-	for (i = 0; i < n; i++) {
-		if (options_get_only(wlp[i]->window->options,
-		    "@card_shell") == NULL) {
-			wl = wlp[i];
-			break;
-		}
-	}
-	free(wlp);
-	return (wl);
-}
-
 /* Start a new conversation on the card, beginning with the snippet. */
 static void
 todo_dialog_snippet(struct client *c, struct cmdq_item *item,
@@ -459,7 +439,7 @@ todo_card_enter_conversation(struct client *c)
 
 	if (!todo_selected_card(c, &card, &t, &gc, &sp, &project_id))
 		return (0);
-	wl = todo_dialog_agent_window(sp, &card, &gc);
+	wl = todo_card_window(sp, &card, &gc, 0);
 	if (wl == NULL)
 		return (0);
 	todo_enter_card(c, sp, wl);

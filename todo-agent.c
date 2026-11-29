@@ -381,12 +381,12 @@ todo_selected_card(struct client *c, struct todo_card *card, struct todo **tp,
 }
 
 /*
- * The window of a card the right side shows: its newest conversation, the one
- * Enter goes into, or its newest shell when it has no conversation.
+ * A card's newest conversation, the window Enter goes into and the right side
+ * shows. With no conversation, its newest shell when shell is set, else NULL.
  */
 struct winlink *
 todo_card_window(struct session *s, struct todo_card *card,
-    const struct github_card *gc)
+    const struct github_card *gc, int shell)
 {
 	struct winlink	**wlp, *wl = NULL;
 	u_int		 n, i;
@@ -399,7 +399,7 @@ todo_card_window(struct session *s, struct todo_card *card,
 			break;
 		}
 	}
-	if (wl == NULL && n != 0)
+	if (wl == NULL && shell && n != 0)
 		wl = wlp[0];
 	free(wlp);
 	return (wl);
@@ -496,7 +496,7 @@ todo_show_card(struct client *c)
 	found = todo_selected_card(c, &card, &t, &gc, &sp, &project_id);
 	wl = NULL;
 	if (found && sp != NULL) {
-		wl = todo_card_window(sp, &card, &gc);
+		wl = todo_card_window(sp, &card, &gc, 1);
 		if (wl != NULL && sp != s)
 			wl = todo_link_window(s, wl);
 	}
