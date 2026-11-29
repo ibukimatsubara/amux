@@ -106,6 +106,12 @@ sleep 0.5
 [ -s "$TMP/app.in" ] &&
 	fail "Shift+drag reached the application: $(od -c "$TMP/app.in")"
 
+# A second and third Shift+drag soon after the first are not passed on either.
+$TMUX2 send-keys -t "$OUTER" -l "$(printf '\033[<4;1;1M\033[<36;5;1M\033[<4;5;1m\033[<4;1;1M\033[<36;5;1M\033[<4;5;1m\033[<4;1;1M\033[<36;5;1M\033[<4;5;1m')"
+sleep 1
+[ -s "$TMP/app.in" ] &&
+	fail "quick Shift+drags reached the application: $(od -c "$TMP/app.in")"
+
 : >"$TMP/app.in"
 mouse 16 10 2
 mouse 16 10 2 m
