@@ -8,7 +8,7 @@ tmux 本家の変更は [CHANGES](CHANGES) にある。
 
 ### 修正
 
-- SSH から起動した amux サーバーへローカルの端末からつなぐと、新しい窓に `SSH_CLIENT`・`SSH_TTY` が残り、Antigravity CLI（`agy`）が SSH 接続とみなして未ログインになっていた。`update-environment` の既定に `SSH_CLIENT`・`SSH_TTY` を足した。新しい窓やカードの会話は、操作した端末の `SSH_CLIENT`・`SSH_CONNECTION`・`SSH_TTY` を受け取る。同じセッションに SSH とローカルの端末を同時につないでも、それぞれの端末の値になる（#28）。
+- SSH から起動した amux サーバーへローカルの端末からつなぐと、新しい窓に `SSH_CLIENT`・`SSH_TTY` が残り、Antigravity CLI（`agy`）が SSH 接続とみなして未ログインになっていた。`update-environment` の既定に `SSH_CLIENT`・`SSH_TTY` を足した。新しい窓やカードの会話は、操作した端末の `SSH_CLIENT`・`SSH_CONNECTION`・`SSH_TTY` を受け取る。同じセッションに SSH とローカルの端末を同時につないでも、それぞれの端末の値になる。セッションに明示した値・削除・非表示の指定は優先する（#28）。
 
 ### 変更
 
