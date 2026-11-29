@@ -25,6 +25,10 @@ unset AMUX AMUX_PANE AMUX_BIN AMUX_TODO_ID TMUX TMUX_PANE
 DIR=$(mktemp -d /tmp/amux20.XXXX) || exit 1
 DIR=$(cd "$DIR" && pwd -P)
 mkdir "$DIR/bin"
+# The amux server prefers the amux-decide beside its own executable, so run
+# the copied one: TEST_TMUX and the amux-decide both point into $DIR/bin.
+cp "$TEST_TMUX" "$DIR/bin/amux" || exit 1
+TEST_TMUX=$DIR/bin/amux
 for b in release debug; do
 	f=$(readlink -f ../decide-server/target/$b/amux-decide)
 	[ -x "$f" ] && cp "$f" "$DIR/bin/" && break
