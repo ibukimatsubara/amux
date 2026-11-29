@@ -424,7 +424,7 @@ todo_dialog_snippet(struct client *c, struct cmdq_item *item,
 }
 
 /*
- * Enter the selected card's conversation: the window that is not a shell.
+ * Enter the selected card's conversation, in the pane it started in.
  * Returns 0 when it has none.
  */
 int
@@ -442,6 +442,7 @@ todo_card_enter_conversation(struct client *c)
 	wl = todo_card_window(sp, &card, &gc, 0);
 	if (wl == NULL)
 		return (0);
+	window_set_active_pane(wl->window, todo_api_card_pane(wl->window), 1);
 	todo_enter_card(c, sp, wl);
 	return (1);
 }
