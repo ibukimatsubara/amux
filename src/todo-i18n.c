@@ -226,6 +226,7 @@ static const char *todo_messages[MSG_COUNT][LANG_COUNT] = {
 					    "選んでください" },
 	[MSG_WAITING_TITLE]		= { "Waiting for instructions",
 					    "指示待ち" },
+	[MSG_DECIDE_WAITING]		= { "%u to decide", "判断 %u件" },
 	[MSG_AGENT_CONTEXT_TODO]	= { "Target: TODO \"%s\"\n"
 					    "Project folder: %s",
 					    "対象: TODO「%s」\n"

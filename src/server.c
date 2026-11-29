@@ -49,6 +49,10 @@ static struct event	 server_ev_accept;
 static struct event	 server_ev_tidy;
 static struct event	 server_ev_decide;
 static pid_t		 server_decide_pid = -1;
+static struct bufferevent *server_decide_event;
+static int		 server_decide_fd = -1;
+static u_int		 server_decide_human;
+static char		*server_decide_url;
 
 struct cmd_find_state	 marked_pane;
 
@@ -216,6 +220,135 @@ out:
 	return (ok);
 }
 
+u_int
+server_decide_waiting(void)
+{
+	return (server_decide_human);
+}
+
+const char *
+server_decide_listen(void)
+{
+	return (server_decide_url);
+}
+
+static void
+server_decide_redraw(void)
+{
+	struct client	*c;
+
+	TAILQ_FOREACH(c, &clients, entry) {
+		if (c->session == NULL)
+			continue;
+		c->flags |= CLIENT_REDRAWSTATUS;
+	}
+}
+
+static void
+server_decide_disconnect(void)
+{
+	if (server_decide_event != NULL) {
+		bufferevent_free(server_decide_event);
+		server_decide_event = NULL;
+	}
+	if (server_decide_fd != -1) {
+		close(server_decide_fd);
+		server_decide_fd = -1;
+	}
+}
+
+static void
+server_decide_read_callback(__unused struct bufferevent *bufev,
+    __unused void *data)
+{
+	struct json_node	*root;
+	const char		*listen;
+	char			*line;
+	int64_t			 human;
+	u_int			 waiting;
+	int			 changed = 0;
+
+	for (;;) {
+		line = evbuffer_readln(server_decide_event->input, NULL,
+		    EVBUFFER_EOL_LF);
+		if (line == NULL)
+			break;
+		root = json_parse_extended(line, NULL);
+		free(line);
+		if (root == NULL)
+			continue;
+		if (json_find_number(root, "human", &human, NULL) == 0) {
+			waiting = human < 0 ? 0 : (u_int)human;
+			if (waiting != server_decide_human) {
+				server_decide_human = waiting;
+				changed = 1;
+			}
+		}
+		if (json_find_string(root, "listen", &listen, NULL) == 0 &&
+		    (server_decide_url == NULL ||
+		    strcmp(server_decide_url, listen) != 0)) {
+			free(server_decide_url);
+			server_decide_url = xstrdup(listen);
+			changed = 1;
+		}
+		json_destroy_node(root);
+	}
+	if (changed)
+		server_decide_redraw();
+}
+
+static void
+server_decide_error_callback(__unused struct bufferevent *bufev,
+    __unused short what, __unused void *data)
+{
+	server_decide_disconnect();
+	server_decide_human = 0;
+	free(server_decide_url);
+	server_decide_url = NULL;
+	server_decide_redraw();
+}
+
+static void
+server_decide_connect(void)
+{
+	struct sockaddr_un	sa;
+	char			*path;
+	int			 fd;
+
+	if (server_decide_event != NULL)
+		return;
+	if ((path = server_decide_path()) == NULL)
+		return;
+	memset(&sa, 0, sizeof sa);
+	sa.sun_family = AF_UNIX;
+	if (strlcpy(sa.sun_path, path, sizeof sa.sun_path) >=
+	    sizeof sa.sun_path)
+		goto out;
+	if ((fd = socket(AF_UNIX, SOCK_STREAM, 0)) == -1)
+		goto out;
+	setblocking(fd, 0);
+	if (connect(fd, (struct sockaddr *)&sa, sizeof sa) == -1 &&
+	    errno != EINPROGRESS) {
+		close(fd);
+		goto out;
+	}
+	server_decide_fd = fd;
+	server_decide_event = bufferevent_new(fd,
+	    server_decide_read_callback, NULL, server_decide_error_callback,
+	    NULL);
+	if (server_decide_event == NULL) {
+		close(fd);
+		server_decide_fd = -1;
+		goto out;
+	}
+	bufferevent_enable(server_decide_event, EV_READ|EV_WRITE);
+	bufferevent_write(server_decide_event, "{\"op\":\"watch\"}\n",
+	    strlen("{\"op\":\"watch\"}\n"));
+
+out:
+	free(path);
+}
+
 /* A failed notify is dropped: it is a hint, not a job to retry. */
 void
 server_decide_notify(struct evbuffer *body)
@@ -265,6 +398,7 @@ server_decide_retry(__unused int fd, __unused short events,
 		server_decide_pid = -1;
 	if (!server_decide_connectable() && server_decide_pid == -1)
 		server_decide_pid = todo_spawn_helper("amux-decide");
+	server_decide_connect();
 	evtimer_add(&server_ev_decide, &tv);
 }
 
@@ -367,6 +501,8 @@ server_start(struct tmuxproc *client, uint64_t flags, struct event_base *base,
 	github_stop();
 	if (server_decide_pid != -1)
 		kill(server_decide_pid, SIGTERM);
+	server_decide_disconnect();
+	free(server_decide_url);
 	todo_stop();
 
 	exit(0);

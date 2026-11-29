@@ -1,7 +1,7 @@
 // Copyright (c) 2026 MIBUKI
 // SPDX-License-Identifier: MIT
 
-use crate::{deliver_async, load_decision, load_decisions, now, Shared, State};
+use crate::{deliver_async, load_decision, load_decisions, now, watch_broadcast, Shared, State};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io;
@@ -110,6 +110,7 @@ fn answer(shared: &Arc<Shared>, request: Request, id: i64, body: &str) -> io::Re
 
     if status == 200 {
         reply(request, 200, "application/json", json!({"ok": true}).to_string())?;
+        watch_broadcast(shared);
         deliver_async(Arc::clone(shared), id);
         Ok(())
     } else {
@@ -138,7 +139,9 @@ fn human(shared: &Arc<Shared>, request: Request, id: i64) -> io::Result<()> {
         }
     };
     if status == 200 {
-        reply(request, 200, "application/json", json!({"ok": true}).to_string())
+        reply(request, 200, "application/json", json!({"ok": true}).to_string())?;
+        watch_broadcast(shared);
+        Ok(())
     } else {
         reply(request, status, "text/plain; charset=utf-8", String::new())
     }

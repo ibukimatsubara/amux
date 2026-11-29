@@ -1188,14 +1188,42 @@ todo_project_tabs(struct client *c, struct session *s)
 	return (out);
 }
 
-/* The app header line, in the theme's dim text. */
+/* The app header line, with the decisions waiting for a person on the right. */
 char *
 todo_header(void)
 {
-	char	*out;
+	struct evbuffer	*buffer;
+	const char	*listen;
+	char		*label, *out;
+	u_int		 waiting;
 
-	xasprintf(&out, "#[fg=%s]amux v0.1.0#[default]",
+	buffer = evbuffer_new();
+	if (buffer == NULL)
+		fatalx("out of memory");
+	evbuffer_add_printf(buffer, "#[fg=%s]amux v0.1.0#[default]",
 	    todo_colour(TODO_ROLE_TEXT_DIM));
+	if ((waiting = server_decide_waiting()) != 0) {
+		listen = server_decide_listen();
+#ifdef __GNUC__
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-nonliteral"
+#endif
+		xasprintf(&label, tr(MSG_DECIDE_WAITING), waiting);
+#ifdef __GNUC__
+#pragma GCC diagnostic pop
+#endif
+		evbuffer_add(buffer, "#[align=right]",
+		    strlen("#[align=right]"));
+		todo_add_fg(buffer, TODO_ROLE_ATTENTION);
+		evbuffer_add(buffer, label, strlen(label));
+		todo_add_fg(buffer, TODO_ROLE_TEXT_DIM);
+		evbuffer_add(buffer, " ", 1);
+		todo_add_escaped(buffer, listen == NULL ? "" : listen);
+		evbuffer_add(buffer, "#[default]", strlen("#[default]"));
+		free(label);
+	}
+	out = xmemdup(EVBUFFER_DATA(buffer), EVBUFFER_LENGTH(buffer));
+	evbuffer_free(buffer);
 	return (out);
 }
 

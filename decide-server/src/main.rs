@@ -63,6 +63,7 @@ pub(crate) struct Shared {
     conn: Mutex<Connection>,
     listen: String,
     hooks: Vec<String>,
+    watchers: Mutex<Vec<UnixStream>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -250,6 +251,7 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
         conn: Mutex::new(conn),
         listen: config.listen,
         hooks: config.hooks,
+        watchers: Mutex::new(Vec::new()),
     });
 
     {
@@ -299,6 +301,10 @@ fn handle_ask(stream: UnixStream, shared: Arc<Shared>) -> io::Result<()> {
         }
         return Ok(());
     }
+    if value.get("op").and_then(Value::as_str) == Some("watch") {
+        handle_watch(stream, &shared)?;
+        return Ok(());
+    }
     let request: AskRequest = match serde_json::from_value(value) {
         Ok(request) => request,
         Err(err) => {
@@ -319,6 +325,46 @@ fn handle_ask(stream: UnixStream, shared: Arc<Shared>) -> io::Result<()> {
     }
     http::hook(Arc::clone(&shared), id);
     Ok(())
+}
+
+fn watch_line(shared: &Shared) -> String {
+    let human: i64 = {
+        let conn = shared.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT COUNT(*) FROM decisions WHERE state = 'human'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(0)
+    };
+    format!("{}\n", json!({"human": human, "listen": shared.listen}))
+}
+
+fn handle_watch(stream: UnixStream, shared: &Shared) -> io::Result<()> {
+    stream.set_nonblocking(true)?;
+    let mut watchers = shared.watchers.lock().unwrap();
+    watchers.push(stream);
+    let line = watch_line(shared);
+    let watcher = watchers.last_mut().expect("watcher was just pushed");
+    if watcher
+        .write_all(line.as_bytes())
+        .and_then(|()| watcher.flush())
+        .is_err()
+    {
+        watchers.pop();
+    }
+    Ok(())
+}
+
+pub(crate) fn watch_broadcast(shared: &Shared) {
+    let line = watch_line(shared);
+    let mut watchers = shared.watchers.lock().unwrap();
+    watchers.retain_mut(|watcher| {
+        watcher
+            .write_all(line.as_bytes())
+            .and_then(|()| watcher.flush())
+            .is_ok()
+    });
 }
 
 fn insert_decision(conn: &Connection, request: &AskRequest) -> rusqlite::Result<i64> {
