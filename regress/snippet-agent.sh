@@ -195,6 +195,15 @@ has_pair "$(run_args codex Codexで)" -m codex-model-a ||
 	fail "Codex was not started with the snippet's model"
 has_pair "$(run_args codex Codexで)" -c 'model_reasoning_effort="low"' ||
 	fail "Codex was not started with the snippet's effort"
+
+# With the card's conversation open, a snippet is only sent to it, so its row
+# shows no agent, model or effort.
+keys Enter
+wait_for 'screen | grep -q "会話を開く"' "Enter does not offer the card's conversation"
+screen | grep -q "Codex · Codex Model A" &&
+	fail "a snippet sent to the open conversation shows the agent it would start"
+keys Escape
+wait_for '! screen | grep -q "会話を開く"' "the picker did not close on Escape"
 close_cards
 
 # Claude Code takes the models of claude_models too.
@@ -227,6 +236,28 @@ screen | grep -Eq "既定のまま +[^ │]" &&
 	fail "the plain snippet's row shows a setting it does not have"
 keys Escape
 wait_for '! screen | grep -q "新規チャット"' "the picker did not close on Escape"
+
+# A snippet too long for the terminal is cut to keep its agent, model and
+# effort in view.
+long=$(printf 'あ%.0s' $(seq 1 90))
+printf '{"language": "ja", "snippets": [{"text": "%s", "agent": "codex", "model": "codex-model-a", "effort": "low"}]}\n' \
+	"$long" >"$CONF/settings.json"
+$INNER reload-settings || fail "reload-settings failed"
+keys Enter
+wait_for 'screen | grep -q "新規チャット"' "Enter does not offer a new chat"
+screen | grep -q "Codex · Codex Model A · low" ||
+	fail "a long snippet's row does not show its agent, model and effort"
+keys Escape
+wait_for '! screen | grep -q "新規チャット"' "the picker did not close on Escape"
+cat >"$CONF/settings.json" <<'EOF'
+{"language": "ja",
+ "claude_models": [{"id": "glm-5.3", "name": "GLM 5.3 (OpenCode Go)"}],
+ "snippets": ["既定のまま",
+  {"text": "Codexで", "agent": "codex", "model": "codex-model-a",
+   "effort": "low"},
+  {"text": "GLMで", "agent": "claude", "model": "glm-5.3", "effort": "high"}]}
+EOF
+$INNER reload-settings || fail "reload-settings failed"
 
 # The settings screen shows each snippet's agent, and the model and effort of
 # one with an agent.
@@ -314,15 +345,16 @@ cat >"$CONF/settings.json" <<'EOF'
 {"language": "ja",
  "snippets": [{"text": "指定で", "agent": "codex", "model": "codex-model-a"}]}
 EOF
-$INNER reload-settings
+$INNER reload-settings || fail "reload-settings failed"
 keys , j j j l j j j Enter
-wait_for 'screen | grep -q "medium"' "the effort list does not open"
+wait_for 'screen | grep -q "┌─effort"' "the effort list does not open"
 cat >"$CONF/settings.json" <<'EOF'
 {"language": "ja",
  "snippets": [{"text": "指定で", "agent": "codex", "model": "codex-model-b"}]}
 EOF
-$INNER reload-settings
+$INNER reload-settings || fail "reload-settings failed"
 keys low Enter
+wait_for '! screen | grep -q "┌─effort"' "low was not chosen from the effort list"
 wait_for '[ "$(snippet 0)" = "{\"agent\": \"codex\", \"model\": \"codex-model-b\", \"text\": \"指定で\"}" ]' \
 	"an effort chosen for the old model was saved: $(snippet 0)"
 keys Escape
@@ -333,14 +365,15 @@ keys Escape
 cat >"$CONF/settings.json" <<'EOF'
 {"language": "ja", "snippets": ["同じ", "同じ", "同じ"]}
 EOF
-$INNER reload-settings
+$INNER reload-settings || fail "reload-settings failed"
 keys , j j j l j j j Enter
 wait_for 'screen | grep -q "Antigravity CLI"' "the second snippet's agent list does not open"
 cat >"$CONF/settings.json" <<'EOF'
 {"language": "ja", "snippets": ["同じ", "同じ"]}
 EOF
-$INNER reload-settings
+$INNER reload-settings || fail "reload-settings failed"
 keys Codex Enter
+wait_for '! screen | grep -q "Antigravity CLI"' "Codex was not chosen from the agent list"
 wait_for '[ "$(snippet 0)" = "\"同じ\"" -a "$(snippet 1)" = "\"同じ\"" ]' \
 	"a choice meant for a deleted row was saved: $(snippet 0) $(snippet 1)"
 
