@@ -8296,7 +8296,7 @@ The
 .Ic update\-environment
 session option may be used to update the session environment from the client
 when a new session is created or an old reattached.
-When an attached client creates a window or pane, the
+When a client creates a window or pane, the
 .Ev SSH_CLIENT ,
 .Ev SSH_CONNECTION
 and
@@ -8305,6 +8305,9 @@ variables listed in
 .Ic update\-environment
 are instead taken from that client (and removed if it does not have them),
 so several clients attached to one session each pass their own values.
+This also applies when a client runs a command directly.
+An SSH variable explicitly set, hidden or marked for removal in the session
+environment is not replaced by the client value.
 This is skipped for clients attached with
 .Fl E
 or read-only, and variables given with

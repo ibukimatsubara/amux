@@ -411,10 +411,9 @@ spawn_pane(struct spawn_context *sc, char **cause)
 
 	/* Create an environment for this pane. */
 	child = environ_for_session(s, 0);
-	if (c != NULL && c->session != NULL &&
-	    (~sc->flags & SPAWN_SESSIONENV) &&
+	if (c != NULL && (~sc->flags & SPAWN_SESSIONENV) &&
 	    (c->flags & (CLIENT_READONLY|CLIENT_NOUPDATEENV)) == 0)
-		environ_update_ssh(s->options, c->environ, child);
+		environ_update_ssh(s->options, c->environ, s->environ, child);
 	if (sc->environ != NULL)
 		environ_copy(sc->environ, child);
 	environ_set(child, "AMUX_PANE", 0, "%%%u", new_wp->id);

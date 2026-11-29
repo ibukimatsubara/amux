@@ -107,7 +107,10 @@ environ_find(struct environ *env, const char *name)
 	return (RB_FIND(environ, env, &envent));
 }
 
-/* Set an environment variable. */
+/*
+ * Set an environment variable. ENVIRON_AUTO is owned by the connection
+ * updates below, so an explicit set always drops it.
+ */
 void
 environ_set(struct environ *env, const char *name, int flags, const char *fmt,
     ...)
@@ -115,6 +118,7 @@ environ_set(struct environ *env, const char *name, int flags, const char *fmt,
 	struct environ_entry	*envent;
 	va_list			 ap;
 
+	flags &= ~ENVIRON_AUTO;
 	va_start(ap, fmt);
 	if ((envent = environ_find(env, name)) != NULL) {
 		envent->flags = flags;
@@ -139,6 +143,7 @@ environ_clear(struct environ *env, const char *name)
 	if ((envent = environ_find(env, name)) != NULL) {
 		free(envent->value);
 		envent->value = NULL;
+		envent->flags &= ~ENVIRON_AUTO;
 	} else {
 		envent = xmalloc(sizeof *envent);
 		envent->name = xstrdup(name);
@@ -181,6 +186,15 @@ environ_unset(struct environ *env, const char *name)
 	free(envent);
 }
 
+static void
+environ_mark_auto(struct environ *env, const char *name)
+{
+	struct environ_entry	*envent;
+
+	if ((envent = environ_find(env, name)) != NULL)
+		envent->flags |= ENVIRON_AUTO;
+}
+
 /* Copy variables from a destination into a source environment. */
 void
 environ_update(struct options *oo, struct environ *src, struct environ *dst)
@@ -201,12 +215,16 @@ environ_update(struct options *oo, struct environ *src, struct environ *dst)
 		found = 0;
 		RB_FOREACH_SAFE(envent, environ, src, envent1) {
 			if (fnmatch(ov->string, envent->name, 0) == 0) {
-				environ_set(dst, envent->name, 0, "%s", envent->value);
+				environ_set(dst, envent->name, 0, "%s",
+				    envent->value);
+				environ_mark_auto(dst, envent->name);
 				found = 1;
 			}
 		}
-		if (!found)
+		if (!found) {
 			environ_clear(dst, ov->string);
+			environ_mark_auto(dst, ov->string);
+		}
 		a = options_array_next(a);
 	}
 }
@@ -215,15 +233,17 @@ environ_update(struct options *oo, struct environ *src, struct environ *dst)
  * Copy the SSH variables selected by update-environment from a client into a
  * child environment. A selected variable missing from the client is cleared,
  * so a pane opened from a local terminal does not inherit the SSH variables
- * the server started with.
+ * the server started with. A session variable set explicitly (rather than
+ * imported by a connection) keeps its session value.
  */
 void
-environ_update_ssh(struct options *oo, struct environ *src, struct environ *dst)
+environ_update_ssh(struct options *oo, struct environ *src,
+    struct environ *session, struct environ *dst)
 {
 	static const char *const	 names[] = {
 		"SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY"
 	};
-	struct environ_entry		*envent;
+	struct environ_entry		*envent, *senvent;
 	struct options_entry		*o;
 	struct options_array_item	*a;
 	union options_value		*ov;
@@ -237,6 +257,10 @@ environ_update_ssh(struct options *oo, struct environ *src, struct environ *dst)
 		ov = options_array_item_value(a);
 		for (i = 0; i < nitems(names); i++) {
 			if (fnmatch(ov->string, names[i], 0) != 0)
+				continue;
+			senvent = environ_find(session, names[i]);
+			if (senvent != NULL &&
+			    (~senvent->flags & ENVIRON_AUTO))
 				continue;
 			envent = environ_find(src, names[i]);
 			if (envent != NULL && envent->value != NULL) {

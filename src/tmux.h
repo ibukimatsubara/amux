@@ -1679,6 +1679,7 @@ struct environ_entry {
 
 	int		 flags;
 #define ENVIRON_HIDDEN 0x1
+#define ENVIRON_AUTO 0x2
 
 	RB_ENTRY(environ_entry) entry;
 };
@@ -3076,7 +3077,8 @@ void	environ_clear(struct environ *, const char *);
 void	environ_put(struct environ *, const char *, int);
 void	environ_unset(struct environ *, const char *);
 void	environ_update(struct options *, struct environ *, struct environ *);
-void	environ_update_ssh(struct options *, struct environ *, struct environ *);
+void	environ_update_ssh(struct options *, struct environ *, struct environ *,
+	    struct environ *);
 void	environ_push(struct environ *);
 void printflike(2, 3) environ_log(struct environ *, const char *, ...);
 struct environ *environ_for_session(struct session *, int);
