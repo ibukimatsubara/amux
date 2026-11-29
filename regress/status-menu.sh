@@ -96,8 +96,15 @@ $TMUX2 set -g status off || exit 1
 $TMUX2 respawn-pane -k -t outer:0.0 "$TMUX attach -t inner" || exit 1
 sleep 1
 
-# amux has no tmux side status (see amux-excluded), so only the horizontal
-# status line is checked.
+$TMUX set -g status off || exit 1
+$TMUX set -g side-status left || exit 1
+$TMUX set -g side-status-format \
+    '#{W:#[range=window|#{window_index}]#I:#W#[norange]#[nl]}' || exit 1
+sleep 0.5
+check_menu 2 1 0 '2 56'
+check_menu 2 2 1 '3 56'
+$TMUX set -g side-status off || exit 1
+
 $TMUX set -g status 2 || exit 1
 $TMUX set -g 'status-format[0]' \
     '#[range=window|0]0:zero#[norange] #[range=window|1]1:one#[norange]' || \

@@ -2,9 +2,7 @@
 
 . ./regress-common.inc
 
-# Status drags must target the window under the pointer as it moves. amux's
-# side status is the TODO board (see amux-excluded), so only the status line
-# is dragged.
+# Status drags must target the window under the pointer as it moves.
 
 PATH=/bin:/usr/bin
 TERM=screen
@@ -50,6 +48,22 @@ check_order()
 	    fail "window order did not become '$*'"
 }
 
+# Check that the side status is drawn before sending mouse input.
+# Do not slice by column since the captured border contains UTF-8.
+side_drawn()
+{
+	$TMUX2 capture-pane -p -S0 -E2 >"$CAPTURE" || return 1
+	LC_ALL=C awk '
+	    {
+		if (!match($0, /AAA|BBB|CCC/))
+		    next
+		if (RSTART > 12)
+		    next
+		print substr($0, RSTART, RLENGTH)
+	    }
+	' "$CAPTURE"
+}
+
 $TMUX new-session -d -s inner -n AAA -x 60 -y 20 'sleep 180' || exit 1
 $TMUX new-window -d -n BBB 'sleep 180' || exit 1
 $TMUX new-window -d -n CCC 'sleep 180' || exit 1
@@ -92,7 +106,31 @@ for position in bottom top; do
 	$TMUX swap-window -d -s inner:1 -t inner:0 || exit 1
 done
 
+# The same targeting must work vertically on the side status line.
+$TMUX bind -n MouseDown1SideStatus \
+    'selectw ; set -F @drag_window "#{window_id}"' || exit 1
+$TMUX bind -n MouseDrag1SideStatus run -C 'swapw -ds#{@drag_window}' || exit 1
+$TMUX bind -n MouseDragEnd1SideStatus set -u @drag_window || exit 1
+$TMUX set -g status off || exit 1
+$TMUX set -g side-status-format \
+    '#{W:#[range=window|#{window_index}]#W#[norange]#[nl]}' || exit 1
+$TMUX set -g side-status left || exit 1
+wait_for_output "$(printf 'AAA\nBBB\nCCC')" side_drawn ||
+    fail 'side status did not draw'
+mouse 0 2 1 M
+mouse 32 3 1 M
+mouse 32 2 2 M
+check_order BBB AAA CCC
+mouse 32 2 3 M
+check_order BBB CCC AAA
+mouse 0 2 3 m
+wait_for_output '' $TMUX show -qv @drag_window ||
+    fail 'side drag end did not clear the saved window'
+$TMUX swap-window -d -s inner:2 -t inner:1 || exit 1
+$TMUX swap-window -d -s inner:1 -t inner:0 || exit 1
+
 # Keep real coordinates for bindings that use motion outside the status area.
+$TMUX set -g side-status off || exit 1
 $TMUX set -g status-position top || exit 1
 $TMUX set -g status 2 || exit 1
 $TMUX set -g 'status-format[0]' '#[range=window|0]AAA#[norange]' || exit 1
