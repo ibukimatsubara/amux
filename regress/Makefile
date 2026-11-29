@@ -51,6 +51,7 @@ $(TESTS): prepare
 		rm -f "$$log"; \
 		printf '%-40s SKIP (%ss)\n' "$@" "$$((end - start))" ;; \
 	*) \
+		printf '\nTest directory retained: %s\n' "$$dir" >> "$$log"; \
 		printf '%-40s FAIL (%ss)\n log: %s\n test directory: %s\n' \
 		    "$@" "$$((end - start))" "$$log" "$$dir" ;; \
 	esac

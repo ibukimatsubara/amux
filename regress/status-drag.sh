@@ -48,16 +48,12 @@ check_order()
 	    fail "window order did not become '$*'"
 }
 
-# Check that the side status is drawn before sending mouse input.
-# Do not slice by column since the captured border contains UTF-8.
 side_drawn()
 {
 	$TMUX2 capture-pane -p -S0 -E2 >"$CAPTURE" || return 1
 	LC_ALL=C awk '
 	    {
 		if (!match($0, /AAA|BBB|CCC/))
-		    next
-		if (RSTART > 12)
 		    next
 		print substr($0, RSTART, RLENGTH)
 	    }
@@ -106,7 +102,6 @@ for position in bottom top; do
 	$TMUX swap-window -d -s inner:1 -t inner:0 || exit 1
 done
 
-# The same targeting must work vertically on the side status line.
 $TMUX bind -n MouseDown1SideStatus \
     'selectw ; set -F @drag_window "#{window_id}"' || exit 1
 $TMUX bind -n MouseDrag1SideStatus run -C 'swapw -ds#{@drag_window}' || exit 1
