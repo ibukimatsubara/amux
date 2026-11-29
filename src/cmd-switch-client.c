@@ -168,6 +168,11 @@ cmd_switch_client_exec(struct cmd *self, struct cmdq_item *item)
 		}
 	}
 
+	if (args_has(args, 'E'))
+		tc->flags |= CLIENT_NOUPDATEENV;
+	else
+		tc->flags &= ~CLIENT_NOUPDATEENV;
+
 	if (!args_has(args, 'E') && (~tc->flags & CLIENT_READONLY))
 		environ_update(s->options, tc->environ, s->environ);
 

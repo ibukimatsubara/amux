@@ -211,6 +211,44 @@ environ_update(struct options *oo, struct environ *src, struct environ *dst)
 	}
 }
 
+/*
+ * Copy the SSH variables selected by update-environment from a client into a
+ * child environment. A selected variable missing from the client is cleared,
+ * so a pane opened from a local terminal does not inherit the SSH variables
+ * the server started with.
+ */
+void
+environ_update_ssh(struct options *oo, struct environ *src, struct environ *dst)
+{
+	static const char *const	 names[] = {
+		"SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY"
+	};
+	struct environ_entry		*envent;
+	struct options_entry		*o;
+	struct options_array_item	*a;
+	union options_value		*ov;
+	u_int				 i;
+
+	o = options_get(oo, "update-environment");
+	if (o == NULL)
+		return;
+	a = options_array_first(o);
+	while (a != NULL) {
+		ov = options_array_item_value(a);
+		for (i = 0; i < nitems(names); i++) {
+			if (fnmatch(ov->string, names[i], 0) != 0)
+				continue;
+			envent = environ_find(src, names[i]);
+			if (envent != NULL && envent->value != NULL) {
+				environ_set(dst, names[i], 0, "%s",
+				    envent->value);
+			} else
+				environ_clear(dst, names[i]);
+		}
+		a = options_array_next(a);
+	}
+}
+
 /* Push environment into the real environment - use after fork(). */
 void
 environ_push(struct environ *env)

@@ -296,6 +296,13 @@ cmd_new_session_exec(struct cmd *self, struct cmdq_item *item)
 	if (!detached && sname == NULL && count == 0)
 		options_set_string(s->options, "@amux_start", 0, "1");
 
+	if (!detached && c != NULL) {
+		if (args_has(args, 'E'))
+			c->flags |= CLIENT_NOUPDATEENV;
+		else
+			c->flags &= ~CLIENT_NOUPDATEENV;
+	}
+
 	/* Spawn the initial window. */
 	sc.item = item;
 	sc.s = s;

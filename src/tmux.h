@@ -2468,6 +2468,7 @@ struct client {
 #define CLIENT_TODO_DIALOG 0x80000000000ULL
 #define CLIENT_ARGUMENTS 0x100000000000ULL
 #define CLIENT_TODO_FULL 0x200000000000ULL
+#define CLIENT_NOUPDATEENV 0x400000000000ULL
 #define CLIENT_ALLREDRAWFLAGS		\
 	(CLIENT_REDRAWWINDOW|		\
 	 CLIENT_REDRAWSTATUS|		\
@@ -3074,6 +3075,7 @@ void	environ_clear(struct environ *, const char *);
 void	environ_put(struct environ *, const char *, int);
 void	environ_unset(struct environ *, const char *);
 void	environ_update(struct options *, struct environ *, struct environ *);
+void	environ_update_ssh(struct options *, struct environ *, struct environ *);
 void	environ_push(struct environ *);
 void printflike(2, 3) environ_log(struct environ *, const char *, ...);
 struct environ *environ_for_session(struct session *, int);

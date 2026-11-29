@@ -134,6 +134,11 @@ cmd_attach_session(struct cmdq_item *item, const char *tflag, int dflag,
 		c->flags |= (CLIENT_READONLY|CLIENT_IGNORESIZE);
 	}
 
+	if (Eflag)
+		c->flags |= CLIENT_NOUPDATEENV;
+	else
+		c->flags &= ~CLIENT_NOUPDATEENV;
+
 	c->last_session = c->session;
 	if (c->session != NULL) {
 		if (dflag || xflag) {
