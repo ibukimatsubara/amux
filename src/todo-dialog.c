@@ -762,7 +762,7 @@ todo_menu(struct client *c)
 }
 
 static char *
-todo_snippet_model(enum todo_agent agent, const char *id)
+todo_snippet_model(enum todo_agent agent, const char *id, int id_only)
 {
 	struct todo_model	*models;
 	const char		*name;
@@ -782,16 +782,17 @@ todo_snippet_model(enum todo_agent agent, const char *id)
 		}
 	}
 	todo_agent_models_free(models);
-	if (duplicate)
-		xasprintf(&out, "%s (%s)", name, id);
-	else
-		out = xstrdup(name);
+	if (!duplicate)
+		return (xstrdup(name));
+	if (id_only)
+		return (xstrdup(id));
+	xasprintf(&out, "%s (%s)", name, id);
 	return (out);
 }
 
 /* What a snippet's row shows of the agent, model and effort it starts. */
 static char *
-todo_snippet_settings(const struct todo_snippet *sn)
+todo_snippet_settings(const struct todo_snippet *sn, int id_only)
 {
 	char		*model, *out;
 
@@ -799,7 +800,7 @@ todo_snippet_settings(const struct todo_snippet *sn)
 		return (NULL);
 	model = NULL;
 	if (sn->model != NULL)
-		model = todo_snippet_model(sn->agent, sn->model);
+		model = todo_snippet_model(sn->agent, sn->model, id_only);
 	if (model != NULL && sn->effort != NULL)
 		xasprintf(&out, "  %s · %s · %s",
 		    todo_agent_display_names[sn->agent], model, sn->effort);
@@ -819,15 +820,25 @@ todo_snippet_settings(const struct todo_snippet *sn)
 #define TODO_SNIPPET_LABEL_MIN 10
 
 static char *
-todo_snippet_row(char *label, const char *settings, u_int width)
+todo_snippet_row(char *label, const char *settings,
+    const struct todo_snippet *sn, u_int width)
 {
-	char	*cut, *tail, *out;
+	char	*cut, *id_settings, *tail, *out;
 	u_int	 label_width, settings_width, room, head_width, tail_width;
 
 	if (settings == NULL)
 		return (label);
 	label_width = utf8_cstrwidth(label);
 	settings_width = utf8_cstrwidth(settings);
+	id_settings = NULL;
+	if (label_width + settings_width > width &&
+	    width < settings_width + 1 + TODO_SNIPPET_LABEL_MIN) {
+		id_settings = todo_snippet_settings(sn, 1);
+		if (id_settings != NULL) {
+			settings = id_settings;
+			settings_width = utf8_cstrwidth(settings);
+		}
+	}
 	/*
 	 * With too little room left for the label, keep it whole and let the
 	 * menu cut the end of the row as before.
@@ -836,6 +847,7 @@ todo_snippet_row(char *label, const char *settings, u_int width)
 	    width < settings_width + 1 + TODO_SNIPPET_LABEL_MIN) {
 		xasprintf(&out, "%s%s", label, settings);
 		free(label);
+		free(id_settings);
 		return (out);
 	}
 	room = width - settings_width - 1;
@@ -847,6 +859,7 @@ todo_snippet_row(char *label, const char *settings, u_int width)
 	free(cut);
 	free(tail);
 	free(label);
+	free(id_settings);
 	return (out);
 }
 
@@ -900,8 +913,8 @@ todo_snippet_dialog(struct client *c)
 			free(label);
 			label = prefixed;
 		}
-		settings = open_pane != NULL ? NULL : todo_snippet_settings(sn);
-		item = todo_snippet_row(label, settings, limit);
+		settings = open_pane != NULL ? NULL : todo_snippet_settings(sn, 0);
+		item = todo_snippet_row(label, settings, sn, limit);
 		free(settings);
 		todo_dialog_add_row(&items, &rows, &n, item,
 		    TODO_DIALOG_SNIPPET);
