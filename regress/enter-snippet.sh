@@ -92,6 +92,18 @@ screen()
 	$OUTER capture-pane -pt outer
 }
 
+# The right side of the settings screen, one line each.
+right()
+{
+	screen | sed -n 's/^[^│]*│\([^│]*\).*/\1/p'
+}
+
+# The right side joined, without spaces, for text wrapped over lines.
+guide()
+{
+	right | tr -d ' \n'
+}
+
 snippets()
 {
 	python3 -c '
@@ -135,15 +147,16 @@ keys j
 
 # With no snippets, スニペット says so and how to add one (#15). The keys and
 # how a snippet is used on the board stay shown once there is one, and the
-# empty line comes back when the last one is removed.
+# empty line comes back when the last one is removed. The guide wraps to the
+# right side, so all of it is read on an 80-column terminal.
 keys ,
 wait_for 'screen | grep -q "スニペット"' "the settings screen has no スニペット"
+$OUTER resize-window -t outer -x 80 || fail "resize-window failed"
 keys j j j
-wait_for 'screen | grep -q "スニペットはまだありません。a で追加します。"' \
+wait_for 'guide | grep -q "スニペットはまだありません。aで追加します。"' \
 	"スニペット does not say there are none"
-screen | grep -q "a 追加   Enter 直す   d 消す" ||
-	fail "スニペット does not show its keys"
-screen | grep -q "看板のカードで Enter を押すと" ||
+guide | grep -q "a追加Enter直すd消す" || fail "スニペット does not show its keys"
+guide | grep -q "看板のカードでEnterを押すと、スニペットを選んで会話へ送れます。" ||
 	fail "スニペット does not say how to use a snippet"
 keys a
 wait_for 'screen | grep -q "スニペット:"' "a does not ask for the first snippet"
@@ -152,18 +165,42 @@ keys Enter
 wait_for '[ "$(snippets)" = "最初の一件" ]' \
 	"a did not save the first snippet: $(snippets)"
 wait_for 'screen | grep -q "最初の一件"' "スニペット does not list the first snippet"
-screen | grep -q "スニペットはまだありません" &&
+guide | grep -q "スニペットはまだありません" &&
 	fail "スニペット still says there are none"
-screen | grep -q "a 追加   Enter 直す   d 消す" ||
+guide | grep -q "a追加Enter直すd消す" ||
 	fail "スニペット hides its keys once there is a snippet"
-screen | grep -q "看板のカードで Enter を押すと" ||
+guide | grep -q "看板のカードでEnterを押すと、スニペットを選んで会話へ送れます。" ||
 	fail "スニペット hides how to use a snippet once there is one"
 keys l d
 wait_for '[ -z "$(snippets)" ]' "d did not remove the snippet: $(snippets)"
-wait_for 'screen | grep -q "スニペットはまだありません"' \
+wait_for 'guide | grep -q "スニペットはまだありません"' \
 	"スニペット does not say there are none after the last one is removed"
-keys d Enter
+# The keys are back on the categories: j goes to ショートカットキー.
+keys j
+wait_for 'right | grep -q "設定を開く"' \
+	"j after removing the last snippet did not go to ショートカットキー"
 [ -z "$(snippets)" ] || fail "a key on the guide changed the snippets: $(snippets)"
+keys Escape
+wait_for 'screen | grep -q "承認済み"' "Escape did not go back to the board"
+$OUTER resize-window -t outer -x 160 || fail "resize-window failed"
+
+# A list longer than the side still shows the guide once the last snippet is
+# picked.
+python3 -c '
+import json, sys
+json.dump({"language": "ja",
+    "snippets": ["snippet %d" % i for i in range(1, 31)]},
+    open(sys.argv[1], "w"))
+' "$CONF/settings.json"
+$INNER reload-settings || fail "reload-settings failed"
+keys ,
+wait_for 'screen | grep -q "スニペット"' "the settings screen has no スニペット"
+keys j j j l
+wait_for 'right | grep -q "snippet 1"' "スニペット does not list the snippets"
+keys j j j j j j j j j j j j j j j j j j j j j j j j j j j j j j
+wait_for 'right | grep -q "snippet 30"' "j does not reach the last snippet"
+guide | grep -q "看板のカードでEnterを押すと、スニペットを選んで会話へ送れます。" ||
+	fail "the last snippet does not show the guide under a long list"
 keys Escape
 wait_for 'screen | grep -q "承認済み"' "Escape did not go back to the board"
 
