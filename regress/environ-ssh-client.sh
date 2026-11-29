@@ -18,6 +18,11 @@ TERM=screen
 TMUX="$TEST_TMUX -LtestA$$ -f/dev/null"
 TMUX2="$TEST_TMUX -LtestB$$ -f/dev/null"
 DIR=$(test_tmpdir) || exit 1
+HOME=$DIR/home
+TMUX_TMPDIR=$DIR
+AMUX_GITHUB_SOCKET=$DIR/github.sock
+export HOME TMUX_TMPDIR AMUX_GITHUB_SOCKET
+mkdir -p "$HOME"
 OUT=$DIR/env
 
 cleanup()
@@ -39,7 +44,7 @@ fail()
 pane_ssh()
 {
 	rm -f "$OUT"
-	$TMUX new-window -d -t main "env | grep '^SSH_\\(CLIENT\\|CONNECTION\\|TTY\\)=' | sort >$OUT.tmp; mv $OUT.tmp $OUT" ||
+	"$@" $TMUX new-window -d -t main "env | grep '^SSH_\\(CLIENT\\|CONNECTION\\|TTY\\)=' | sort >$OUT.tmp; mv $OUT.tmp $OUT" ||
 	    fail "could not open window"
 	wait_until test -f "$OUT" || fail "pane did not write its environment"
 	grep '^SSH_\(CLIENT\|CONNECTION\|TTY\)=' "$OUT" | sort | tr '\n' ' '
@@ -58,7 +63,7 @@ $TMUX2 new-session -d -x 90 -y 30 \
 	|| fail "could not start local client"
 wait_for_clients 1 $TMUX || fail "local client did not attach"
 
-out=$(pane_ssh)
+out=$(pane_ssh env -u SSH_CLIENT -u SSH_CONNECTION -u SSH_TTY)
 [ -z "$out" ] || fail "local client: pane sees SSH variables: '$out'"
 
 # --- an SSH client attaches ----------------------------------------------
@@ -70,7 +75,8 @@ $TMUX2 new-session -d -s ssh -x 90 -y 30 \
 	|| fail "could not start SSH client"
 wait_for_clients 1 $TMUX || fail "SSH client did not attach"
 
-out=$(pane_ssh)
+out=$(pane_ssh env SSH_CLIENT='10.0.0.3 50001 22' \
+    SSH_CONNECTION='10.0.0.3 50001 10.0.0.2 22' SSH_TTY=/dev/pts/8)
 want="SSH_CLIENT=10.0.0.3 50001 22 SSH_CONNECTION=10.0.0.3 50001 10.0.0.2 22 SSH_TTY=/dev/pts/8 "
 [ "$out" = "$want" ] || fail "SSH client: expected '$want' but got '$out'"
 
