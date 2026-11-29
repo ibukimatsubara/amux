@@ -129,4 +129,32 @@ $INNER set-environment -ut main SSH_CONNECTION || fail "could not unset SSH_CONN
 $INNER set-environment -ut main SSH_TTY || fail "could not unset SSH_TTY"
 check_window ssh F7 "$ssh_want" "unset session values follow client"
 
+$OUTER kill-session -t ssh || fail "could not detach SSH client"
+wait_for_clients 2 $INNER || fail "SSH client did not detach"
+$OUTER new-session -d -s ssh -x 90 -y 30 \
+    "env SSH_CLIENT='10.0.0.3 50001 22' SSH_CONNECTION='10.0.0.3 50001 10.0.0.2 22' SSH_TTY=/dev/pts/8 $INNER attach -t main" ||
+    fail "could not restart SSH client"
+wait_for_clients 3 $INNER || fail "SSH client did not reattach"
+$INNER customize-mode -t main:0 \
+    -F 'CM #{?is_option,O,#{?is_environment,E,K}} #{option_name}#{environment_name}#{key}=#{option_value}#{environment_value}' \
+    -f '#{==:#{environment_name},SSH_CLIENT}' || fail "could not open customize-mode"
+wait_for_output 1 $INNER display-message -p -t main:0 '#{pane_in_mode}' ||
+    fail "customize-mode did not open"
+sleep 0.3
+for key in j j j j j j Right j Enter; do
+	$INNER send-keys -t main:0 "$key" || fail "could not select session environment"
+done
+sleep 0.3
+$INNER send-keys -t main:0 C-u || fail "could not clear environment prompt"
+$INNER send-keys -t main:0 -l manual || fail "could not enter environment value"
+$INNER send-keys -t main:0 Enter || fail "could not save environment value"
+wait_for_output SSH_CLIENT=manual $INNER show-environment -t main SSH_CLIENT ||
+    fail "customize-mode did not save environment value"
+$INNER send-keys -t main:0 q || fail "could not close customize-mode"
+wait_for_output 0 $INNER display-message -p -t main:0 '#{pane_in_mode}' ||
+    fail "customize-mode did not close"
+check_window ssh F7 \
+    "SSH_CLIENT=manual SSH_CONNECTION=10.0.0.3 50001 10.0.0.2 22 SSH_TTY=/dev/pts/8 " \
+    "customize-mode session value"
+
 [ "$failures" -eq 0 ] || exit 1
