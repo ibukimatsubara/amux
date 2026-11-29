@@ -445,8 +445,8 @@ todo_dialog_snippet(struct client *c, struct cmdq_item *item,
 }
 
 /*
- * Enter the selected card's conversation: the window that is not a shell,
- * the one its right side would show. Returns 0 when it has none.
+ * Enter the selected card's conversation: the window that is not a shell.
+ * Returns 0 when it has none.
  */
 int
 todo_card_enter_conversation(struct client *c)

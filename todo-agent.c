@@ -380,7 +380,8 @@ todo_selected_card(struct client *c, struct todo_card *card, struct todo **tp,
 	return (1);
 }
 
-/* The newest window of a card, the one the right side and Enter use. */
+/* The newest window of a card, the one the right side shows. Without a
+ * conversation, Enter opens this too (todo.c). */
 struct winlink *
 todo_card_window(struct session *s, struct todo_card *card,
     const struct github_card *gc)
