@@ -6,7 +6,8 @@
 # - Shift+drag selects and copies with amux even when the application has
 #   the mouse.
 # - Ctrl+click opens the link under the mouse (OSC 8 or plain URL, including
-#   one wrapped over two rows) and is not passed to the application.
+#   one wrapped over two rows) and is not passed to the application. What the
+#   opener prints does not cover the pane, so later clicks still work.
 #
 # A real client is attached inside an outer tmux pane and mouse sequences are
 # written to it, as in format-mouse.sh.
@@ -44,7 +45,8 @@ cleanup
 TMP=$(mktemp -d)
 mkdir "$TMP/bin"
 for opener in xdg-open open; do
-	printf '#!/bin/sh\necho "$1" >>%s/opened\n' "$TMP" >"$TMP/bin/$opener"
+	printf '#!/bin/sh\necho "$1" >>%s/opened\necho Opening in existing browser session.\necho warn >&2\n' \
+	    "$TMP" >"$TMP/bin/$opener"
 	chmod +x "$TMP/bin/$opener"
 done
 PATH=$TMP/bin:$PATH
@@ -101,6 +103,8 @@ sleep 1
 printf 'https://example.com/plain\nhttps://example.com/osc8\nhttps://example.com/wrapped/0123456789abcdef\nhttps://example.com/wrapped/0123456789abcdef\n' >"$TMP/expected"
 cmp -s "$TMP/expected" "$TMP/opened" ||
 	fail "Ctrl+click opened: $(cat "$TMP/opened" 2>/dev/null)"
+[ "$($TMUX display -pt t '#{pane_in_mode}')" = 0 ] ||
+	fail "opener output put the pane in a mode"
 [ -s "$TMP/app.in" ] &&
 	fail "Ctrl+click on a link reached the application"
 
