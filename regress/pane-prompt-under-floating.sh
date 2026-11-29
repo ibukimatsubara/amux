@@ -34,6 +34,16 @@ fail()
 	exit 1
 }
 
+redraw_complete()
+{
+	[ -f "$2" ] || return 1
+	perl -0777 -e '
+		$needle = shift;
+		$data = <>;
+		exit($data =~ /\e\[\?2026h(?:(?!\e\[\?2026l).)*\Q$needle\E(?:(?!\e\[\?2026l).)*\e\[\?2026l/s ? 0 : 1);
+	' "$1" "$2"
+}
+
 bottom_row()
 {
 	$TMUX2 capture-pane -pt outer:0.0 -S9 -E9
@@ -46,6 +56,7 @@ prompt_and_floating()
 
 $TMUX new-session -d -s inner -x 40 -y 10 'exec sleep 100' || exit 1
 $TMUX set -g status off || exit 1
+$TMUX set -as terminal-features ",*:sync" || exit 1
 $TMUX set -g window-size manual || exit 1
 $TMUX set -g side-status off || exit 1
 TILED=$($TMUX display -p -t inner '#{pane_id}') || exit 1
@@ -75,7 +86,7 @@ prompt_and_floating ||
 
 $TMUX2 pipe-pane -O -t outer:0.0 "cat >'$DIR/redraw'" || exit 1
 $TMUX refresh-client -t "$CLIENT" || exit 1
-wait_for_text PROMPTX cat "$DIR/redraw" || fail "redraw output not received"
+wait_until redraw_complete PROMPTX "$DIR/redraw" || fail "redraw output not received"
 prompt_and_floating ||
     fail "prompt or floating pane lost after redraw: $(bottom_row)"
 

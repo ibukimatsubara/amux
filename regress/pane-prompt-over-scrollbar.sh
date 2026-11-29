@@ -28,6 +28,16 @@ fail()
 	exit 1
 }
 
+redraw_complete()
+{
+	[ -f "$2" ] || return 1
+	perl -0777 -e '
+		$needle = shift;
+		$data = <>;
+		exit($data =~ /\e\[\?2026h(?:(?!\e\[\?2026l).)*\Q$needle\E(?:(?!\e\[\?2026l).)*\e\[\?2026l/s ? 0 : 1);
+	' "$1" "$2"
+}
+
 bottom_row()
 {
 	$OUTER capture-pane -pt outer:0.0 -S9 -E9
@@ -40,6 +50,7 @@ prompt_closed()
 
 $INNER new-session -d -s inner -x40 -y10 'sh -c "seq 50; exec sleep 100"' || exit 1
 $INNER set -g status off || exit 1
+$INNER set -as terminal-features ",*:sync" || exit 1
 $INNER set -g side-status off || exit 1
 $INNER set -g window-size manual || exit 1
 $INNER setw pane-scrollbars-position left || exit 1
@@ -63,7 +74,7 @@ for mode in auto-hide modal; do
 	esac
 	$OUTER pipe-pane -O -t outer:0.0 "cat >'$DIR/redraw-$mode'" || exit 1
 	$INNER refresh-client -t "$CLIENT" || exit 1
-	wait_for_text Z cat "$DIR/redraw-$mode" || fail "$mode: redraw output not received"
+	wait_until redraw_complete Z "$DIR/redraw-$mode" || fail "$mode: redraw output not received"
 	case $(bottom_row) in
 		:Z*) ;;
 		*) fail "$mode: default prompt hidden after redraw: $(bottom_row)" ;;
@@ -79,7 +90,7 @@ for mode in auto-hide modal; do
 	esac
 	$OUTER pipe-pane -O -t outer:0.0 "cat >'$DIR/redraw-wide-$mode'" || exit 1
 	$INNER refresh-client -t "$CLIENT" || exit 1
-	wait_for_text Z cat "$DIR/redraw-wide-$mode" || fail "$mode: wide redraw output not received"
+	wait_until redraw_complete Z "$DIR/redraw-wide-$mode" || fail "$mode: wide redraw output not received"
 	case $(bottom_row) in
 		'中 Z'*) ;;
 		*) fail "$mode: wide prompt hidden after redraw: $(bottom_row)" ;;
