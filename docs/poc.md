@@ -11,6 +11,29 @@ amux の看板（TODO・Issue・PR）と Claude Code を使うまでの手順で
 
 - `gh`（GitHub にログイン済み。`gh auth status` で確かめる）
 - `claude`（Claude Code。TODO から開くときに使う）
+- `curl`（webhook を送るとき。`build.md` の手順で入る）
+
+### 状態変化を webhook で知らせる
+
+`~/.config/amux/settings.json` の `webhooks` に URL を並べると、カードの状態が変わったときに JSON を POST します。
+常駐のエージェントやチャットが、amux を読みに行かなくても確認待ちや修正待ちに気づけます。
+
+```json
+{"webhooks": ["https://hooks.slack.com/services/...", "http://127.0.0.1:9000/amux"]}
+```
+
+送るのは、状態が変わったときの1回だけです。再送はしません。
+
+| `to` | 送るとき |
+| --- | --- |
+| `waiting` | カードの会話が確認待ちになったとき |
+| `replied` | カードの会話が返答済みになったとき |
+| `review_waiting` | PR がレビュー待ちになったとき |
+| `fix_waiting` | PR が修正待ち（Waiting for fixes）になったとき |
+
+JSON は `event`（`state_changed`）・`server_socket`・`at`・`project`・`target`・`from`・`to` を持ちます。
+`target` は、会話なら `{"type":"session","id":"@12","about":{"kind":"todo","id":"5","title":"..."}}`、PR なら `{"type":"card","kind":"pr","number":10,"title":"..."}` です。
+URL ごとに独立して送るので、1つが失敗しても、ほかの URL と amux は止まりません。
 
 ## 使い方
 
