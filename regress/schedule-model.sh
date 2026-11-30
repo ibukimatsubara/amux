@@ -303,6 +303,26 @@ wait_for '[ "$(jq_ "$CONF/schedules.json" "\"effort\" in j[\"schedules\"][0]")" 
 	"a model without the chosen effort kept it"
 wait_for 'screen | grep -Eq "effort +既定"' "the effort row does not go back to 既定"
 
+# An effort list opened before the model changed does not save its choice for
+# the new model. Codex Model B does not take medium, which Model A does.
+keys j Enter
+wait_for 'screen | grep -q "┌─effort"' "the effort list does not open again"
+python3 - "$CONF/schedules.json" <<'EOF' || fail "could not change the model in the file"
+import json, sys
+p = sys.argv[1]
+with open(p) as f:
+    j = json.load(f)
+j["schedules"][0]["model"] = "codex-model-b"
+with open(p, "w") as f:
+    json.dump(j, f)
+EOF
+$INNER reload-settings || fail "reload-settings failed"
+keys medium Enter
+sleep 1
+[ "$(jq_ "$CONF/schedules.json" '"effort" in j["schedules"][0]')" = False ] ||
+	fail "an effort chosen from the old list was saved for the new model"
+keys k
+
 # Enter on エージェント lists the agents, agy and dsh-tui among them; another
 # agent drops the old model and effort.
 keys k Enter
