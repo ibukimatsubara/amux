@@ -130,6 +130,7 @@ static const char *todo_messages[MSG_COUNT][LANG_COUNT] = {
 					    "看板のカードで、会話のないときは %s、"
 					    "いつでも %s で選べて、スニペットを新しい"
 					    "会話として始められます。" },
+	[MSG_SET_SNIPPET_AGENT_DEFAULT]	= { "Default (%s)", "既定（%s）" },
 	[MSG_SET_AGENT_DIALOG]		= { "Agent", "エージェント" },
 	[MSG_SET_MODEL_DIALOG]		= { "Model", "モデル" },
 	[MSG_SET_MODEL_DEFAULT]		= { "Default", "既定" },

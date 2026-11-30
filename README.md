@@ -67,6 +67,20 @@ curl -fsSL https://raw.githubusercontent.com/ibukimatsubara/amux/main/install.sh
 Claude Code の会話は、カードから `claude --resume` で続きを再開できます。
 TODO・プロジェクト・設定は `~/.local/state/amux/` と `~/.config/amux/` に残るので、更新しても消えません。
 
+スニペットごとのエージェント・モデル・effort より前の版は、エージェントを選んだスニペットを読めません。
+前の版でスニペットを追加・直す・消すと、エージェントを選んだスニペットは本文ごと `settings.json` から消えます。
+版を戻すときは、次の手順で、前の版で加えた変更と消えたスニペットの両方を残せます。
+
+1. 前の版に戻す前に amux のサーバーを止め、`~/.config/amux/settings.json` の写しを取ります。
+2. 新しい版に戻す前にもサーバーを止め、前の版で使った `settings.json` を別の名前でコピーします。
+   元の `settings.json` はその場所に残します。
+3. 新しい版に戻したら、サーバーを起動する前に現在の `settings.json` を開きます。
+   現在の `snippets` 配列はそのまま残し、最初に取った写しから、消えた設定付きスニペットだけを配列に追加します。
+   設定付きスニペットは `text` と `agent` を持つオブジェクトです。
+   文字列のスニペットは戻さず、前の版での追加・変更・削除を残します。
+
+写しでファイル全体や `snippets` 配列を置き換えると、前の版で加えた変更が失われます。
+
 必要なツールの版や、手でビルドする手順は [docs/build.md](docs/build.md) にあります。
 
 ## 使い方
