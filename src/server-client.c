@@ -467,6 +467,8 @@ server_client_lost(struct client *c)
 
 	free(c->title);
 	free(c->path);
+	free(c->mouse_link_press);
+	c->mouse_link_press = NULL;
 	free((void *)c->cwd);
 	free(c->exit_session);
 	free(c->exit_message);
@@ -646,6 +648,63 @@ server_client_update_scrollbar_hover(struct client *c, int type, int px, int py)
 	}
 }
 
+/* A link being opened, so a failure can be shown to the client. */
+struct server_link_job {
+	struct client	*client;
+	char		*url;
+};
+
+static void
+server_client_open_link_free(void *arg)
+{
+	struct server_link_job	*data = arg;
+
+	if (data->client != NULL)
+		server_client_unref(data->client);
+	free(data->url);
+	free(data);
+}
+
+static void
+server_client_open_link_done(struct job *job)
+{
+	struct server_link_job	*data = job_get_data(job);
+	int			 status = job_get_status(job);
+
+	if (data->client == NULL)
+		return;
+	if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
+		return;
+	status_message_set(data->client, -1, 1, 0, 0,
+	    "could not open link: %s", data->url);
+}
+
+/* Open a link without covering the pane, and say so if it fails. */
+static void
+server_client_open_link(struct client *c, const char *url)
+{
+	struct server_link_job	*data;
+	char			*argv[2];
+
+	data = xcalloc(1, sizeof *data);
+	data->client = c;
+	c->references++;
+	data->url = xstrdup(url);
+#ifdef __APPLE__
+	argv[0] = (char *)"open";
+#else
+	argv[0] = (char *)"xdg-open";
+#endif
+	argv[1] = data->url;
+	if (job_run(NULL, 2, argv, NULL, c->session, NULL, NULL,
+	    server_client_open_link_done, server_client_open_link_free, data,
+	    JOB_NOWAIT, -1, -1) == NULL) {
+		status_message_set(c, -1, 1, 0, 0,
+		    "could not open link: %s", url);
+		server_client_open_link_free(data);
+	}
+}
+
 /* Is the mouse inside a pane? */
 static enum key_code_mouse_location
 server_client_check_mouse_in_pane(struct window_pane *wp, int px, int py,
@@ -808,6 +867,7 @@ server_client_check_mouse_status(struct client *c, struct mouse_event *m,
 	struct session			*s = c->session, *fs;
 	struct style_range		*sr;
 	u_int				 n, sidey, separator;
+	u_int				 top, bottom;
 	int				 side = 0, mflag = tty->mouse_drag_flag;
 	enum key_code_mouse_location	 mloc = tty->mouse_drag_location;
 
@@ -815,6 +875,7 @@ server_client_check_mouse_status(struct client *c, struct mouse_event *m,
 
 	m->statusat = status_at_line(c);
 	m->statuslines = status_line_size(c);
+	m->statustop = status_top_size(c);
 	m->sideat = status_side_at_column(c);
 	m->sidewidth = status_side_size(c);
 
@@ -823,10 +884,16 @@ server_client_check_mouse_status(struct client *c, struct mouse_event *m,
 		return (0);
 	}
 
-	if (m->statusat != -1 &&
-	    y >= (u_int)m->statusat &&
-	    y < m->statusat + m->statuslines) {
+	top = m->statustop;
+	bottom = status_bottom_size(c);
+	if (m->statusat != -1 && y >= (u_int)m->statusat &&
+	    y < (u_int)m->statusat + top) {
 		sr = status_get_range(c, x, y - m->statusat);
+	} else if (m->statusat != -1 && bottom != 0 &&
+	    y >= c->tty.sy - bottom) {
+		/* The split layout draws its last lines at the bottom. */
+		sr = status_get_range(c, x,
+		    top + (y - (c->tty.sy - bottom)));
 	} else {
 		if (m->sideat == -1 ||
 		    x < (u_int)m->sideat ||
@@ -937,6 +1004,7 @@ server_client_check_mouse(struct client *c, struct key_event *event)
 	struct window_pane		*wp, *lwp = NULL;
 	u_int				 x, y, sx, sy, px, py, n, sl_mpos = 0;
 	u_int				 b, bn;
+	char				*link;
 	int				 ignore = 0;
 	int				 modal_drag = 0;
 	key_code			 key;
@@ -1054,8 +1122,8 @@ have_event:
 			px = m->sideat - 1;
 		else
 			px = x;
-		if (m->statusat == 0 && y >= m->statuslines)
-			py = y - m->statuslines;
+		if (m->statusat == 0 && y >= m->statustop)
+			py = y - m->statustop;
 		else if (m->statusat > 0 && y >= (u_int)m->statusat)
 			py = m->statusat - 1;
 		else
@@ -1165,6 +1233,40 @@ have_event:
 			tv.tv_usec = (KEYC_CLICK_TIMEOUT % 1000) * 1000L;
 			evtimer_add(&c->click_timer, &tv);
 		}
+	}
+
+	/*
+	 * Remember the link under a Ctrl+press, so the release can be sent to
+	 * the same side even if the pane output changes in between.
+	 */
+	if (type == KEYC_TYPE_MOUSEDOWN ||
+	    type == KEYC_TYPE_SECONDCLICK ||
+	    type == KEYC_TYPE_TRIPLECLICK) {
+		free(c->mouse_link_press);
+		c->mouse_link_press = NULL;
+		if (loc == KEYC_MOUSE_LOCATION_PANE && wp != NULL &&
+		    (b & MOUSE_MASK_CTRL)) {
+			m->valid = 1;
+			c->mouse_link_press = format_mouse_link(m);
+			m->valid = 0;
+		}
+	}
+
+	/*
+	 * A Ctrl+press on a link owns its release: open the same link when
+	 * released on it, and give the application nothing.
+	 */
+	if (type == KEYC_TYPE_MOUSEUP && c->mouse_link_press != NULL) {
+		m->valid = 1;
+		link = format_mouse_link(m);
+		m->valid = 0;
+		if (link != NULL &&
+		    strcmp(link, c->mouse_link_press) == 0)
+			server_client_open_link(c, c->mouse_link_press);
+		free(link);
+		free(c->mouse_link_press);
+		c->mouse_link_press = NULL;
+		return (KEYC_UNKNOWN);
 	}
 
 	key = KEYC_UNKNOWN;

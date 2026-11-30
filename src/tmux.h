@@ -1771,6 +1771,7 @@ struct mouse_event {
 
 	int		statusat;
 	u_int		statuslines;
+	u_int		statustop;
 	int		sideat;
 	u_int		sidewidth;
 
@@ -2396,6 +2397,7 @@ struct client {
 	struct event		 exit_timer;
 	u_int			 click_button;
 	struct mouse_event	 click_event;
+	char			*mouse_link_press;
 
 	struct status_line	 status;
 	struct side_status_line	 side_status;
@@ -2878,8 +2880,10 @@ void		 format_defaults_paste_buffer(struct format_tree *,
 		     struct paste_buffer *);
 void		 format_lost_client(struct client *);
 char		*format_grid_word(struct grid *, u_int, u_int);
+char		*format_grid_link(struct grid *, u_int, u_int);
 char		*format_grid_hyperlink(struct grid *, u_int, u_int,
 		     struct screen *);
+char		*format_mouse_link(struct mouse_event *);
 char		*format_grid_line(struct grid *, u_int);
 
 /* events-payload.c */
@@ -4221,6 +4225,7 @@ char		*window_copy_get_line(struct window_pane *, u_int);
 int		 window_copy_get_current_offset(struct window_pane *, u_int *,
 		     u_int *);
 char		*window_copy_get_hyperlink(struct window_pane *, u_int, u_int);
+char		*window_copy_get_link(struct window_pane *, u_int, u_int);
 void		 window_copy_set_line_numbers(struct window_pane *, int);
 
 /* window-customize.c */
