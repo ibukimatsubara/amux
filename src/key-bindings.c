@@ -539,6 +539,8 @@ key_bindings_init(void)
 		/* Mouse button 1 down on pane. */
 		"bind -n MouseDown1Pane { select-pane -t=; send -M }",
 		"bind -n C-MouseDown1Pane { select-pane -t=; if -F '#{&&:#{mouse_any_flag},#{!:#{mouse_link}}}' { send -M } }",
+		"bind -n C-SecondClick1Pane { select-pane -t=; if -F '#{&&:#{mouse_any_flag},#{!:#{mouse_link}}}' { send -M } }",
+		"bind -n C-TripleClick1Pane { select-pane -t=; if -F '#{&&:#{mouse_any_flag},#{!:#{mouse_link}}}' { send -M } }",
 		"bind -n C-MouseUp1Pane { if -F '#{mouse_any_flag}' { send -M } }",
 
 		/* Mouse button 1 drag on pane. */

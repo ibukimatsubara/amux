@@ -112,5 +112,16 @@ sleep 0.5
 [ "$(tail -1 "$TMP/opened")" = "https://example.com/plain" ] ||
 	fail "a press without Ctrl opened a link"
 
+# Two Ctrl+clicks in a row on different links (a second click) open both and
+# give the application none of either.
+: >"$TMP/app.in"
+before=$(wc -l <"$TMP/opened")
+$TMUX2 send-keys -t "$OUTER" -l \
+    "$(printf '\033[<16;5;1M\033[<16;5;1m\033[<16;10;3M\033[<16;10;3m')"
+sleep 1
+[ "$(wc -l <"$TMP/opened")" = $((before + 2)) ] ||
+	fail "quick Ctrl+clicks opened: $(tail -2 "$TMP/opened")"
+[ -s "$TMP/app.in" ] && fail "quick Ctrl+clicks reached the application"
+
 cleanup
 exit 0
