@@ -33,6 +33,7 @@
 #include <unistd.h>
 
 #include "tmux.h"
+#include "todo.h"
 
 /*
  * Each window is attached to a number of panes, each of which is a pty. This
@@ -2058,6 +2059,9 @@ window_ai_state_changed(struct options *oo, struct session *s,
 		options_set_string(oo, "@ai_state_at", 0, "%lld",
 		    ++window_ai_state_counter);
 		schedule_ai_state_changed(target, w, state);
+		if (strcmp(state, "waiting") == 0 ||
+		    strcmp(state, "replied") == 0)
+			todo_webhook_ai_state(target, w, old_state, state);
 	}
 	github_ai_state_changed(target, w, state);
 }

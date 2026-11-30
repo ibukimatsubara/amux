@@ -11,6 +11,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 
 #include <dirent.h>
 #include <errno.h>
@@ -54,6 +55,10 @@ todo_api_add_screen(struct evbuffer *evb, struct window_pane *wp);
 static void
 todo_api_add_session(struct evbuffer *evb, struct winlink *wl,
     struct window_pane *wp);
+static void
+todo_webhook_head(struct evbuffer *, int64_t);
+static void
+todo_webhook_tail(struct evbuffer *, const char *, const char *);
 static void printflike(2, 3) todo_api_add_text(struct evbuffer *, const char *,
 		    ...);
 static void
@@ -132,6 +137,152 @@ todo_api_add_project(struct evbuffer *evb, struct todo_project *p, int full)
 		api_string(evb, p->dir);
 	}
 	evbuffer_add(evb, "}", 1);
+}
+
+/*
+ * POST a state change to every webhook. Each URL gets its own child that
+ * forks once more and leaves; only the child is reaped, so a URL that hangs
+ * cannot hold up the others or the server.
+ */
+void
+todo_webhook_send(struct evbuffer *evb)
+{
+	char	*json;
+	size_t	 len;
+	pid_t	 pid, child;
+	u_int	 i;
+
+	if (todo_settings.nwebhooks == 0)
+		return;
+	len = EVBUFFER_LENGTH(evb);
+	json = xmalloc(len + 1);
+	memcpy(json, EVBUFFER_DATA(evb), len);
+	json[len] = '\0';
+	for (i = 0; i < todo_settings.nwebhooks; i++) {
+		switch (pid = fork()) {
+		case -1:
+			continue;
+		case 0:
+			switch (child = fork()) {
+			case -1:
+				break;
+			case 0:
+				closefrom(STDERR_FILENO + 1);
+				execlp("curl", "curl", "-sS", "-m", "5", "-X",
+				    "POST", "-H",
+				    "Content-Type: application/json",
+				    "--data-binary", json, "--url",
+				    todo_settings.webhooks[i], "-o", "/dev/null",
+				    (char *)NULL);
+				break;
+			}
+			_exit(1);
+		}
+		while (waitpid(pid, NULL, 0) == -1 && errno == EINTR)
+			;
+	}
+	free(json);
+}
+
+/* The fields every webhook carries up to the target object. */
+static void
+todo_webhook_head(struct evbuffer *evb, int64_t project_id)
+{
+	struct todo_project	*p;
+
+	evbuffer_add(evb, "{\"event\":\"state_changed\","
+	    "\"server_socket\":", 41);
+	api_string(evb, socket_path);
+	evbuffer_add_printf(evb, ",\"at\":%lld,\"project\":",
+	    (long long)time(NULL));
+	if ((p = todo_find_project(project_id)) != NULL && p->name != NULL)
+		todo_api_add_project(evb, p, 0);
+	else
+		evbuffer_add(evb, "null", 4);
+	evbuffer_add(evb, ",\"target\":", 10);
+}
+
+/* The old and new state, closing the webhook body. */
+static void
+todo_webhook_tail(struct evbuffer *evb, const char *from, const char *to)
+{
+	evbuffer_add(evb, ",\"from\":", 8);
+	api_string(evb, from);
+	evbuffer_add(evb, ",\"to\":", 6);
+	api_string(evb, to);
+	evbuffer_add(evb, "}", 1);
+}
+
+/* A conversation starting to wait or replying, with the card it belongs to. */
+void
+todo_webhook_ai_state(struct session *s, struct window *w, const char *from,
+    const char *to)
+{
+	struct evbuffer		*evb;
+	struct todo_project	*p;
+	struct todo_card	 card;
+	struct github_card	 gc;
+	const char		*title = NULL, *value;
+	int64_t			 project_id = 0;
+	u_int			 column;
+
+	if (w == NULL || !todo_window_card(w, &card))
+		return;
+	if (options_get_only(w->options, "@card_project") != NULL) {
+		value = options_get_string(w->options, "@card_project");
+		project_id = strtoll(value, NULL, 10);
+	} else if (s != NULL)
+		todo_project_id(s, &project_id);
+	p = todo_find_project(project_id);
+	if (p != NULL && p->name == NULL)
+		p = NULL;
+
+	if (card.kind == TODO_CARD_TODO)
+		title = todo_todo_title(project_id, card.id);
+	else if (p != NULL && github_card_find(p->project_id,
+	    card.kind == TODO_CARD_PR, card.id, &gc))
+		title = gc.title;
+	else if (p != NULL && card.kind == TODO_CARD_ISSUE && s != NULL &&
+	    todo_api_github_find(s, 0, card.id, &gc, &column))
+		title = gc.title;
+
+	if ((evb = evbuffer_new()) == NULL)
+		return;
+	todo_webhook_head(evb, project_id);
+	evbuffer_add_printf(evb, "{\"type\":\"session\",\"id\":\"@%u\","
+	    "\"about\":{\"kind\":\"%s\",", w->id,
+	    todo_card_kind_names[card.kind]);
+	if (card.kind == TODO_CARD_TODO)
+		evbuffer_add_printf(evb, "\"id\":\"%lld\"",
+		    (long long)card.id);
+	else
+		evbuffer_add_printf(evb, "\"number\":%lld",
+		    (long long)card.id);
+	evbuffer_add(evb, ",\"title\":", 9);
+	api_string(evb, title);
+	evbuffer_add(evb, "}}", 2);
+	todo_webhook_tail(evb, from, to);
+	todo_webhook_send(evb);
+	evbuffer_free(evb);
+}
+
+/* A PR card entering review_waiting or fix_waiting. */
+void
+todo_webhook_card_state(int64_t project_id, int64_t number, const char *title,
+    const char *from, const char *to)
+{
+	struct evbuffer	*evb;
+
+	if ((evb = evbuffer_new()) == NULL)
+		return;
+	todo_webhook_head(evb, project_id);
+	evbuffer_add_printf(evb, "{\"type\":\"card\",\"kind\":\"pr\","
+	    "\"number\":%lld,\"title\":", (long long)number);
+	api_string(evb, title);
+	evbuffer_add(evb, "}", 1);
+	todo_webhook_tail(evb, from, to);
+	todo_webhook_send(evb);
+	evbuffer_free(evb);
 }
 
 static void

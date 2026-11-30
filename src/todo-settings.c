@@ -418,6 +418,11 @@ todo_settings_defaults(void)
 	free(todo_settings.snippets);
 	todo_settings.snippets = NULL;
 	todo_settings.nsnippets = 0;
+	for (i = 0; i < todo_settings.nwebhooks; i++)
+		free(todo_settings.webhooks[i]);
+	free(todo_settings.webhooks);
+	todo_settings.webhooks = NULL;
+	todo_settings.nwebhooks = 0;
 	free(todo_settings.claude_command);
 	todo_settings.claude_command = NULL;
 	for (i = 0; i < todo_settings.nclaude_models; i++) {
@@ -433,11 +438,11 @@ todo_settings_defaults(void)
 static void
 todo_settings_parse(struct json_node *root)
 {
-	struct json_node	*keys, *snippets, *member, *models, *node;
+	struct json_node	*keys, *snippets, *webhooks, *member, *models, *node;
 	struct todo_model	*entry;
 	const char		*value, *id, *shown;
 	key_code		 key;
-	char			*copy, *cp, *text, *decoded, *name, *desc;
+	char			*copy, *cp, *text, *decoded, *name, *desc, *url;
 	int64_t			 width, number, title_lines;
 	u_int			 i, j;
 
@@ -509,6 +514,24 @@ todo_settings_parse(struct json_node *root)
 				continue;
 			}
 			todo_settings_add_snippet(text);
+		}
+	}
+	if (json_find_array(root, "webhooks", &webhooks, NULL) == 0) {
+		for (member = json_array_first(webhooks); member != NULL;
+		    member = json_array_next(member)) {
+			if (json_get_string(member, &value) != 0)
+				continue;
+			url = json_decode_string(value);
+			if (strncmp(url, "http://", 7) != 0 &&
+			    strncmp(url, "https://", 8) != 0) {
+				free(url);
+				continue;
+			}
+			todo_settings.webhooks = xreallocarray(
+			    todo_settings.webhooks,
+			    todo_settings.nwebhooks + 1,
+			    sizeof *todo_settings.webhooks);
+			todo_settings.webhooks[todo_settings.nwebhooks++] = url;
 		}
 	}
 	if (json_find_string(root, "claude_command", &value, NULL) == 0) {
