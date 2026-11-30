@@ -7588,6 +7588,7 @@ format_grid_link(struct grid *gd, u_int x, u_int y)
 	u_int			 end, i, ncells = 0;
 	u_int			 cx, cy;
 	size_t			 size = 0, bytes = 0, len, start, off, trimmed;
+	u_int			 depth;
 	char			*s, *url;
 	const char		*cp;
 	char			 open;
@@ -7678,22 +7679,44 @@ format_grid_link(struct grid *gd, u_int x, u_int y)
 		return (NULL);
 	}
 	len = strlen(s);
-	while (len > start) {
-		trimmed = format_trim_japanese(s, len, start);
-		if (trimmed != len) {
-			len = trimmed;
-			continue;
+	if (start > 0 && (s[start - 1] == '(' || s[start - 1] == '<')) {
+		/*
+		 * A bracketed URL has its own end, so punctuation inside it (as
+		 * in a Markdown link) belongs to the URL.
+		 */
+		open = s[start - 1];
+		cp = (open == '(') ? ")" : ">";
+		depth = 0;
+		for (trimmed = start; trimmed < len; trimmed++) {
+			if (s[trimmed] == open)
+				depth++;
+			else if (s[trimmed] == *cp) {
+				if (depth == 0) {
+					len = trimmed;
+					break;
+				}
+				depth--;
+			}
 		}
-		cp = strchr(close_chars, s[len - 1]);
-		if (cp != NULL) {
-			/* Keep a closing bracket that has its opening one. */
-			open = open_chars[cp - close_chars];
-			if (format_count_char(s + start, len - start, open) >=
-			    format_count_char(s + start, len - start, *cp))
+	} else {
+		while (len > start) {
+			trimmed = format_trim_japanese(s, len, start);
+			if (trimmed != len) {
+				len = trimmed;
+				continue;
+			}
+			cp = strchr(close_chars, s[len - 1]);
+			if (cp != NULL) {
+				/* Keep a closing bracket that has its opening one. */
+				open = open_chars[cp - close_chars];
+				if (format_count_char(s + start, len - start,
+				    open) >= format_count_char(s + start,
+				    len - start, *cp))
+					break;
+			} else if (strchr(".,;:>'\"", s[len - 1]) == NULL)
 				break;
-		} else if (strchr(".,;:>'\"", s[len - 1]) == NULL)
-			break;
-		len--;
+			len--;
+		}
 	}
 	if (len <= start) {
 		free(cells);
