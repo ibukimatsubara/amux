@@ -33,7 +33,6 @@
 #include <unistd.h>
 
 #include "tmux.h"
-#include "todo.h"
 
 /*
  * Each window is attached to a number of panes, each of which is a pty. This
@@ -2030,46 +2029,6 @@ window_pane_set_program_status(struct window_pane *wp, char *state, char *name,
 		server_client_program_status_changed(wp);
 }
 
-static void
-window_ai_notify(struct session *s, struct window *w, const char *state)
-{
-	struct winlink	*wl;
-	struct evbuffer	*evb;
-	struct todo_card	 card;
-	const char	*event;
-
-	if (w == NULL || !todo_window_card(w, &card))
-		return;
-	if (options_get_only(w->options, "@schedule_run") != NULL)
-		return;
-	if (options_get_only(w->options, "@ai_state") == NULL ||
-	    strcmp(options_get_string(w->options, "@ai_state"), state) != 0)
-		return;
-	if (strcmp(state, "waiting") == 0)
-		event = "session_needs_confirmation";
-	else if (strcmp(state, "replied") == 0)
-		event = "session_done";
-	else
-		return;
-	if (s != NULL)
-		wl = winlink_find_by_window(&s->windows, w);
-	else
-		wl = NULL;
-	if (wl == NULL)
-		wl = TAILQ_FIRST(&w->winlinks);
-	if (wl == NULL)
-		return;
-	if ((evb = evbuffer_new()) == NULL)
-		return;
-	evbuffer_add_printf(evb, "{\"event\":\"%s\",\"server_socket\":", event);
-	api_string(evb, socket_path);
-	evbuffer_add(evb, ",\"session\":", 11);
-	todo_api_add_session(evb, wl, NULL);
-	evbuffer_add(evb, "}", 1);
-	server_decide_notify(evb);
-	evbuffer_free(evb);
-}
-
 /*
  * Work that follows a window's @ai_state changing, whether it was set by
  * set-option or reported by the program itself.
@@ -2099,7 +2058,6 @@ window_ai_state_changed(struct options *oo, struct session *s,
 		options_set_string(oo, "@ai_state_at", 0, "%lld",
 		    ++window_ai_state_counter);
 		schedule_ai_state_changed(target, w, state);
-		window_ai_notify(target, w, state);
 	}
 	github_ai_state_changed(target, w, state);
 }

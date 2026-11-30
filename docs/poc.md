@@ -13,28 +13,6 @@ amux の看板（TODO・Issue・PR）と Claude Code を使うまでの手順で
 - `gh`（GitHub にログイン済み。`gh auth status` で確かめる）
 - `claude`（Claude Code。TODO から開くときに使う）
 
-### 外のエージェントへ知らせる（webhook）
-
-`~/.config/amux/settings.json` の `decide.hooks` に URL を並べると、次のときに `amux-decide` がその URL へ JSON を POST します。
-常駐の AI エージェントやチャットのボットが、状態を読みに行かなくても判断待ちに気づけるようにするためのものです。
-送るのは1回だけで、失敗しても送り直しません。
-URL は `http://` だけに対応します（`https://` には送れません）。
-
-```json
-{"decide": {"hooks": ["http://<ボットの受け口>"]}}
-```
-
-| `event` | 送るとき | ほかの中身 |
-| --- | --- | --- |
-| `decision` | `amux-decide ask` で判断のカードが出たとき | カード全体と、答えを返す `url` |
-| `session_needs_confirmation` | カードの会話が確認待ちになったとき | `session`（API の会話一覧と同じ形。`ai.session_id` で会話を操作できる） |
-| `session_done` | カードの会話が返答済みになったとき | `session`（同上） |
-| `review_decision` | PR が `!判断待ち` になったとき（レビューが人の判断を求めたとき、またはスケジュールの修正回数が上限に達したとき） | `project`（`id`・`name`）と `about`（`kind`・`number`・`title`） |
-
-`decision` 以外の3つには、知らせた amux server のソケット（`server_socket`）も付けます。amux server を複数動かすと会話の id が重なるためです。
-スケジュールが始めた会話の確認待ち・返答済みは送りません。結果は `review_decision` で分かるためです。
-amux を起動した時点ですでに判断待ちの PR と、判断待ちの状態で新しく現れた PR も送りません。
-
 ## 使い方
 
 ```sh

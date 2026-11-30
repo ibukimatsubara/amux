@@ -51,6 +51,9 @@ static int
 todo_api_window_belongs(struct window *w, struct session *s);
 static void
 todo_api_add_screen(struct evbuffer *evb, struct window_pane *wp);
+static void
+todo_api_add_session(struct evbuffer *evb, struct winlink *wl,
+    struct window_pane *wp);
 static void printflike(2, 3) todo_api_add_text(struct evbuffer *, const char *,
 		    ...);
 static void
@@ -129,31 +132,6 @@ todo_api_add_project(struct evbuffer *evb, struct todo_project *p, int full)
 		api_string(evb, p->dir);
 	}
 	evbuffer_add(evb, "}", 1);
-}
-
-void
-todo_api_notify_review_decision(int64_t project_id, int64_t number,
-    const char *title)
-{
-	struct evbuffer		*evb;
-	struct todo_project	*p;
-
-	if ((evb = evbuffer_new()) == NULL)
-		fatalx("out of memory");
-	evbuffer_add(evb, "{\"event\":\"review_decision\",\"server_socket\":", 43);
-	api_string(evb, socket_path);
-	evbuffer_add(evb, ",\"project\":", 11);
-	if ((p = todo_find_project(project_id)) != NULL)
-		todo_api_add_project(evb, p, 0);
-	else
-		evbuffer_add(evb, "null", 4);
-	evbuffer_add_printf(evb,
-	    ",\"about\":{\"kind\":\"pr\",\"number\":%lld,\"title\":",
-	    (long long)number);
-	api_string(evb, title);
-	evbuffer_add(evb, "}}", 2);
-	server_decide_notify(evb);
-	evbuffer_free(evb);
 }
 
 static void
@@ -284,7 +262,7 @@ todo_api_card_pane(struct window *w)
 	return (wp);
 }
 
-void
+static void
 todo_api_add_session(struct evbuffer *evb, struct winlink *wl,
     struct window_pane *wp)
 {

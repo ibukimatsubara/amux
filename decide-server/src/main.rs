@@ -284,22 +284,7 @@ fn handle_ask(stream: UnixStream, shared: Arc<Shared>) -> io::Result<()> {
     if reader.read_line(&mut line)? == 0 {
         return Ok(());
     }
-    let value: Value = match serde_json::from_str(&line) {
-        Ok(value) => value,
-        Err(err) => {
-            let mut stream = stream;
-            writeln!(stream, "{}", json!({"error": err.to_string()}))?;
-            stream.flush()?;
-            return Ok(());
-        }
-    };
-    if value.get("op").and_then(Value::as_str) == Some("notify") {
-        if let Some(body) = value.get("body") {
-            http::notify(Arc::clone(&shared), body.clone());
-        }
-        return Ok(());
-    }
-    let request: AskRequest = match serde_json::from_value(value) {
+    let request: AskRequest = match serde_json::from_str(&line) {
         Ok(request) => request,
         Err(err) => {
             let mut stream = stream;

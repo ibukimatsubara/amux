@@ -174,29 +174,19 @@ server_tidy_event(__unused int fd, __unused short events, __unused void *data)
     evtimer_add(&server_ev_tidy, &tv);
 }
 
-static char *
-server_decide_path(void)
-{
-	const char	*slash;
-	char		*path;
-
-	if (socket_path == NULL ||
-	    (slash = strrchr(socket_path, '/')) == NULL)
-		return (NULL);
-	xasprintf(&path, "%.*s/decide.sock", (int)(slash - socket_path),
-	    socket_path);
-	return (path);
-}
-
 static int
 server_decide_connectable(void)
 {
 	struct sockaddr_un	sa;
+	const char		*slash;
 	char			*path;
 	int			 fd, ok = 0;
 
-	if ((path = server_decide_path()) == NULL)
+	if (socket_path == NULL ||
+	    (slash = strrchr(socket_path, '/')) == NULL)
 		return (0);
+	xasprintf(&path, "%.*s/decide.sock", (int)(slash - socket_path),
+	    socket_path);
 
 	memset(&sa, 0, sizeof sa);
 	sa.sun_family = AF_UNIX;
@@ -214,44 +204,6 @@ server_decide_connectable(void)
 out:
 	free(path);
 	return (ok);
-}
-
-/* A failed notify is dropped: it is a hint, not a job to retry. */
-void
-server_decide_notify(struct evbuffer *body)
-{
-	struct sockaddr_un	sa;
-	struct evbuffer		*line;
-	unsigned char		*data;
-	char			*path;
-	int			 fd;
-
-	if ((path = server_decide_path()) == NULL)
-		return;
-	memset(&sa, 0, sizeof sa);
-	sa.sun_family = AF_UNIX;
-	if (strlcpy(sa.sun_path, path, sizeof sa.sun_path) >=
-	    sizeof sa.sun_path)
-		goto out;
-	if ((fd = socket(AF_UNIX, SOCK_STREAM, 0)) == -1)
-		goto out;
-	setblocking(fd, 0);
-	if (connect(fd, (struct sockaddr *)&sa, sizeof sa) != 0 &&
-	    errno != EINPROGRESS)
-		goto close;
-	if ((line = evbuffer_new()) == NULL)
-		goto close;
-	evbuffer_add(line, "{\"op\":\"notify\",\"body\":", 22);
-	evbuffer_add_buffer(line, body);
-	evbuffer_add(line, "}\n", 2);
-	if ((data = evbuffer_pullup(line, -1)) != NULL)
-		(void)write(fd, data, EVBUFFER_LENGTH(line));
-	evbuffer_free(line);
-
-close:
-	close(fd);
-out:
-	free(path);
 }
 
 /* Keep checking even when connected: another server may stop amux-decide. */
