@@ -790,8 +790,8 @@ cmd_mouse_at(struct window_pane *wp, struct mouse_event *m, u_int *xp,
 	}
 	log_debug("%s: x=%u, y=%u%s", __func__, x, y, last ? " (last)" : "");
 
-	if (m->statusat == 0 && y >= m->statuslines)
-		y -= m->statuslines;
+	if (m->statusat == 0 && y >= m->statustop)
+		y -= m->statustop;
 	if (m->sideat == 0 && x >= m->sidewidth)
 		x -= m->sidewidth;
 
