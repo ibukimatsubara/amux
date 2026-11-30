@@ -51,6 +51,8 @@ stty raw -echo
 printf 'https://example.com/plain, comma\r\n'
 printf '[label](https://example.com/md) tail\r\n'
 printf 'prefix https://example.com/cell suffix\r\n'
+printf '\345\211\215https://example.com/zen\r\n'
+printf 'https://example.com/\346\227\245\346\234\254, tail\r\n'
 printf '\033[?1002h\033[?1006h'
 exec cat >$TMP/app.in
 APP
@@ -67,7 +69,7 @@ sleep 1
 	fail "application did not take the mouse"
 
 # The comma and the Markdown label stay with the application.
-for at in "26 1" "2 2"; do
+for at in "26 1" "2 2" "25 5"; do
 	: >"$TMP/app.in"
 	mouse 16 $at
 	mouse 16 $at m
@@ -77,15 +79,22 @@ for at in "26 1" "2 2"; do
 done
 [ -s "$TMP/opened" ] && fail "a click next to the URL opened it"
 
-# The URL inside the Markdown link, and one after a word, open.
+# The URL inside the Markdown link, one after a word, one after a wide
+# character, and one containing a wide character open.
 mouse 16 12 2
 mouse 16 12 2 m
 mouse 16 10 3
 mouse 16 10 3 m
+mouse 16 6 4
+mouse 16 6 4 m
+mouse 16 22 5
+mouse 16 22 5 m
 sleep 1
 cat >"$TMP/expected" <<EXPECTED
 https://example.com/md
 https://example.com/cell
+https://example.com/zen
+https://example.com/日本
 EXPECTED
 cmp -s "$TMP/expected" "$TMP/opened" ||
 	fail "Ctrl+click opened: $(cat "$TMP/opened" 2>/dev/null)"
@@ -112,15 +121,15 @@ sleep 0.5
 [ "$(tail -1 "$TMP/opened")" = "https://example.com/plain" ] ||
 	fail "a press without Ctrl opened a link"
 
-# Two Ctrl+clicks in a row on different links (a second click) open both and
-# give the application none of either.
+# Three Ctrl+clicks in a row on links (a second and a third click) open all
+# three and give the application none of them.
 : >"$TMP/app.in"
 before=$(wc -l <"$TMP/opened")
 $TMUX2 send-keys -t "$OUTER" -l \
-    "$(printf '\033[<16;5;1M\033[<16;5;1m\033[<16;10;3M\033[<16;10;3m')"
+    "$(printf '\033[<16;5;1M\033[<16;5;1m\033[<16;10;3M\033[<16;10;3m\033[<16;5;1M\033[<16;5;1m')"
 sleep 1
-[ "$(wc -l <"$TMP/opened")" = $((before + 2)) ] ||
-	fail "quick Ctrl+clicks opened: $(tail -2 "$TMP/opened")"
+[ "$(wc -l <"$TMP/opened")" = $((before + 3)) ] ||
+	fail "quick Ctrl+clicks opened: $(tail -3 "$TMP/opened")"
 [ -s "$TMP/app.in" ] && fail "quick Ctrl+clicks reached the application"
 
 cleanup

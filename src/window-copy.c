@@ -1106,7 +1106,15 @@ window_copy_get_link(struct window_pane *wp, u_int x, u_int y)
 	struct window_mode_entry	*wme = TAILQ_FIRST(&wp->modes);
 	struct window_copy_mode_data	*data = wme->data;
 	struct grid			*gd = data->backing->grid;
+	u_int				 width;
 
+	/* The line number margin is not part of the line. */
+	width = window_copy_line_number_width(wme);
+	if (width != 0) {
+		if (x < width)
+			return (NULL);
+		x -= width;
+	}
 	return (format_grid_link(gd, x, gd->hsize + y - data->oy));
 }
 

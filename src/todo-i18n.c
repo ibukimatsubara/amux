@@ -54,9 +54,9 @@ static const char *todo_messages[MSG_COUNT][LANG_COUNT] = {
 					    "あとで判断へ移動" },
 	[MSG_DIALOG_BACK_LIST]		= { "Back to the list", "通常の一覧へ戻す" },
 	[MSG_KEYS_SHELL]		= { "Shift+drag copy  "
-					    "Ctrl+click open link  Ctrl+] board",
-					    "Shift+ドラッグ コピー  "
-					    "Ctrl+クリック リンクを開く  "
+					    "Ctrl+click link  Ctrl+] board",
+					    "Shift+ドラッグ  "
+					    "Ctrl+クリック リンク  "
 					    "Ctrl+] 看板へ戻る" },
 	[MSG_KEYS_DIALOG]		= { "j/k select  Enter run  Esc close",
 					    "j/k 選ぶ  Enter 実行  Esc 閉じる" },

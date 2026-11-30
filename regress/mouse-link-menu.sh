@@ -46,6 +46,7 @@ cat >"$TMP/app.sh" <<APP
 stty raw -echo
 printf 'see https://a.example/x ok\r\n'
 printf 'other line\r\n'
+printf 'link \033]8;;https://example.com/a b'\''c"d\033\\\\TEXT\033]8;;\033\\\\ end\r\n'
 printf '\033[?1002h\033[?1006h'
 (
 	while [ ! -f $TMP/change ]; do sleep 0.05; done
@@ -77,11 +78,31 @@ done
 $TMUX2 capture-pane -p -t "$OUTER" | grep -q 'Open' ||
 	fail "the pane menu has no Open item"
 touch "$TMP/change"
-sleep 1
+i=0
+while [ $i -lt 50 ]; do
+	$TMUX capture-pane -p -t t | grep -q 'b.example' && break
+	sleep 0.1
+	i=$((i + 1))
+done
+$TMUX capture-pane -p -t t | grep -q 'b.example' ||
+	fail "the pane did not change behind the menu"
 $TMUX2 send-keys -t "$OUTER" o
 sleep 1
 [ "$(cat "$TMP/opened" 2>/dev/null)" = "https://a.example/x" ] ||
 	fail "Open in the pane menu opened: $(cat "$TMP/opened" 2>/dev/null)"
+
+# A link with spaces and both quote characters still arrives as one URL.
+mouse 10 7 3
+i=0
+while [ $i -lt 50 ]; do
+	$TMUX2 capture-pane -p -t "$OUTER" | grep -q 'Open' && break
+	sleep 0.1
+	i=$((i + 1))
+done
+$TMUX2 send-keys -t "$OUTER" o
+sleep 1
+[ "$(tail -1 "$TMP/opened")" = "https://example.com/a b'c\"d" ] ||
+	fail "Open with quotes opened: $(tail -1 "$TMP/opened")"
 
 cleanup
 exit 0

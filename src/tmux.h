@@ -1511,6 +1511,7 @@ struct window {
 	void			*latest;
 
 	char			*name;
+	char			*menu_link;
 	struct event		 name_event;
 	struct timeval		 name_time;
 

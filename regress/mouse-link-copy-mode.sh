@@ -45,6 +45,7 @@ export PATH
 cat >"$TMP/app.sh" <<APP
 stty raw -echo
 printf '%30shttps://example.com/wrapped/0123456789abcdef\r\n'
+printf 'plain https://example.com/plain\r\n'
 printf 'tail\r\n'
 printf '\033[?1002h\033[?1006h'
 exec cat >$TMP/app.in
@@ -70,6 +71,21 @@ sleep 1
 [ "$(cat "$TMP/opened" 2>/dev/null)" = \
     "https://example.com/wrapped/0123456789abcdef" ] ||
 	fail "Ctrl+click opened: $(cat "$TMP/opened" 2>/dev/null)"
+
+# With line numbers, the margin is not part of the line, and the URL text is
+# shifted by it.
+$TMUX send-keys -t t -X line-numbers-on || fail "no line numbers"
+sleep 0.5
+mouse 16 2 3
+mouse 16 2 3 m
+sleep 0.5
+[ "$(wc -l <"$TMP/opened")" = 1 ] ||
+	fail "Ctrl+click on the line number opened: $(tail -1 "$TMP/opened")"
+mouse 16 14 3
+mouse 16 14 3 m
+sleep 1
+[ "$(tail -1 "$TMP/opened")" = "https://example.com/plain" ] ||
+	fail "Ctrl+click with line numbers opened: $(tail -1 "$TMP/opened")"
 
 cleanup
 exit 0

@@ -69,6 +69,17 @@ mouse 16 5 4 m
 sleep 1
 [ "$(cat "$TMP/opened" 2>/dev/null)" = "https://example.com/second" ] ||
 	fail "Ctrl+click opened: $(cat "$TMP/opened" 2>/dev/null)"
+
+# The bottom status line of the split layout reports its own line and range.
+$TMUX set -g 'status-format[2]' '#[range=user|bottom]BOTTOM BOTTOM#[norange]' ||
+	fail "no status format"
+$TMUX bind -n MouseDown1Status run-shell \
+    "printf '%s' '#{mouse_status_line} #{mouse_status_range}' >$TMP/sl" ||
+	fail "no binding"
+mouse 0 3 16
+sleep 0.5
+[ "$(cat "$TMP/sl" 2>/dev/null)" = "2 bottom" ] ||
+	fail "bottom status reported: $(cat "$TMP/sl" 2>/dev/null)"
 [ -s "$TMP/app.in" ] &&
 	fail "Ctrl+click reached the application"
 

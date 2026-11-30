@@ -1245,6 +1245,7 @@ have_event:
 		free(c->mouse_link_press);
 		c->mouse_link_press = NULL;
 		if (loc == KEYC_MOUSE_LOCATION_PANE && wp != NULL &&
+		    MOUSE_BUTTONS(b) == MOUSE_BUTTON_1 &&
 		    (b & MOUSE_MASK_CTRL)) {
 			m->valid = 1;
 			c->mouse_link_press = format_mouse_link(m);
@@ -1288,7 +1289,8 @@ have_event:
 	 * A Ctrl+press on a link owns its release: open the same link when
 	 * released on it, and give the application nothing.
 	 */
-	if (type == KEYC_TYPE_MOUSEUP && c->mouse_link_press != NULL) {
+	if (type == KEYC_TYPE_MOUSEUP && c->mouse_link_press != NULL &&
+	    MOUSE_BUTTONS(b) == MOUSE_BUTTON_1) {
 		m->valid = 1;
 		link = format_mouse_link(m);
 		m->valid = 0;

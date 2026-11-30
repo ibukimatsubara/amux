@@ -1422,6 +1422,21 @@ format_cb_mouse_link(struct format_tree *ft)
 	return (format_mouse_link(&ft->m));
 }
 
+/* Callback for mouse_link_menu: the link when the menu was opened. */
+static void *
+format_cb_mouse_link_menu(struct format_tree *ft)
+{
+	struct window	*w = NULL;
+
+	if (ft->wp != NULL)
+		w = ft->wp->window;
+	else if (ft->wl != NULL)
+		w = ft->wl->window;
+	if (w == NULL || w->menu_link == NULL)
+		return (NULL);
+	return (xstrdup(w->menu_link));
+}
+
 /* Callback for mouse_link_press. */
 static void *
 format_cb_mouse_link_press(struct format_tree *ft)
@@ -1471,9 +1486,16 @@ format_mouse_status_at(struct format_tree *ft, u_int *x, u_int *y)
 
 	*x = m->x;
 	*y = m->y;
-	if (m->statusat == 0 && m->y < m->statuslines)
-		return (0);
-	if (m->statusat > 0 && m->y >= (u_int)m->statusat) {
+	if (m->statusat == 0) {
+		if (m->y < m->statustop)
+			return (0);
+		if (status_bottom_size(ft->c) != 0 &&
+		    m->y >= ft->c->tty.sy - status_bottom_size(ft->c)) {
+			*y = m->statustop + (m->y - (ft->c->tty.sy -
+			    status_bottom_size(ft->c)));
+			return (0);
+		}
+	} else if (m->statusat > 0 && m->y >= (u_int)m->statusat) {
 		*y -= m->statusat;
 		return (0);
 	}
@@ -1483,7 +1505,7 @@ format_mouse_status_at(struct format_tree *ft, u_int *x, u_int *y)
 		return (-1);
 	*x -= m->sideat;
 	if (m->statusat == 0)
-		*y -= m->statuslines;
+		*y -= m->statustop;
 	return (1);
 }
 
@@ -4040,6 +4062,9 @@ static const struct format_table_entry format_table[] = {
 	},
 	{ "mouse_link", FORMAT_TABLE_STRING,
 	  format_cb_mouse_link
+	},
+	{ "mouse_link_menu", FORMAT_TABLE_STRING,
+	  format_cb_mouse_link_menu
 	},
 	{ "mouse_link_press", FORMAT_TABLE_STRING,
 	  format_cb_mouse_link_press
@@ -7564,11 +7589,12 @@ format_grid_link(struct grid *gd, u_int x, u_int y)
 	struct format_link_cell	*cells = NULL;
 	u_int			 end, i, ncells = 0;
 	u_int			 cx, cy;
-	size_t			 size = 0, len, start, off;
-	char			*s, *link, *url;
+	size_t			 size = 0, bytes = 0, len, start, off;
+	char			*s, *url;
 	const char		*cp;
 	char			 open;
 	int			 found = 0;
+	static const char	 close_chars[] = ")]}", open_chars[] = "([{";
 
 	/* Start from the first cell of a wide character. */
 	grid_get_cell(gd, x, y, &gc);
@@ -7623,8 +7649,9 @@ format_grid_link(struct grid *gd, u_int x, u_int y)
 		cells = xreallocarray(cells, ncells + 1, sizeof *cells);
 		cells[ncells].x = x;
 		cells[ncells].y = y;
-		cells[ncells].off = size;
+		cells[ncells].off = bytes;
 		ncells++;
+		bytes += gc.data.size;
 
 		ud = xreallocarray(ud, size + 2, sizeof *ud);
 		memcpy(&ud[size++], &gc.data, sizeof *ud);
@@ -7654,10 +7681,10 @@ format_grid_link(struct grid *gd, u_int x, u_int y)
 	}
 	len = strlen(s);
 	while (len > start) {
-		cp = strchr(")]}", s[len - 1]);
+		cp = strchr(close_chars, s[len - 1]);
 		if (cp != NULL) {
 			/* Keep a closing bracket that has its opening one. */
-			open = "([{"[cp - ")]}"];
+			open = open_chars[cp - close_chars];
 			if (format_count_char(s + start, len - start, open) >=
 			    format_count_char(s + start, len - start, *cp))
 				break;
