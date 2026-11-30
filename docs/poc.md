@@ -5,8 +5,7 @@ amux の看板（TODO・Issue・PR）と Claude Code を使うまでの手順で
 ## ビルドと配置
 
 必要なツールと版、ビルドと配置の手順は [build.md](build.md) にまとめています。
-`amux`・`amux-todo`・`amux-github`・`amux-decide` の4つを、`PATH` の通った同じフォルダに置きます。
-`amux-decide` は判断キューです。構成・DB・受け渡しは [decide-server.png](decide-server.png)（元の図は [decide-server.excalidraw](decide-server.excalidraw)）にまとめています。
+`amux`・`amux-todo`・`amux-github` の3つを、`PATH` の通った同じフォルダに置きます。
 
 看板を使うには、ほかに次のものが要ります。
 
