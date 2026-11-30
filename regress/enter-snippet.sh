@@ -207,7 +207,8 @@ keys ,
 wait_for 'screen | grep -q "スニペット"' "the settings screen has no スニペット"
 keys j j j l
 wait_for 'right | grep -q "snippet 1"' "スニペット does not list the snippets"
-keys j j j j j j j j j j j j j j j j j j j j j j j j j j j j j j
+n=0
+while [ "$n" -lt 60 ]; do keys j; n=$((n + 1)); done
 wait_for 'right | grep -q "snippet 30"' "j does not reach the last snippet"
 guide | grep -q "看板のカードで、会話のないときはEnter、いつでもmで選べて、スニペットを新しい会話として始められます。" ||
 	fail "the last snippet does not show the guide under a long list"
@@ -384,7 +385,7 @@ keys -l "実装して"
 keys Enter
 wait_for '[ "$(snippets)" = "実装して|レビューして|マージして" ]' \
 	"Enter did not save the edit: $(snippets)"
-keys j d
+keys j j d
 wait_for '[ "$(snippets)" = "実装して|マージして" ]' \
 	"d did not remove the snippet: $(snippets)"
 
@@ -395,7 +396,7 @@ keys -l '#{pane_id} を見て'
 keys Enter
 wait_for '[ "$(snippets)" = "実装して|マージして|#{pane_id} を見て" ]' \
 	"a did not save the snippet: $(snippets)"
-keys j Enter
+keys j j Enter
 wait_for 'screen | grep -q "スニペット:"' "Enter does not edit the snippet"
 keys Enter
 sleep 0.5

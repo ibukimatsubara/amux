@@ -55,6 +55,10 @@ struct todo_dialog_row {
 	int64_t			 project_id;	/* or the project to move to */
 	int			 deferred;	/* or put it under あとで判断 */
 	char			*text;		/* the snippet */
+	int			 agent_set;	/* and the agent it starts */
+	enum todo_agent		 agent;
+	char			*model;
+	char			*effort;
 };
 
 /* The card the action dialog was opened on and what its rows do. */
@@ -109,6 +113,9 @@ static void	todo_dialog_open(struct client *, int);
 static void	todo_dialog_show(struct client *, struct todo_card *,
 		    int64_t, char *, char **, struct todo_dialog_row *, u_int,
 		    int);
+static char	*todo_snippet_settings(const struct todo_snippet *, int);
+static char	*todo_snippet_row(char *, const char *,
+		    const struct todo_snippet *, u_int);
 
 /* How long ago, in the words of the action dialog. */
 static char *
@@ -146,6 +153,26 @@ todo_cut(const char *text, u_int width)
 	}
 	ud[i].size = 0;
 	out = utf8_tocstr(ud);
+	free(ud);
+	return (out);
+}
+
+static char *
+todo_cut_tail(const char *text, u_int width)
+{
+	struct utf8_data	*ud;
+	u_int			 i, used = 0;
+	char			*out;
+
+	ud = utf8_fromcstr(text);
+	i = utf8_strlen(ud);
+	while (i > 0 && used + ud[i - 1].width <= width) {
+		used += ud[i - 1].width;
+		i--;
+	}
+	while (ud[i].size != 0 && ud[i].width == 0)
+		i++;
+	out = utf8_tocstr(&ud[i]);
 	free(ud);
 	return (out);
 }
@@ -380,6 +407,8 @@ todo_dialog_free(struct todo_dialog_data *dd)
 	for (i = 0; i < dd->n; i++) {
 		free(dd->rows[i].session_id);
 		free(dd->rows[i].text);
+		free(dd->rows[i].model);
+		free(dd->rows[i].effort);
 	}
 	free(dd->rows);
 	free(dd);
@@ -417,11 +446,17 @@ todo_dialog_conversation(struct client *c, struct cmdq_item *item,
 /* Start a new conversation on the card, beginning with the snippet. */
 static void
 todo_dialog_snippet(struct client *c, struct cmdq_item *item,
-    struct session *sp, struct todo_card *card, const char *text)
+    struct session *sp, struct todo_card *card, struct todo_dialog_row *row)
 {
-	todo_spawn_card_common(sp, c, item, card, 0,
-	    todo_settings.agent, text, todo_settings.model,
-	    todo_settings.effort, NULL, sp != c->session);
+	if (row->agent_set) {
+		todo_spawn_card_common(sp, c, item, card, 0, row->agent,
+		    row->text, row->model, row->effort, NULL,
+		    sp != c->session);
+	} else {
+		todo_spawn_card_common(sp, c, item, card, 0,
+		    todo_settings.agent, row->text, todo_settings.model,
+		    todo_settings.effort, NULL, sp != c->session);
+	}
 }
 
 /*
@@ -497,7 +532,7 @@ todo_dialog_run(struct cmdq_item *item, void *data)
 			todo_move_project(c, &card, row->project_id);
 			break;
 		case TODO_DIALOG_SNIPPET:
-			todo_dialog_snippet(c, item, sp, &card, row->text);
+			todo_dialog_snippet(c, item, sp, &card, row);
 			break;
 		}
 		c->flags |= CLIENT_REDRAWSTATUS;
@@ -576,7 +611,9 @@ todo_dialog_open(struct client *c, int all)
 	const struct todo_state_info	*info;
 	const char			*state = NULL, **states;
 	const char			*headings[TODO_COLUMNS];
+	struct todo_snippet		*sn;
 	char				**items = NULL, *title, *text, *label;
+	char				*settings;
 	struct session			*sp = NULL;
 	int64_t				 project_id = 0;
 	u_int				 n = 0, count, shown, i, width, wx;
@@ -616,24 +653,35 @@ todo_dialog_open(struct client *c, int all)
 	todo_dialog_add_row(&items, &rows, &n, text, TODO_DIALOG_NONE);
 	todo_dialog_add_row(&items, &rows, &n,
 	    xstrdup(tr(MSG_DIALOG_NEW_CONV)), TODO_DIALOG_NEW);
+	/* The dialog is as wide as the window less its border. */
+	wx = c->session->curw->window->sx;
+	width = (wx > 6) ? wx - 6 : 1;
+
 	/* A snippet also starts a new conversation, with its text in it. */
 	for (i = 0; i < todo_settings.nsnippets; i++) {
-		label = todo_snippet_label(todo_settings.snippets[i]);
+		sn = &todo_settings.snippets[i];
+		label = todo_snippet_label(sn->text);
 		if (*label == '-') {
 			xasprintf(&text, " %s", label);
 			free(label);
-		} else
-			text = label;
+			label = text;
+		}
+		settings = todo_snippet_settings(sn, 0);
+		text = todo_snippet_row(label, settings, sn, width);
+		free(settings);
 		todo_dialog_add_row(&items, &rows, &n, text,
 		    TODO_DIALOG_SNIPPET);
-		rows[n - 1].text = xstrdup(todo_settings.snippets[i]);
+		rows[n - 1].text = xstrdup(sn->text);
+		rows[n - 1].agent_set = sn->agent_set;
+		rows[n - 1].agent = sn->agent;
+		if (sn->model != NULL)
+			rows[n - 1].model = xstrdup(sn->model);
+		if (sn->effort != NULL)
+			rows[n - 1].effort = xstrdup(sn->effort);
 	}
 	todo_dialog_add_row(&items, &rows, &n,
 	    xstrdup(tr(MSG_DIALOG_OPEN_SHELL)), TODO_DIALOG_SHELL);
 
-	/* The dialog is as wide as the window less its border. */
-	wx = c->session->curw->window->sx;
-	width = (wx > 6) ? wx - 6 : 1;
 	count = todo_dialog_entries(sp != NULL ? sp : c->session,
 	    project_id, &card, &gc, &list);
 	if (count != 0) {
@@ -712,6 +760,108 @@ todo_menu(struct client *c)
 	todo_dialog_open(c, 0);
 }
 
+static char *
+todo_snippet_model(enum todo_agent agent, const char *id, int id_only)
+{
+	struct todo_model	*models;
+	const char		*name;
+	char			*out;
+	u_int			 n, i;
+	int			 duplicate = 0;
+
+	if ((name = todo_agent_model_name(agent, id)) == NULL)
+		return (xstrdup(id));
+	n = todo_agent_models(agent, &models);
+	for (i = 0; i < n; i++) {
+		if (strcmp(models[i].id, id) != 0 &&
+		    models[i].name != NULL &&
+		    strcmp(models[i].name, name) == 0) {
+			duplicate = 1;
+			break;
+		}
+	}
+	todo_agent_models_free(models);
+	if (!duplicate)
+		return (xstrdup(name));
+	if (id_only)
+		return (xstrdup(id));
+	xasprintf(&out, "%s (%s)", name, id);
+	return (out);
+}
+
+/* What a snippet's row shows of the agent, model and effort it starts. */
+static char *
+todo_snippet_settings(const struct todo_snippet *sn, int id_only)
+{
+	char		*model, *out;
+
+	if (!sn->agent_set)
+		return (NULL);
+	model = NULL;
+	if (sn->model != NULL)
+		model = todo_snippet_model(sn->agent, sn->model, id_only);
+	if (model != NULL && sn->effort != NULL)
+		xasprintf(&out, "  %s · %s · %s",
+		    todo_agent_display_names[sn->agent], model, sn->effort);
+	else if (model != NULL)
+		xasprintf(&out, "  %s · %s",
+		    todo_agent_display_names[sn->agent], model);
+	else if (sn->effort != NULL)
+		xasprintf(&out, "  %s · %s",
+		    todo_agent_display_names[sn->agent], sn->effort);
+	else
+		xasprintf(&out, "  %s", todo_agent_display_names[sn->agent]);
+	free(model);
+	return (out);
+}
+
+/* The fewest cells of a snippet's label left when cutting it. */
+#define TODO_SNIPPET_LABEL_MIN 10
+
+static char *
+todo_snippet_row(char *label, const char *settings,
+    const struct todo_snippet *sn, u_int width)
+{
+	char	*cut, *id_settings, *tail, *out;
+	u_int	 label_width, settings_width, room, head_width, tail_width;
+
+	if (settings == NULL)
+		return (label);
+	label_width = utf8_cstrwidth(label);
+	settings_width = utf8_cstrwidth(settings);
+	id_settings = NULL;
+	if (label_width + settings_width > width &&
+	    width < settings_width + 1 + TODO_SNIPPET_LABEL_MIN) {
+		id_settings = todo_snippet_settings(sn, 1);
+		if (id_settings != NULL) {
+			settings = id_settings;
+			settings_width = utf8_cstrwidth(settings);
+		}
+	}
+	/*
+	 * With too little room left for the label, keep it whole and let the
+	 * menu cut the end of the row as before.
+	 */
+	if (label_width + settings_width <= width ||
+	    width < settings_width + 1 + TODO_SNIPPET_LABEL_MIN) {
+		xasprintf(&out, "%s%s", label, settings);
+		free(label);
+		free(id_settings);
+		return (out);
+	}
+	room = width - settings_width - 1;
+	head_width = (room + 1) / 2;
+	tail_width = room - head_width;
+	cut = todo_cut(label, head_width);
+	tail = todo_cut_tail(label, tail_width);
+	xasprintf(&out, "%s…%s%s", cut, tail, settings);
+	free(cut);
+	free(tail);
+	free(label);
+	free(id_settings);
+	return (out);
+}
+
 /*
  * Enter with snippets on a card without a conversation: a new chat, then each
  * snippet. On a card with a conversation, Enter goes into it instead (todo.c).
@@ -724,10 +874,13 @@ todo_snippet_dialog(struct client *c)
 	struct todo			*t;
 	struct github_card		 gc = { 0 };
 	struct session			*sp;
-	const char			*text;
+	struct window			*w;
+	struct todo_snippet		*sn;
 	char				**items = NULL, *title, *item, *label;
+	char				*settings, *prefixed;
+	enum box_lines			 lines;
 	int64_t				 project_id;
-	u_int				 n = 0, i;
+	u_int				 limit, n = 0, i;
 
 	if (!todo_selected_card(c, &card, &t, &gc, &sp, &project_id))
 		return;
@@ -735,20 +888,36 @@ todo_snippet_dialog(struct client *c)
 		title = xstrdup(todo_display_title(t->title));
 	else
 		xasprintf(&title, "#%lld %s", (long long)gc.number, gc.title);
+
+	/* The width amux_dialog_open leaves for a row's text. */
+	w = c->session->curw->window;
+	lines = options_get_number(w->options, "menu-border-lines");
+	limit = (lines == BOX_LINES_NONE) ? 4 : 6;
+	limit = (c->tty.sx > limit) ? c->tty.sx - limit : 1;
+
 	todo_dialog_add_row(&items, &rows, &n,
 	    xstrdup(tr(MSG_DIALOG_NEW_CHAT)), TODO_DIALOG_NEW);
 	for (i = 0; i < todo_settings.nsnippets; i++) {
-		text = todo_settings.snippets[i];
+		sn = &todo_settings.snippets[i];
 		/* A row starting with - could not be chosen. */
-		label = todo_snippet_label(text);
+		label = todo_snippet_label(sn->text);
 		if (*label == '-') {
-			xasprintf(&item, " %s", label);
+			xasprintf(&prefixed, " %s", label);
 			free(label);
-		} else
-			item = label;
+			label = prefixed;
+		}
+		settings = todo_snippet_settings(sn, 0);
+		item = todo_snippet_row(label, settings, sn, limit);
+		free(settings);
 		todo_dialog_add_row(&items, &rows, &n, item,
 		    TODO_DIALOG_SNIPPET);
-		rows[n - 1].text = xstrdup(text);
+		rows[n - 1].text = xstrdup(sn->text);
+		rows[n - 1].agent_set = sn->agent_set;
+		rows[n - 1].agent = sn->agent;
+		if (sn->model != NULL)
+			rows[n - 1].model = xstrdup(sn->model);
+		if (sn->effort != NULL)
+			rows[n - 1].effort = xstrdup(sn->effort);
 	}
 	todo_dialog_show(c, &card, project_id, title, items, rows, n, 0);
 }
