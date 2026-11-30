@@ -1252,23 +1252,6 @@ have_event:
 		}
 	}
 
-	/*
-	 * A Ctrl+press on a link owns its release: open the same link when
-	 * released on it, and give the application nothing.
-	 */
-	if (type == KEYC_TYPE_MOUSEUP && c->mouse_link_press != NULL) {
-		m->valid = 1;
-		link = format_mouse_link(m);
-		m->valid = 0;
-		if (link != NULL &&
-		    strcmp(link, c->mouse_link_press) == 0)
-			server_client_open_link(c, c->mouse_link_press);
-		free(link);
-		free(c->mouse_link_press);
-		c->mouse_link_press = NULL;
-		return (KEYC_UNKNOWN);
-	}
-
 	key = KEYC_UNKNOWN;
 
 	/* Stop dragging if needed. */
@@ -1293,6 +1276,29 @@ have_event:
 		c->tty.mouse_drag_flag = 0;
 		c->tty.mouse_slider_mpos = -1;
 		c->tty.mouse_last_pane = -1;
+	}
+
+	/* A drag is not a click: drop the link remembered at the press. */
+	if (type == KEYC_TYPE_MOUSEDRAGEND) {
+		free(c->mouse_link_press);
+		c->mouse_link_press = NULL;
+	}
+
+	/*
+	 * A Ctrl+press on a link owns its release: open the same link when
+	 * released on it, and give the application nothing.
+	 */
+	if (type == KEYC_TYPE_MOUSEUP && c->mouse_link_press != NULL) {
+		m->valid = 1;
+		link = format_mouse_link(m);
+		m->valid = 0;
+		if (link != NULL &&
+		    strcmp(link, c->mouse_link_press) == 0)
+			server_client_open_link(c, c->mouse_link_press);
+		free(link);
+		free(c->mouse_link_press);
+		c->mouse_link_press = NULL;
+		return (KEYC_UNKNOWN);
 	}
 
 	/* Convert to a key binding. */
