@@ -901,7 +901,7 @@ server_client_check_mouse_status(struct client *c, struct mouse_event *m,
 			goto not_on_status;
 		}
 		if (m->statusat == 0)
-			sidey = m->statuslines;
+			sidey = m->statustop;
 		else
 			sidey = 0;
 		if (y < sidey || y - sidey >= status_side_rows(c))

@@ -1237,6 +1237,7 @@ struct menu_item {
 };
 struct menu {
 	const char		*title;
+	char			*link;
 	struct menu_item	*items;
 	u_int			 count;
 	u_int			 width;
@@ -1511,7 +1512,6 @@ struct window {
 	void			*latest;
 
 	char			*name;
-	char			*menu_link;
 	struct event		 name_event;
 	struct timeval		 name_time;
 

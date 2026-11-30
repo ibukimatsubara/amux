@@ -1422,21 +1422,6 @@ format_cb_mouse_link(struct format_tree *ft)
 	return (format_mouse_link(&ft->m));
 }
 
-/* Callback for mouse_link_menu: the link when the menu was opened. */
-static void *
-format_cb_mouse_link_menu(struct format_tree *ft)
-{
-	struct window	*w = NULL;
-
-	if (ft->wp != NULL)
-		w = ft->wp->window;
-	else if (ft->wl != NULL)
-		w = ft->wl->window;
-	if (w == NULL || w->menu_link == NULL)
-		return (NULL);
-	return (xstrdup(w->menu_link));
-}
-
 /* Callback for mouse_link_press. */
 static void *
 format_cb_mouse_link_press(struct format_tree *ft)
@@ -4062,9 +4047,6 @@ static const struct format_table_entry format_table[] = {
 	},
 	{ "mouse_link", FORMAT_TABLE_STRING,
 	  format_cb_mouse_link
-	},
-	{ "mouse_link_menu", FORMAT_TABLE_STRING,
-	  format_cb_mouse_link_menu
 	},
 	{ "mouse_link_press", FORMAT_TABLE_STRING,
 	  format_cb_mouse_link_press
@@ -7572,6 +7554,22 @@ format_grid_link_length(struct grid *gd, u_int y)
 	return (grid_line_length(gd, y));
 }
 
+/* Length without a trailing Japanese sentence mark. */
+static size_t
+format_trim_japanese(const char *s, size_t len, size_t start)
+{
+	static const char	*suffixes[] = { "。", "、", "！", "？", NULL };
+	size_t			 i, sl;
+
+	for (i = 0; suffixes[i] != NULL; i++) {
+		sl = strlen(suffixes[i]);
+		if (len >= start + sl &&
+		    memcmp(s + len - sl, suffixes[i], sl) == 0)
+			return (len - sl);
+	}
+	return (len);
+}
+
 /* A cell collected for a URL, with the byte offset it starts at. */
 struct format_link_cell {
 	u_int	x;
@@ -7589,7 +7587,7 @@ format_grid_link(struct grid *gd, u_int x, u_int y)
 	struct format_link_cell	*cells = NULL;
 	u_int			 end, i, ncells = 0;
 	u_int			 cx, cy;
-	size_t			 size = 0, bytes = 0, len, start, off;
+	size_t			 size = 0, bytes = 0, len, start, off, trimmed;
 	char			*s, *url;
 	const char		*cp;
 	char			 open;
@@ -7681,6 +7679,11 @@ format_grid_link(struct grid *gd, u_int x, u_int y)
 	}
 	len = strlen(s);
 	while (len > start) {
+		trimmed = format_trim_japanese(s, len, start);
+		if (trimmed != len) {
+			len = trimmed;
+			continue;
+		}
 		cp = strchr(close_chars, s[len - 1]);
 		if (cp != NULL) {
 			/* Keep a closing bracket that has its opening one. */

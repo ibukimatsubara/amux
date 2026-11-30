@@ -368,11 +368,10 @@ cmd_display_menu_exec(struct cmd *self, struct cmdq_item *item)
 	free(title);
 
 	/* Freeze the link so choosing Open later opens the one shown now. */
-	free(target->w->menu_link);
-	target->w->menu_link = format_single_from_target(item, "#{mouse_link}");
-	if (*target->w->menu_link == '\0') {
-		free(target->w->menu_link);
-		target->w->menu_link = NULL;
+	menu->link = format_single_from_target(item, "#{mouse_link}");
+	if (*menu->link == '\0') {
+		free(menu->link);
+		menu->link = NULL;
 	}
 
 	for (i = 0; i != count; /* nothing */) {

@@ -479,7 +479,6 @@ window_destroy(struct window *w)
 	layout_free_cell(w->layout_root, 0);
 	layout_free_cell(w->saved_layout_root, 0);
 	free(w->old_layout);
-	free(w->menu_link);
 
 	menu_destroy(w);
 	window_destroy_panes(w);

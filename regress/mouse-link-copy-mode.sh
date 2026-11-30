@@ -62,12 +62,23 @@ sleep 1
 [ "$($TMUX display -pt t '#{mouse_any_flag}')" = 1 ] ||
 	fail "application did not take the mouse"
 
+wait_opened()
+{
+	i=0
+	while [ $i -lt 50 ]; do
+		[ "$(wc -l <"$TMP/opened" 2>/dev/null)" -ge "$1" ] && return 0
+		sleep 0.1
+		i=$((i + 1))
+	done
+	return 1
+}
+
 $TMUX copy-mode -t t || fail "no copy mode"
 sleep 0.5
 # The second row of the wrapped URL.
 mouse 16 5 2
 mouse 16 5 2 m
-sleep 1
+wait_opened 1 || fail "Ctrl+click in copy mode did not open"
 [ "$(cat "$TMP/opened" 2>/dev/null)" = \
     "https://example.com/wrapped/0123456789abcdef" ] ||
 	fail "Ctrl+click opened: $(cat "$TMP/opened" 2>/dev/null)"
@@ -76,15 +87,18 @@ sleep 1
 # shifted by it.
 $TMUX send-keys -t t -X line-numbers-on || fail "no line numbers"
 sleep 0.5
-mouse 16 2 3
-mouse 16 2 3 m
+# The second row is the wrapped part of the URL, so column 2 is inside the
+# URL unless the line number margin is taken off.
+mouse 16 2 2
+mouse 16 2 2 m
 sleep 0.5
 [ "$(wc -l <"$TMP/opened")" = 1 ] ||
 	fail "Ctrl+click on the line number opened: $(tail -1 "$TMP/opened")"
-mouse 16 14 3
-mouse 16 14 3 m
-sleep 1
-[ "$(tail -1 "$TMP/opened")" = "https://example.com/plain" ] ||
+mouse 16 6 2
+mouse 16 6 2 m
+wait_opened 2 || fail "Ctrl+click with line numbers did not open"
+[ "$(tail -1 "$TMP/opened")" = \
+    "https://example.com/wrapped/0123456789abcdef" ] ||
 	fail "Ctrl+click with line numbers opened: $(tail -1 "$TMP/opened")"
 
 cleanup
