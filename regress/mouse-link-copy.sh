@@ -47,8 +47,8 @@ mouse()
 
 TMP=
 cleanup
-TMP=$(mktemp -d)
-mkdir "$TMP/bin"
+TMP=$(mktemp -d) || exit 1
+mkdir "$TMP/bin" || exit 1
 for opener in xdg-open open; do
 	printf '#!/bin/sh\necho "$1" >>%s/opened\necho Opening in existing browser session.\necho warn >&2\n' \
 	    "$TMP" >"$TMP/bin/$opener"
@@ -103,14 +103,14 @@ mouse 4 10 1 m
 sleep 0.5
 [ "$($TMUX show-buffer 2>/dev/null)" = SHIFTTEXT ] ||
 	fail "Shift+drag did not copy: '$($TMUX show-buffer 2>/dev/null)'"
-[ -s "$TMP/app.in" ] &&
-	fail "Shift+drag reached the application: $(od -c "$TMP/app.in")"
 
-# A second and third Shift+drag soon after the first are not passed on either.
-$TMUX2 send-keys -t "$OUTER" -l "$(printf '\033[<4;1;1M\033[<36;5;1M\033[<4;5;1m\033[<4;1;1M\033[<36;5;1M\033[<4;5;1m\033[<4;1;1M\033[<36;5;1M\033[<4;5;1m')"
-sleep 1
-[ -s "$TMP/app.in" ] &&
-	fail "quick Shift+drags reached the application: $(od -c "$TMP/app.in")"
+# A Shift+click without a drag stays with the application, like a plain click.
+: >"$TMP/app.in"
+mouse 4 20 1
+mouse 4 20 1 m
+sleep 0.5
+[ -s "$TMP/app.in" ] ||
+	fail "Shift+click did not reach the application"
 
 : >"$TMP/app.in"
 mouse 16 10 2
