@@ -164,7 +164,7 @@ screen | grep "カードのタイトルの行数" | grep -q "1行" ||
 	fail "the card title lines row does not show 1行 by default"
 
 # 2行: the titles take two lines and the Issue's state moves down one.
-keys l j j j j j Enter
+keys l j j j j j j j Enter
 wait_for '[ "$(jq_ "$CONF/settings.json" "j.get(\"card_title_lines\")")" = 2 ]' \
 	"Enter did not save card_title_lines 2"
 wait_for 'screen | grep "カードのタイトルの行数" | grep -q "2行"' \
@@ -179,7 +179,7 @@ below "#3" 3 | grep -q "未着手" || fail "the Issue's state is not under a 2-l
 cards | grep -q "終" || fail "the full-width PR title is not on two lines"
 
 # 3行: three lines, cut on the last one.
-keys , l j j j j j Enter
+keys , l j j j j j j j Enter
 wait_for '[ "$(jq_ "$CONF/settings.json" "j.get(\"card_title_lines\")")" = 3 ]' \
 	"Enter did not save card_title_lines 3"
 keys Escape
@@ -192,7 +192,7 @@ below "#3" 4 | grep -q "未着手" || fail "the Issue's state is not under a 3-l
 below "#3" 5 | grep -q "@alice" || fail "the Issue's assignee is not under its state"
 
 # After 3行 comes 1行 again.
-keys , l j j j j j Enter
+keys , l j j j j j j j Enter
 wait_for '[ "$(jq_ "$CONF/settings.json" "j.get(\"card_title_lines\")")" = 1 ]' \
 	"Enter after 3行 did not go back to 1"
 keys Enter

@@ -1,10 +1,12 @@
 #!/bin/sh
 
 # Enter on a card with snippets in settings.json (#112) offers a new chat or a
-# snippet. A snippet is typed into the card's conversation, or starts one with
-# it, and the keys stay on the board; the chat row opens the conversation as
-# Enter always did. With no snippets Enter opens it at once. The settings
-# screen's スニペット, after スケジュール, adds (a), edits (Enter) and removes (d) snippets.
+# snippet, on a card without a conversation (#18); with one, Enter goes into
+# it, and the right side shows it even after a shell was opened. A snippet
+# starts a new conversation and the keys stay on the board. The action menu
+# (m) offers the snippets too, whatever the card has. With no snippets Enter
+# opens it at once. The settings screen's スニペット, after
+# スケジュール, adds (a), edits (Enter) and removes (d) snippets.
 # Codex, Pi and dsh-tui take the snippet after -- as Claude Code does (#117).
 # A newline in a snippet is shown as ⏎ there and in the dialog (#118).
 
@@ -112,6 +114,14 @@ print("|".join(json.load(open(sys.argv[1])).get("snippets", [])))
 ' "$CONF/settings.json"
 }
 
+close_cards()
+{
+	$INNER list-windows -t proj -F '#{window_id} #{@card_kind}' |
+		while read -r id kind; do
+			[ -n "$kind" ] && $INNER kill-window -t "$id"
+		done
+}
+
 # The keys are on the board: a opens its Title prompt, which C-c closes.
 on_board()
 {
@@ -156,7 +166,7 @@ keys j j j
 wait_for 'guide | grep -q "スニペットはまだありません。aで追加します。"' \
 	"スニペット does not say there are none"
 guide | grep -q "a追加Enter直すd消す" || fail "スニペット does not show its keys"
-guide | grep -q "看板のカードでEnterを押すと、スニペットを選んで会話へ送れます。" ||
+guide | grep -q "看板のカードで、会話のないときはEnter、いつでもmで選べて、スニペットを新しい会話として始められます。" ||
 	fail "スニペット does not say how to use a snippet"
 keys a
 wait_for 'screen | grep -q "スニペット:"' "a does not ask for the first snippet"
@@ -169,7 +179,7 @@ guide | grep -q "スニペットはまだありません" &&
 	fail "スニペット still says there are none"
 guide | grep -q "a追加Enter直すd消す" ||
 	fail "スニペット hides its keys once there is a snippet"
-guide | grep -q "看板のカードでEnterを押すと、スニペットを選んで会話へ送れます。" ||
+guide | grep -q "看板のカードで、会話のないときはEnter、いつでもmで選べて、スニペットを新しい会話として始められます。" ||
 	fail "スニペット hides how to use a snippet once there is one"
 keys l d
 wait_for '[ -z "$(snippets)" ]' "d did not remove the snippet: $(snippets)"
@@ -200,7 +210,7 @@ wait_for 'right | grep -q "snippet 1"' "スニペット does not list the snippe
 n=0
 while [ "$n" -lt 60 ]; do keys j; n=$((n + 1)); done
 wait_for 'right | grep -q "snippet 30"' "j does not reach the last snippet"
-guide | grep -q "看板のカードでEnterを押すと、スニペットを選んで会話へ送れます。" ||
+guide | grep -q "看板のカードで、会話のないときはEnter、いつでもmで選べて、スニペットを新しい会話として始められます。" ||
 	fail "the last snippet does not show the guide under a long list"
 keys Escape
 wait_for 'screen | grep -q "承認済み"' "Escape did not go back to the board"
@@ -209,8 +219,8 @@ printf '{"language": "ja", "snippets": ["実装して PR 出しておいて", "�
 	>"$CONF/settings.json"
 $INNER reload-settings || fail "reload-settings failed"
 
-# Enter shows the choice. A snippet starts the card's conversation with it,
-# and the keys stay on the board.
+# Enter with no conversation shows the choice. A snippet starts a new
+# conversation, and the keys stay on the board.
 keys Enter
 wait_for 'screen | grep -q "新規チャット"' "Enter does not offer a new chat"
 screen | grep -q "実装して PR 出しておいて" || fail "the dialog lacks a snippet"
@@ -222,34 +232,140 @@ tail -1 "$HOME/claude-args" | grep -q "<--> <レビューして> $" ||
 	fail "the conversation did not start with the snippet: $(tail -1 "$HOME/claude-args")"
 on_board "the keys left the board after a snippet started a conversation"
 
-# A shell opened later on the card is not the conversation: the next snippet
-# is typed into the agent, not the shell.
+# With the conversation open, Enter goes into it, without the dialog.
+keys Enter
+wait_for 'screen | grep -q " shell "' "Enter did not go into the conversation"
+screen | grep -q "新規チャット" &&
+	fail "Enter still offers snippets with a conversation"
+keys -l "hello"
+keys Enter
+wait_for 'grep -q hello "$HOME/claude-input"' "the keys did not reach the conversation"
+keys C-]
+wait_for 'screen | grep -q " board "' "C-] did not come back to the board"
+
+# The action menu offers the snippets with a conversation too. One picked
+# there starts a new conversation, and the keys stay on the board.
+keys m
+wait_for 'screen | grep -q "シェルを開く"' "m does not offer the action menu"
+screen | grep -q "実装して PR 出しておいて" || fail "the menu lacks the snippets"
+keys Down Enter
+wait_for '[ "$(grep -c . "$HOME/claude-args")" -eq 3 ]' \
+	"a snippet from the menu did not start a new conversation: $(grep -c . "$HOME/claude-args")"
+tail -1 "$HOME/claude-args" | grep -q "<--> <実装して PR 出しておいて> $" ||
+	fail "the menu's conversation did not start with the snippet: $(tail -1 "$HOME/claude-args")"
+on_board "the keys left the board after the menu started a conversation"
+
+# The shell is still in the menu, past the snippets.
 keys m
 wait_for 'screen | grep -q "シェルを開く"' "m does not offer a shell"
-keys Down Enter
+keys Down Down Down Enter
 wait_for '[ "$($INNER list-windows -t proj -F "#{@card_shell}" | grep -c 1)" -eq 1 ]' \
 	"the shell did not open"
 keys C-]
+wait_for 'screen | grep -q " board "' "C-] did not come back to the board"
 
-# With the conversation open, the chat row says so, and a snippet is typed
-# into it, still from the board.
+# The shell is newer than the conversation, but the right side shows the
+# conversation, and Enter goes into it, not the shell.
+wait_for '[ -z "$($INNER display -p -t proj "#{@card_shell}")" ] &&
+    [ -n "$($INNER display -p -t proj "#{@card_kind}")" ]' \
+	"the right side shows the shell, not the conversation"
 keys Enter
-wait_for 'screen | grep -q "会話を開く"' "the chat row does not say it opens the conversation"
-keys Down Enter
-wait_for 'grep -q "実装して PR 出しておいて" "$HOME/claude-input" 2>/dev/null' \
-	"the snippet was not typed into the conversation"
-[ "$(grep -c . "$HOME/claude-args")" -eq 2 ] ||
-	fail "a snippet to an open conversation started another"
-on_board "the keys left the board after a snippet was typed"
-
-# The chat row moves the keys into the conversation, as Enter did.
+wait_for 'screen | grep -q " shell "' "Enter did not go into a window"
+keys -l "again"
 keys Enter
-wait_for 'screen | grep -q "会話を開く"' "Enter does not show the dialog again"
-keys Enter
-keys -l "hello"
-keys Enter
-wait_for 'grep -q hello "$HOME/claude-input"' "the chat row did not enter the conversation"
+wait_for 'grep -q again "$HOME/claude-input"' \
+	"Enter went into the shell, not the conversation"
 keys C-]
+wait_for 'screen | grep -q " board "' "C-] did not come back to the board"
+
+# A conversation split in two whose agent pane has closed is a conversation
+# no more: Enter offers the snippets again, and one starts a new conversation.
+close_cards
+wait_for 'screen | grep -q " board "' "the keys are not on the board after closing"
+keys Enter
+wait_for 'screen | grep -q "新規チャット"' "Enter does not offer a new chat"
+keys Down Enter
+wait_for '[ "$(grep -c . "$HOME/claude-args")" -eq 4 ]' \
+	"the snippet did not start a conversation to split"
+on_board "the keys left the board after a snippet started a conversation"
+W=$($INNER list-windows -t proj -F '#{window_id} #{@card_kind}' |
+    awk '$2 != "" { print $1 }')
+AGENT_PANE=$($INNER display -p -t "$W" '#{pane_id}')
+
+# Split with the shell pane active, Enter still types into the agent pane.
+$INNER split-window -t "$W" "exec cat >>'$HOME/split-input'" ||
+	fail "split-window failed"
+[ "$($INNER display -p -t "$W" '#{pane_id}')" != "$AGENT_PANE" ] ||
+	fail "the split did not make the shell pane active"
+keys Enter
+wait_for 'screen | grep -q " shell "' "Enter did not go into the conversation"
+keys -l "split-typed"
+keys Enter
+wait_for 'grep -q split-typed "$HOME/claude-input"' \
+	"the keys did not reach the agent pane of a split conversation"
+grep -q split-typed "$HOME/split-input" 2>/dev/null &&
+	fail "the keys reached the shell pane of a split conversation"
+keys C-]
+wait_for 'screen | grep -q " board "' "C-] did not come back to the board"
+
+$INNER kill-pane -t "$AGENT_PANE" || fail "kill-pane failed"
+keys Enter
+wait_for 'screen | grep -q "新規チャット"' \
+	"Enter skipped the snippets once the agent pane had closed"
+keys Down Enter
+wait_for '[ "$(grep -c . "$HOME/claude-args")" -eq 5 ]' \
+	"the snippet did not start a new conversation after the agent pane closed"
+on_board "the keys left the board after the snippet started a conversation"
+
+# With two conversations, the right side shows the newer. Once its agent pane
+# closes and a shell is left, the right side moves to the older one before
+# any key, and Enter goes into it.
+OLD=$($INNER list-windows -t proj -F '#{window_id} #{@card_kind} #{@card_pane}' |
+    awk -v w="$W" '$2 != "" && $3 != "" && $1 != w { print $1 }')
+[ -n "$OLD" ] || fail "no conversation is left on the card"
+keys m
+wait_for 'screen | grep -q "シェルを開く"' "m does not offer the action menu"
+keys Down Enter
+wait_for '[ "$(grep -c . "$HOME/claude-args")" -eq 6 ]' \
+	"the menu did not start a second conversation"
+NEW=$($INNER list-windows -t proj -F '#{window_id} #{@card_kind} #{@card_pane}' |
+    awk -v w="$W" -v o="$OLD" '$2 != "" && $3 != "" && $1 != w && $1 != o { print $1 }')
+[ -n "$NEW" ] || fail "the second conversation has no window"
+wait_for '[ "$($INNER display -p -t proj "#{window_id}")" = "$NEW" ]' \
+	"the right side does not show the newer conversation"
+NEW_PANE=$($INNER display -p -t "$NEW" '#{pane_id}')
+$INNER split-window -d -t "$NEW" "exec cat" || fail "split-window failed"
+$INNER kill-pane -t "$NEW_PANE" || fail "kill-pane failed"
+wait_for '[ "$($INNER display -p -t proj "#{window_id}")" = "$OLD" ]' \
+	"the right side still shows the conversation whose agent pane closed"
+keys Enter
+wait_for 'screen | grep -q " shell "' "Enter did not go into the conversation"
+[ "$($INNER display -p -t proj "#{window_id}")" = "$OLD" ] ||
+	fail "Enter did not go into the conversation the right side shows"
+keys C-]
+wait_for 'screen | grep -q " board "' "C-] did not come back to the board"
+
+# A conversation whose agent pane was broken out to a window of its own is a
+# conversation no more: Enter offers the snippets again.
+close_cards
+wait_for 'screen | grep -q " board "' "the keys are not on the board after closing"
+keys Enter
+wait_for 'screen | grep -q "新規チャット"' "Enter does not offer a new chat"
+keys Down Enter
+wait_for '[ "$(grep -c . "$HOME/claude-args")" -eq 7 ]' \
+	"the snippet did not start a conversation to break"
+on_board "the keys left the board after a snippet started a conversation"
+W=$($INNER list-windows -t proj -F '#{window_id} #{@card_kind}' |
+    awk '$2 != "" { print $1 }')
+AGENT_PANE=$($INNER display -p -t "$W" '#{pane_id}')
+$INNER split-window -d -t "$W" "exec cat" || fail "split-window failed"
+BROKEN=$($INNER break-pane -d -P -F '#{window_id}' -s "$AGENT_PANE") ||
+	fail "break-pane failed"
+keys Enter
+wait_for 'screen | grep -q "新規チャット"' \
+	"Enter skipped the snippets once the agent pane was broken out"
+keys Escape
+$INNER kill-window -t "$BROKEN" || fail "kill-window failed"
 
 # The settings screen: a adds, Enter edits and d removes a snippet.
 keys ,
@@ -291,20 +407,31 @@ wait_for '[ "$(snippets)" = "実装して|マージして" ]' \
 	"d did not remove the snippet: $(snippets)"
 keys Escape
 
-# The board uses the snippets as they are now.
+# The board uses the snippets as they are now, on a card without a
+# conversation.
+CARD_ID=$($INNER display -p -t proj '#{@card_id}')
+close_cards
+wait_for 'screen | grep -q " board "' "the keys are not on the board after closing"
 keys Enter
-wait_for 'screen | grep -q "マージして"' "the dialog does not show the added snippet"
+wait_for 'screen | grep -q "新規チャット"' "Enter does not offer a new chat"
+screen | grep -q "マージして" || fail "the dialog does not show the added snippet"
 screen | grep -q "レビューして" && fail "the dialog still shows the removed snippet"
-keys Escape
+
+# 新規チャット starts a new conversation even when one has started on the
+# card while the dialog was open (as amux session start would).
+W=$($INNER new-window -d -P -F '#{window_id}' -t proj "exec cat") ||
+	fail "could not open a conversation on the card"
+P=$($INNER display -p -t "$W" '#{pane_id}')
+$INNER set -w -t "$W" @card_kind todo \; set -w -t "$W" @card_id "$CARD_ID" \; \
+    set -w -t "$W" @card_pane "${P#%}" ||
+	fail "could not put the conversation on the card"
+keys Enter
+wait_for '[ "$($INNER list-windows -t proj -F "#{@card_kind}" | grep -c .)" -eq 2 ]' \
+	"新規チャット did not start a new conversation: $($INNER list-windows -t proj -F "#{@card_kind}")"
+keys C-]
+wait_for 'screen | grep -q " board "' "C-] did not come back to the board"
 
 # Codex, Pi and dsh-tui start with the snippet as their first message.
-close_cards()
-{
-	$INNER list-windows -t proj -F '#{window_id} #{@card_kind}' |
-		while read -r id kind; do
-			[ -n "$kind" ] && $INNER kill-window -t "$id"
-		done
-}
 snippet_starts()
 {
 	agent=$1
@@ -333,7 +460,9 @@ tail -1 "$HOME/dsh-tui-args" | grep -q "^<--patch> <[^>]*> <--> <実装して> \
 	fail "dsh-tui lost its patch with the snippet: $(tail -1 "$HOME/dsh-tui-args")"
 
 # A snippet with a newline, written by hand in settings.json, keeps to one row
-# with the newline shown as ⏎, in the dialog and on the settings screen.
+# with the newline shown as ⏎, in the dialog and on the settings screen. The
+# card the keys are on has a conversation, so close it to reach the dialog.
+close_cards
 printf '{"language": "ja", "snippets": ["一行目\\n二行目", "次の行"]}\n' >"$CONF/settings.json"
 $INNER reload-settings || fail "reload-settings failed"
 keys Enter

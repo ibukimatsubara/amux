@@ -196,14 +196,14 @@ has_pair "$(run_args codex Codexで)" -m codex-model-a ||
 has_pair "$(run_args codex Codexで)" -c 'model_reasoning_effort="low"' ||
 	fail "Codex was not started with the snippet's effort"
 
-# With the card's conversation open, a snippet is only sent to it, so its row
-# shows no agent, model or effort.
+# With the card's conversation open, Enter goes into it, and the snippets
+# are not offered again (#19).
 keys Enter
-wait_for 'screen | grep -q "会話を開く"' "Enter does not offer the card's conversation"
-screen | grep -q "Codex · Codex Model A" &&
-	fail "a snippet sent to the open conversation shows the agent it would start"
-keys Escape
-wait_for '! screen | grep -q "会話を開く"' "the picker did not close on Escape"
+wait_for 'screen | grep -q " shell "' "Enter did not go into the conversation"
+screen | grep -q "新規チャット" &&
+	fail "Enter still offers the snippets with a conversation"
+keys C-\]
+wait_for 'screen | grep -q " board "' "C-] did not come back to the board"
 close_cards
 
 # Claude Code takes the models of claude_models too.

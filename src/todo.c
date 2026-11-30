@@ -2653,7 +2653,8 @@ todo_reshow_callback(__unused int fd, __unused short events,
 /*
  * A closed window makes tmux pick another one, which may not be the selected
  * card's. Fires before the winlink is removed, so show the card afterwards. A
- * resized window gets the details drawn again to fit.
+ * resized window gets the details drawn again to fit. A closed pane may have
+ * been a conversation's, so the right side picks again.
  */
 static void
 todo_reshow_soon(__unused const char *name,
@@ -2679,7 +2680,7 @@ todo_open(struct client *c, struct cmdq_item *item, int full)
 	if (!todo_selected_card(c, &card, &t, &gc, &sp, &project_id))
 		return;
 
-	wl = todo_card_window(sp, &card, &gc);
+	wl = todo_card_window(sp, &card, &gc, 1);
 	if (wl == NULL)
 		wl = todo_spawn_card(sp, c, item, &card, 0);
 	if (wl != NULL) {
@@ -3071,10 +3072,12 @@ cmd_todo_exec(struct cmd *self, struct cmdq_item *item)
 	else if (strcmp(action, "cycle") == 0)
 		todo_cycle(c);
 	else if (strcmp(action, "open") == 0) {
-		if (todo_settings.nsnippets != 0)
-			todo_snippet_dialog(c);
-		else
-			todo_open(c, item, 0);
+		if (!todo_card_enter_conversation(c)) {
+			if (todo_settings.nsnippets != 0)
+				todo_snippet_dialog(c);
+			else
+				todo_open(c, item, 0);
+		}
 	}
 	else if (strcmp(action, "full") == 0)
 		todo_open(c, item, 1);
@@ -3147,4 +3150,5 @@ todo_start(void)
 	events_add_sink("window-unlinked", todo_open_windows_soon, NULL);
 	events_add_sink("window-closed", todo_window_closed, NULL);
 	events_add_sink("window-resized", todo_reshow_soon, NULL);
+	events_add_sink("window-layout-changed", todo_reshow_soon, NULL);
 }

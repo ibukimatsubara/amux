@@ -44,7 +44,6 @@ enum todo_dialog_type {
 	TODO_DIALOG_STATE,
 	TODO_DIALOG_DEFER,
 	TODO_DIALOG_MOVE,
-	TODO_DIALOG_OPEN,
 	TODO_DIALOG_SNIPPET
 };
 
@@ -114,6 +113,9 @@ static void	todo_dialog_open(struct client *, int);
 static void	todo_dialog_show(struct client *, struct todo_card *,
 		    int64_t, char *, char **, struct todo_dialog_row *, u_int,
 		    int);
+static char	*todo_snippet_settings(const struct todo_snippet *, int);
+static char	*todo_snippet_row(char *, const char *,
+		    const struct todo_snippet *, u_int);
 
 /* How long ago, in the words of the action dialog. */
 static char *
@@ -441,67 +443,44 @@ todo_dialog_conversation(struct client *c, struct cmdq_item *item,
 		todo_enter_card(c, sp, wl);
 }
 
-/* The card's conversation: its newest window that is not a shell. */
-static struct winlink *
-todo_dialog_agent_window(struct session *s, struct todo_card *card,
-    const struct github_card *gc)
-{
-	struct winlink	**wlp, *wl = NULL;
-	u_int		  n, i;
-
-	n = todo_card_windows(s, card, gc, &wlp);
-	for (i = 0; i < n; i++) {
-		if (options_get_only(wlp[i]->window->options,
-		    "@card_shell") == NULL) {
-			wl = wlp[i];
-			break;
-		}
-	}
-	free(wlp);
-	return (wl);
-}
-
-/*
- * The pane a snippet would be typed into: the card's conversation when its
- * window is open and the agent pane has not closed. NULL means the snippet
- * starts a conversation instead.
- */
-static struct window_pane *
-todo_dialog_snippet_pane(struct session *sp, struct todo_card *card,
-    const struct github_card *gc)
-{
-	struct winlink		*wl;
-	struct window_pane	*wp;
-
-	wl = todo_dialog_agent_window(sp, card, gc);
-	if (wl != NULL && (wp = todo_api_card_pane(wl->window)) != NULL &&
-	    wp->fd != -1)
-		return (wp);
-	return (NULL);
-}
-
-/* Send a snippet to the card's conversation, or start one with it. */
+/* Start a new conversation on the card, beginning with the snippet. */
 static void
 todo_dialog_snippet(struct client *c, struct cmdq_item *item,
-    struct session *sp, struct todo_card *card, const struct github_card *gc,
-    struct todo_dialog_row *row)
+    struct session *sp, struct todo_card *card, struct todo_dialog_row *row)
 {
-	struct window_pane	*wp;
-
-	/* A window whose agent pane has closed has no conversation to type in. */
-	if ((wp = todo_dialog_snippet_pane(sp, card, gc)) != NULL) {
-		todo_pane_paste(wp, row->text);
-		return;
-	}
 	if (row->agent_set) {
 		todo_spawn_card_common(sp, c, item, card, 0, row->agent,
 		    row->text, row->model, row->effort, NULL,
 		    sp != c->session);
 	} else {
 		todo_spawn_card_common(sp, c, item, card, 0,
-		    todo_settings.agent, row->text, NULL, NULL, NULL,
-		    sp != c->session);
+		    todo_settings.agent, row->text, todo_settings.model,
+		    todo_settings.effort, NULL, sp != c->session);
 	}
+}
+
+/*
+ * Enter the selected card's conversation, in the pane it started in.
+ * Returns 0 when it has none.
+ */
+int
+todo_card_enter_conversation(struct client *c)
+{
+	struct todo_card	 card;
+	struct todo		 *t;
+	struct github_card	 gc = { 0 };
+	struct session		*sp;
+	struct winlink		*wl;
+	int64_t			 project_id;
+
+	if (!todo_selected_card(c, &card, &t, &gc, &sp, &project_id))
+		return (0);
+	wl = todo_card_window(sp, &card, &gc, 0);
+	if (wl == NULL)
+		return (0);
+	window_set_active_pane(wl->window, todo_api_card_pane(wl->window), 1);
+	todo_enter_card(c, sp, wl);
+	return (1);
 }
 
 /*
@@ -515,7 +494,6 @@ todo_dialog_run(struct cmdq_item *item, void *data)
 	struct todo_dialog_data	*dd = data;
 	struct todo_dialog_row	*row = &dd->rows[dd->chosen];
 	struct client		*c = dd->c;
-	struct winlink		*wl;
 	struct todo_card	 card;
 	struct todo		*t;
 	struct github_card	 gc = { 0 };
@@ -553,15 +531,8 @@ todo_dialog_run(struct cmdq_item *item, void *data)
 		case TODO_DIALOG_MOVE:
 			todo_move_project(c, &card, row->project_id);
 			break;
-		case TODO_DIALOG_OPEN:
-			wl = todo_dialog_agent_window(sp, &card, &gc);
-			if (wl != NULL)
-				todo_enter_card(c, sp, wl);
-			else
-				todo_new(c, item, 0);
-			break;
 		case TODO_DIALOG_SNIPPET:
-			todo_dialog_snippet(c, item, sp, &card, &gc, row);
+			todo_dialog_snippet(c, item, sp, &card, row);
 			break;
 		}
 		c->flags |= CLIENT_REDRAWSTATUS;
@@ -620,8 +591,9 @@ todo_dialog_show(struct client *c, struct todo_card *card, int64_t project_id,
 
 /*
  * Open the action dialog on the selected card: its column and state, a new
- * conversation or shell, the other agents, its conversations (the newest few,
- * or all), then for an Issue or PR its GitHub actions and its column's states.
+ * conversation, a snippet, or a shell, the other agents, its conversations
+ * (the newest few, or all), then for an Issue or PR its GitHub actions and its
+ * column's states.
  */
 static void
 todo_dialog_open(struct client *c, int all)
@@ -639,7 +611,9 @@ todo_dialog_open(struct client *c, int all)
 	const struct todo_state_info	*info;
 	const char			*state = NULL, **states;
 	const char			*headings[TODO_COLUMNS];
-	char				**items = NULL, *title, *text;
+	struct todo_snippet		*sn;
+	char				**items = NULL, *title, *text, *label;
+	char				*settings;
 	struct session			*sp = NULL;
 	int64_t				 project_id = 0;
 	u_int				 n = 0, count, shown, i, width, wx;
@@ -679,12 +653,35 @@ todo_dialog_open(struct client *c, int all)
 	todo_dialog_add_row(&items, &rows, &n, text, TODO_DIALOG_NONE);
 	todo_dialog_add_row(&items, &rows, &n,
 	    xstrdup(tr(MSG_DIALOG_NEW_CONV)), TODO_DIALOG_NEW);
-	todo_dialog_add_row(&items, &rows, &n,
-	    xstrdup(tr(MSG_DIALOG_OPEN_SHELL)), TODO_DIALOG_SHELL);
-
 	/* The dialog is as wide as the window less its border. */
 	wx = c->session->curw->window->sx;
 	width = (wx > 6) ? wx - 6 : 1;
+
+	/* A snippet also starts a new conversation, with its text in it. */
+	for (i = 0; i < todo_settings.nsnippets; i++) {
+		sn = &todo_settings.snippets[i];
+		label = todo_snippet_label(sn->text);
+		if (*label == '-') {
+			xasprintf(&text, " %s", label);
+			free(label);
+			label = text;
+		}
+		settings = todo_snippet_settings(sn, 0);
+		text = todo_snippet_row(label, settings, sn, width);
+		free(settings);
+		todo_dialog_add_row(&items, &rows, &n, text,
+		    TODO_DIALOG_SNIPPET);
+		rows[n - 1].text = xstrdup(sn->text);
+		rows[n - 1].agent_set = sn->agent_set;
+		rows[n - 1].agent = sn->agent;
+		if (sn->model != NULL)
+			rows[n - 1].model = xstrdup(sn->model);
+		if (sn->effort != NULL)
+			rows[n - 1].effort = xstrdup(sn->effort);
+	}
+	todo_dialog_add_row(&items, &rows, &n,
+	    xstrdup(tr(MSG_DIALOG_OPEN_SHELL)), TODO_DIALOG_SHELL);
+
 	count = todo_dialog_entries(sp != NULL ? sp : c->session,
 	    project_id, &card, &gc, &list);
 	if (count != 0) {
@@ -866,8 +863,8 @@ todo_snippet_row(char *label, const char *settings,
 }
 
 /*
- * Enter with snippets: the card's conversation, or a new chat if it has none,
- * then each snippet.
+ * Enter with snippets on a card without a conversation: a new chat, then each
+ * snippet. On a card with a conversation, Enter goes into it instead (todo.c).
  */
 void
 todo_snippet_dialog(struct client *c)
@@ -878,7 +875,6 @@ todo_snippet_dialog(struct client *c)
 	struct github_card		 gc = { 0 };
 	struct session			*sp;
 	struct window			*w;
-	struct window_pane		*open_pane;
 	struct todo_snippet		*sn;
 	char				**items = NULL, *title, *item, *label;
 	char				*settings, *prefixed;
@@ -899,13 +895,8 @@ todo_snippet_dialog(struct client *c)
 	limit = (lines == BOX_LINES_NONE) ? 4 : 6;
 	limit = (c->tty.sx > limit) ? c->tty.sx - limit : 1;
 
-	/* A snippet is sent to the card's open conversation, not started. */
-	open_pane = todo_dialog_snippet_pane(sp, &card, &gc);
-
 	todo_dialog_add_row(&items, &rows, &n,
-	    xstrdup(todo_dialog_agent_window(sp, &card, &gc) != NULL ?
-	    tr(MSG_DIALOG_OPEN_CONV) : tr(MSG_DIALOG_NEW_CHAT)),
-	    TODO_DIALOG_OPEN);
+	    xstrdup(tr(MSG_DIALOG_NEW_CHAT)), TODO_DIALOG_NEW);
 	for (i = 0; i < todo_settings.nsnippets; i++) {
 		sn = &todo_settings.snippets[i];
 		/* A row starting with - could not be chosen. */
@@ -915,7 +906,7 @@ todo_snippet_dialog(struct client *c)
 			free(label);
 			label = prefixed;
 		}
-		settings = open_pane != NULL ? NULL : todo_snippet_settings(sn, 0);
+		settings = todo_snippet_settings(sn, 0);
 		item = todo_snippet_row(label, settings, sn, limit);
 		free(settings);
 		todo_dialog_add_row(&items, &rows, &n, item,

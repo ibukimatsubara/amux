@@ -103,6 +103,8 @@ enum todo_settings_kind {
 	TODO_SETTINGS_THEME,
 	TODO_SETTINGS_WIDTH,
 	TODO_SETTINGS_AGENT,
+	TODO_SETTINGS_AGENT_MODEL,
+	TODO_SETTINGS_AGENT_EFFORT,
 	TODO_SETTINGS_DONE_HOURS,
 	TODO_SETTINGS_DONE_LIMIT,
 	TODO_SETTINGS_TITLE_LINES,
@@ -130,6 +132,7 @@ struct todo_settings_row {
 };
 
 enum todo_settings_target {
+	TODO_TARGET_DEFAULT,
 	TODO_TARGET_SCHEDULE,
 	TODO_TARGET_SNIPPET
 };
@@ -222,6 +225,8 @@ static const u_int todo_done_limit_presets[] = { 5, 10, 20, 50, 0 };
 #define TODO_SAVE_TITLE_LINES 0x40
 
 #define TODO_SAVE_LANGUAGE 0x80
+#define TODO_SAVE_MODEL 0x100
+#define TODO_SAVE_EFFORT 0x200
 
 /* The snippet a prompt adds, or the place of the one it edits. */
 struct todo_snippet_edit {
@@ -370,6 +375,12 @@ static char *
 todo_settings_model_label(enum todo_settings_target, u_int);
 static char *
 todo_settings_effort_label(enum todo_settings_target, u_int);
+static char *
+todo_settings_string(const char *);
+static void
+todo_settings_save_string(struct json_node *, const char *, const char *);
+static void
+todo_settings_set_model(const char *);
 static enum cmd_retval
 todo_settings_choice_apply(__unused struct cmdq_item *, void *);
 static void
@@ -417,6 +428,10 @@ todo_settings_defaults(void)
 	todo_settings.width_percent = TODO_WIDTH_DEFAULT;
 	todo_settings.title_lines = 1;
 	todo_settings.agent = TODO_AGENT_CLAUDE;
+	free(todo_settings.model);
+	todo_settings.model = NULL;
+	free(todo_settings.effort);
+	todo_settings.effort = NULL;
 	todo_settings.language = todo_settings_locale_language();
 	todo_settings.done_hours = 6;
 	todo_settings.done_limit = 10;
@@ -503,6 +518,10 @@ todo_settings_parse(struct json_node *root)
 			}
 		}
 	}
+	if (json_find_string(root, "agent_model", &value, NULL) == 0)
+		todo_settings.model = todo_settings_string(value);
+	if (json_find_string(root, "agent_effort", &value, NULL) == 0)
+		todo_settings.effort = todo_settings_string(value);
 	if (json_find_string(root, "language", &value, NULL) == 0) {
 		if (strcmp(value, "ja") == 0)
 			todo_settings.language = LANG_JA;
@@ -589,6 +608,19 @@ todo_settings_parse(struct json_node *root)
 			entry->description = desc;
 		}
 	}
+}
+
+/* A string from settings.json, NULL when empty. */
+static char *
+todo_settings_string(const char *value)
+{
+	char	*decoded = json_decode_string(value);
+
+	if (*decoded == '\0') {
+		free(decoded);
+		return (NULL);
+	}
+	return (decoded);
 }
 
 /* Add a snippet to the end of the list; takes its fields. */
@@ -992,7 +1024,8 @@ todo_settings_rows(u_int category, struct client *c,
 	struct todo_project		**list, *p;
 	struct todo_snippet		*sn;
 	const char			*name;
-	char				*label, *value, *dir, *trigger, *projects;
+	char				*label, *value, *menu, *dir, *trigger,
+					 *projects;
 	char				*prompt, *text;
 	u_int				 n = 0, i, count;
 
@@ -1007,6 +1040,12 @@ todo_settings_rows(u_int category, struct client *c,
 		todo_settings_add(&rows, &n, TODO_SETTINGS_AGENT,
 		    xstrdup(tr(MSG_SET_AGENT)),
 		    xstrdup(todo_agent_display_names[todo_settings.agent]), 0);
+		todo_settings_add(&rows, &n, TODO_SETTINGS_AGENT_MODEL,
+		    xstrdup(tr(MSG_SET_AGENT_MODEL)),
+		    todo_settings_model_label(TODO_TARGET_DEFAULT, 0), 0);
+		todo_settings_add(&rows, &n, TODO_SETTINGS_AGENT_EFFORT,
+		    xstrdup("  effort"),
+		    todo_settings_effort_label(TODO_TARGET_DEFAULT, 0), 0);
 		if (todo_settings.done_hours == 0)
 			value = xstrdup(tr(MSG_SET_NEVER));
 		else
@@ -1136,12 +1175,14 @@ todo_settings_rows(u_int category, struct client *c,
 			    xstrdup(""), NULL, i);
 		}
 		value = todo_action_keys(TODO_ACTION_OPEN);
+		menu = todo_action_keys(TODO_ACTION_MENU);
 		xasprintf(&label, tr(MSG_SET_SNIPPETS_KEYS), value);
 		todo_settings_add(&rows, &n, TODO_SETTINGS_HEADING, label,
 		    NULL, i);
-		xasprintf(&label, tr(MSG_SET_SNIPPETS_USE), value);
+		xasprintf(&label, tr(MSG_SET_SNIPPETS_USE), value, menu);
 		todo_settings_add(&rows, &n, TODO_SETTINGS_HEADING, label,
 		    NULL, i);
+		free(menu);
 		free(value);
 		break;
 	case TODO_SETTINGS_KEYS:
@@ -1442,6 +1483,19 @@ todo_save_soon(int flag)
 		evtimer_add(&todo_save_timer, &tv);
 }
 
+/* Set a string in settings.json, or take it out for NULL. */
+static void
+todo_settings_save_string(struct json_node *root, const char *key,
+    const char *value)
+{
+	struct json_node	*old;
+
+	if (value != NULL)
+		json_set_string(root, key, value);
+	else if ((old = json_find(root, key)) != NULL)
+		json_remove(old);
+}
+
 /* Write what the settings screen changed, keeping the rest of the file. */
 void
 todo_save_callback(__unused int fd, __unused short events,
@@ -1486,6 +1540,20 @@ todo_save_callback(__unused int fd, __unused short events,
 	if (todo_save_flags & TODO_SAVE_AGENT) {
 		json_set_string(root, "agent",
 		    todo_agent_names[todo_settings.agent]);
+		/* The model and effort were the old agent's. */
+		todo_settings_save_string(root, "agent_model",
+		    todo_settings.model);
+		todo_settings_save_string(root, "agent_effort",
+		    todo_settings.effort);
+	} else {
+		/* Only what was chosen, so a file another hand has changed
+		 * keeps the rest. */
+		if (todo_save_flags & TODO_SAVE_MODEL)
+			todo_settings_save_string(root, "agent_model",
+			    todo_settings.model);
+		if (todo_save_flags & TODO_SAVE_EFFORT)
+			todo_settings_save_string(root, "agent_effort",
+			    todo_settings.effort);
 	}
 	if (todo_save_flags & TODO_SAVE_DONE_HOURS) {
 		json_set_number(root, "todo_done_hours",
@@ -1652,12 +1720,52 @@ todo_settings_next_width(void)
 	todo_redraw_clients();
 }
 
+/*
+ * Change the default agent's model; NULL is the agent's own. Choosing the same
+ * model again changes nothing, so an effort no list knows the model takes
+ * stays. Otherwise an effort the new model does not take is dropped, as for a
+ * schedule.
+ */
+static void
+todo_settings_set_model(const char *model)
+{
+	const char	**levels;
+	u_int		  n, i, flags;
+
+	if ((todo_settings.model == NULL && model == NULL) ||
+	    (todo_settings.model != NULL && model != NULL &&
+	    strcmp(todo_settings.model, model) == 0))
+		return;
+	free(todo_settings.model);
+	todo_settings.model = model == NULL ? NULL : xstrdup(model);
+	flags = TODO_SAVE_MODEL;
+	if (todo_settings.effort != NULL) {
+		n = todo_agent_efforts(todo_settings.agent, todo_settings.model,
+		    &levels);
+		for (i = 0; i < n; i++) {
+			if (strcmp(levels[i], todo_settings.effort) == 0)
+				break;
+		}
+		if (i == n) {
+			free(todo_settings.effort);
+			todo_settings.effort = NULL;
+			flags |= TODO_SAVE_EFFORT;
+		}
+	}
+	todo_save_soon(flags);
+}
+
 /* Use the next default agent; saved to settings.json at once. */
 static void
 todo_settings_next_agent(void)
 {
 	todo_settings.agent = (todo_settings.agent + 1) % TODO_AGENT_COUNT;
-	todo_save_soon(TODO_SAVE_AGENT);
+	/* The model and effort were the old agent's. */
+	free(todo_settings.model);
+	todo_settings.model = NULL;
+	free(todo_settings.effort);
+	todo_settings.effort = NULL;
+	todo_save_soon(TODO_SAVE_AGENT | TODO_SAVE_MODEL | TODO_SAVE_EFFORT);
 	todo_redraw_clients();
 }
 
@@ -2117,6 +2225,8 @@ todo_settings_remove_snippet(u_int index)
 static enum todo_agent
 todo_settings_agent(enum todo_settings_target target, u_int index)
 {
+	if (target == TODO_TARGET_DEFAULT)
+		return (todo_settings.agent);
 	if (target == TODO_TARGET_SNIPPET) {
 		if (index >= todo_settings.nsnippets)
 			return (TODO_AGENT_CLAUDE);
@@ -2128,6 +2238,8 @@ todo_settings_agent(enum todo_settings_target target, u_int index)
 static const char *
 todo_settings_model(enum todo_settings_target target, u_int index)
 {
+	if (target == TODO_TARGET_DEFAULT)
+		return (todo_settings.model);
 	if (target == TODO_TARGET_SNIPPET) {
 		if (index >= todo_settings.nsnippets)
 			return (NULL);
@@ -2139,6 +2251,8 @@ todo_settings_model(enum todo_settings_target target, u_int index)
 static const char *
 todo_settings_effort(enum todo_settings_target target, u_int index)
 {
+	if (target == TODO_TARGET_DEFAULT)
+		return (todo_settings.effort);
 	if (target == TODO_TARGET_SNIPPET) {
 		if (index >= todo_settings.nsnippets)
 			return (NULL);
@@ -2290,7 +2404,24 @@ todo_settings_choice_apply(__unused struct cmdq_item *item, void *data)
 	int				 ok = 0;
 	u_int				 i;
 
-	if (ch->target == TODO_TARGET_SCHEDULE) {
+	if (ch->target == TODO_TARGET_DEFAULT) {
+		/* The list was for the agent, and an effort list also for the
+		 * model, the default still has. */
+		if (todo_settings.agent == ch->agent &&
+		    (!ch->is_effort ||
+		    todo_settings_same_model(todo_settings.model, ch->model)) &&
+		    (~ch->c->flags & CLIENT_DEAD)) {
+			if (ch->is_effort) {
+				free(todo_settings.effort);
+				todo_settings.effort = ch->value == NULL ?
+				    NULL : xstrdup(ch->value);
+				todo_save_soon(TODO_SAVE_EFFORT);
+			} else
+				todo_settings_set_model(ch->value);
+			ch->c->flags |= CLIENT_REDRAWSTATUS;
+			todo_redraw_clients();
+		}
+	} else if (ch->target == TODO_TARGET_SCHEDULE) {
 		if (schedule_get(ch->index, &name, &trigger) == 0) {
 			free(trigger);
 			if (ch->name != NULL && strcmp(name, ch->name) == 0 &&
@@ -2412,7 +2543,7 @@ todo_settings_open_agent(struct client *c, enum todo_settings_target target,
 	if (snippet) {
 		ch->nsnippets = todo_settings.nsnippets;
 		ch->text = xstrdup(todo_settings.snippets[index].text);
-	} else
+	} else if (target == TODO_TARGET_SCHEDULE)
 		ch->name = todo_settings_schedule_name(index);
 	ch->values = values;
 	ch->n = n;
@@ -2423,6 +2554,7 @@ todo_settings_open_agent(struct client *c, enum todo_settings_target target,
 	free(items);
 }
 
+/* The model list of the default agent, a schedule, or a snippet. */
 static void
 todo_settings_open_model(struct client *c, enum todo_settings_target target,
     u_int index)
@@ -2473,7 +2605,7 @@ todo_settings_open_model(struct client *c, enum todo_settings_target target,
 	if (snippet) {
 		ch->nsnippets = todo_settings.nsnippets;
 		ch->text = xstrdup(todo_settings.snippets[index].text);
-	} else
+	} else if (target == TODO_TARGET_SCHEDULE)
 		ch->name = todo_settings_schedule_name(index);
 	ch->agent = agent;
 	ch->values = values;
@@ -2485,6 +2617,7 @@ todo_settings_open_model(struct client *c, enum todo_settings_target target,
 	free(items);
 }
 
+/* The effort list of the default agent, a schedule, or a snippet. */
 static void
 todo_settings_open_effort(struct client *c, enum todo_settings_target target,
     u_int index)
@@ -2532,11 +2665,10 @@ todo_settings_open_effort(struct client *c, enum todo_settings_target target,
 	if (snippet) {
 		ch->nsnippets = todo_settings.nsnippets;
 		ch->text = xstrdup(todo_settings.snippets[index].text);
-	} else
+	} else if (target == TODO_TARGET_SCHEDULE)
 		ch->name = todo_settings_schedule_name(index);
-	if (model != NULL)
-		ch->model = xstrdup(model);
 	ch->agent = agent;
+	ch->model = model == NULL ? NULL : xstrdup(model);
 	ch->values = values;
 	ch->n = n;
 	amux_dialog_open(c, "effort", items, n, MENU_FILTER, 0,
@@ -2560,6 +2692,12 @@ todo_settings_change(struct client *c, struct todo_settings_row *row)
 		break;
 	case TODO_SETTINGS_AGENT:
 		todo_settings_next_agent();
+		break;
+	case TODO_SETTINGS_AGENT_MODEL:
+		todo_settings_open_model(c, TODO_TARGET_DEFAULT, 0);
+		break;
+	case TODO_SETTINGS_AGENT_EFFORT:
+		todo_settings_open_effort(c, TODO_TARGET_DEFAULT, 0);
 		break;
 	case TODO_SETTINGS_DONE_HOURS:
 		todo_settings_next_done_hours();
