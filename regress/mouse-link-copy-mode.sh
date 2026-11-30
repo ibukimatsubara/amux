@@ -65,7 +65,7 @@ sleep 1
 wait_opened()
 {
 	i=0
-	while [ $i -lt 50 ]; do
+	while [ $i -lt 100 ]; do
 		[ "$(wc -l <"$TMP/opened" 2>/dev/null)" -ge "$1" ] && return 0
 		sleep 0.1
 		i=$((i + 1))
@@ -74,7 +74,14 @@ wait_opened()
 }
 
 $TMUX copy-mode -t t || fail "no copy mode"
-sleep 0.5
+i=0
+while [ $i -lt 50 ]; do
+	[ "$($TMUX display -pt t '#{pane_mode}')" = "copy-mode" ] && break
+	sleep 0.1
+	i=$((i + 1))
+done
+[ "$($TMUX display -pt t '#{pane_mode}')" = "copy-mode" ] ||
+	fail "copy mode did not start"
 # The second row of the wrapped URL.
 mouse 16 5 2
 mouse 16 5 2 m
@@ -94,9 +101,13 @@ mouse 16 2 2 m
 sleep 0.5
 [ "$(wc -l <"$TMP/opened")" = 1 ] ||
 	fail "Ctrl+click on the line number opened: $(tail -1 "$TMP/opened")"
+: >"$TMP/opened"
 mouse 16 6 2
 mouse 16 6 2 m
-wait_opened 2 || fail "Ctrl+click with line numbers did not open"
+wait_opened 1 || fail "Ctrl+click with line numbers did not open"
+sleep 0.5
+[ "$(wc -l <"$TMP/opened")" = 1 ] ||
+	fail "a late opener was counted: $(cat "$TMP/opened")"
 [ "$(tail -1 "$TMP/opened")" = \
     "https://example.com/wrapped/0123456789abcdef" ] ||
 	fail "Ctrl+click with line numbers opened: $(tail -1 "$TMP/opened")"

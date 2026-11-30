@@ -54,6 +54,7 @@ printf 'prefix https://example.com/cell suffix\r\n'
 printf '\345\211\215https://example.com/zen\r\n'
 printf 'https://example.com/\346\227\245\346\234\254, tail\r\n'
 printf 'https://example.com/\346\227\245\346\234\254\343\200\202 tail\r\n'
+printf '[md](https://example.com/\346\227\245\346\234\254\357\274\201) tail\r\n'
 printf '\033[?1002h\033[?1006h'
 exec cat >$TMP/app.in
 APP
@@ -70,7 +71,7 @@ sleep 1
 	fail "application did not take the mouse"
 
 # The comma and the Markdown label stay with the application.
-for at in "26 1" "2 2" "25 5" "25 6"; do
+for at in "26 1" "2 2" "25 5" "25 6" "32 7"; do
 	: >"$TMP/app.in"
 	mouse 16 $at
 	mouse 16 $at m
@@ -92,6 +93,8 @@ mouse 16 22 5
 mouse 16 22 5 m
 mouse 16 22 6
 mouse 16 22 6 m
+mouse 16 10 7
+mouse 16 10 7 m
 sleep 1
 cat >"$TMP/expected" <<EXPECTED
 https://example.com/md
@@ -99,6 +102,7 @@ https://example.com/cell
 https://example.com/zen
 https://example.com/日本
 https://example.com/日本
+https://example.com/日本！
 EXPECTED
 cmp -s "$TMP/expected" "$TMP/opened" ||
 	fail "Ctrl+click opened: $(cat "$TMP/opened" 2>/dev/null)"
