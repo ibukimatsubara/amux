@@ -135,6 +135,19 @@ cmd_attach_session(struct cmdq_item *item, const char *tflag, int dflag,
 	}
 
 	c->last_session = c->session;
+	if (c->session == NULL) {
+		if (server_client_open(c, &cause) != 0) {
+			cmdq_error(item, "open terminal failed: %s", cause);
+			free(cause);
+			return (CMD_RETURN_ERROR);
+		}
+	}
+
+	if (Eflag)
+		c->flags |= CLIENT_NOUPDATEENV;
+	else
+		c->flags &= ~CLIENT_NOUPDATEENV;
+
 	if (c->session != NULL) {
 		if (dflag || xflag) {
 			if (xflag)
@@ -154,12 +167,6 @@ cmd_attach_session(struct cmdq_item *item, const char *tflag, int dflag,
 		if (~cmdq_get_flags(item) & CMDQ_STATE_REPEAT)
 			server_client_set_key_table(c, NULL);
 	} else {
-		if (server_client_open(c, &cause) != 0) {
-			cmdq_error(item, "open terminal failed: %s", cause);
-			free(cause);
-			return (CMD_RETURN_ERROR);
-		}
-
 		if (dflag || xflag) {
 			if (xflag)
 				msgtype = MSG_DETACHKILL;

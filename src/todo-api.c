@@ -262,12 +262,16 @@ todo_api_github_find(struct session *s, int is_pr, int64_t number,
 	return (0);
 }
 
-/* The pane the conversation was started in; NULL once it has closed. */
+/*
+ * The pane the conversation was started in; NULL once it has closed or left
+ * the window.
+ */
 struct window_pane *
 todo_api_card_pane(struct window *w)
 {
-	const char	*value, *errstr;
-	u_int		 id;
+	struct window_pane	*wp;
+	const char		*value, *errstr;
+	u_int			 id;
 
 	if (options_get_only(w->options, "@card_pane") == NULL)
 		return (NULL);
@@ -275,7 +279,9 @@ todo_api_card_pane(struct window *w)
 	id = strtonum(value, 0, UINT_MAX, &errstr);
 	if (errstr != NULL)
 		return (NULL);
-	return (window_pane_find_by_id(id));
+	if ((wp = window_pane_find_by_id(id)) == NULL || wp->window != w)
+		return (NULL);
+	return (wp);
 }
 
 void

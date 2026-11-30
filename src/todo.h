@@ -115,7 +115,6 @@ enum todo_message {
 	MSG_DIALOG_MERGE,
 	MSG_DIALOG_CLOSE,
 	MSG_DIALOG_MOVE_PROJECT,
-	MSG_DIALOG_OPEN_CONV,
 	MSG_DIALOG_NEW_CHAT,
 	MSG_CAT_DISPLAY,
 	MSG_CAT_PROJECTS,
@@ -125,6 +124,7 @@ enum todo_message {
 	MSG_SET_THEME,
 	MSG_SET_WIDTH,
 	MSG_SET_AGENT,
+	MSG_SET_AGENT_MODEL,
 	MSG_SET_LANGUAGE,
 	MSG_SET_DONE_HOURS,
 	MSG_SET_NEVER,
@@ -143,6 +143,7 @@ enum todo_message {
 	MSG_SET_SNIPPETS_EMPTY,
 	MSG_SET_SNIPPETS_KEYS,
 	MSG_SET_SNIPPETS_USE,
+	MSG_SET_SNIPPET_AGENT_DEFAULT,
 	MSG_SET_AGENT_DIALOG,
 	MSG_SET_MODEL_DIALOG,
 	MSG_SET_MODEL_DEFAULT,
@@ -425,17 +426,28 @@ u_int		schedule_agy_models(const struct todo_model **);
 
 u_int		schedule_codex_efforts(const char *, const char ***);
 
+/* What Enter can send to a card's conversation, and the agent it starts. */
+struct todo_snippet {
+	char		*text;
+	int		 agent_set;
+	enum todo_agent	 agent;
+	char		*model;
+	char		*effort;
+};
+
 /* TODO settings from settings.json. */
 struct todo_settings {
 	key_code	keys[TODO_ACTION_COUNT][TODO_KEYS_MAX];
 	u_int		width_percent;
 	u_int		title_lines;
 	enum todo_agent	agent;
+	char		*model;	/* the agent's model, NULL for its own */
+	char		*effort;	/* the agent's effort, NULL for its own */
 	char		*theme;	/* NULL is the terminal theme */
 	enum todo_language language;
 	u_int		done_hours;	/* 0: never hide by time */
 	u_int		done_limit;	/* 0: show every done TODO */
-	char		**snippets;	/* what Enter can send to a card */
+	struct todo_snippet *snippets;	/* what Enter can send to a card */
 	u_int		nsnippets;
 	struct todo_model *claude_models;	/* what claude_command adds */
 	u_int		nclaude_models;
@@ -662,7 +674,7 @@ int	todo_todo_exists(int64_t);
 void	todo_move_project(struct client *, struct todo_card *, int64_t);
 
 struct winlink *todo_card_window(struct session *, struct todo_card *,
-		    const struct github_card *);
+		    const struct github_card *, int);
 
 void	todo_draw_view(struct session *, struct winlink *,
 		    struct todo_card *, struct todo *, struct github_card *,
@@ -701,6 +713,7 @@ struct winlink *todo_spawn_card_agent(struct session *, struct client *,
 
 void	todo_new(struct client *, struct cmdq_item *, int);
 
+int	todo_card_enter_conversation(struct client *);
 void	todo_snippet_dialog(struct client *);
 
 struct window_pane *todo_api_card_pane(struct window *);
