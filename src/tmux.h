@@ -1679,6 +1679,7 @@ struct environ_entry {
 
 	int		 flags;
 #define ENVIRON_HIDDEN 0x1
+#define ENVIRON_AUTO 0x2
 
 	RB_ENTRY(environ_entry) entry;
 };
@@ -2468,6 +2469,7 @@ struct client {
 #define CLIENT_TODO_DIALOG 0x80000000000ULL
 #define CLIENT_ARGUMENTS 0x100000000000ULL
 #define CLIENT_TODO_FULL 0x200000000000ULL
+#define CLIENT_NOUPDATEENV 0x400000000000ULL
 #define CLIENT_ALLREDRAWFLAGS		\
 	(CLIENT_REDRAWWINDOW|		\
 	 CLIENT_REDRAWSTATUS|		\
@@ -2697,6 +2699,7 @@ struct spawn_context {
 #define SPAWN_SPLIT 0x400
 #define SPAWN_MODAL 0x800
 #define SPAWN_FLOATOVERZOOM 0x1000
+#define SPAWN_SESSIONENV 0x2000
 };
 
 /* Paste buffer. */
@@ -3074,6 +3077,8 @@ void	environ_clear(struct environ *, const char *);
 void	environ_put(struct environ *, const char *, int);
 void	environ_unset(struct environ *, const char *);
 void	environ_update(struct options *, struct environ *, struct environ *);
+void	environ_update_ssh(struct options *, struct environ *, struct environ *,
+	    struct environ *);
 void	environ_push(struct environ *);
 void printflike(2, 3) environ_log(struct environ *, const char *, ...);
 struct environ *environ_for_session(struct session *, int);

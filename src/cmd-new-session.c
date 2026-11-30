@@ -308,7 +308,8 @@ cmd_new_session_exec(struct cmd *self, struct cmdq_item *item)
 	sc.idx = -1;
 	sc.cwd = args_get(args, 'c');
 
-	sc.flags = 0;
+	/* The session environment above already follows -e and -E. */
+	sc.flags = SPAWN_SESSIONENV;
 
 	if (spawn_window(&sc, &cause) == NULL) {
 		session_destroy(s, 0, __func__);
@@ -345,6 +346,11 @@ cmd_new_session_exec(struct cmd *self, struct cmdq_item *item)
 	 * taking this session and needs to get MSG_READY and stay around.
 	 */
 	if (!detached) {
+		/* A failed initial window must leave the client's flags unchanged. */
+		if (args_has(args, 'E'))
+			c->flags |= CLIENT_NOUPDATEENV;
+		else
+			c->flags &= ~CLIENT_NOUPDATEENV;
 		if (args_has(args, 'f'))
 			server_client_set_flags(c, args_get(args, 'f'));
 		if (!already_attached) {
