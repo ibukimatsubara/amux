@@ -56,6 +56,7 @@ struct Todo {
     project_id: i64,
     title: String,
     status: Status,
+    due: Option<String>,
     created_at: u64,
     updated_at: u64,
 }
@@ -248,10 +249,13 @@ enum Request {
         project_id: i64,
         title: String,
         #[serde(default)]
+        due: Option<String>,
+        #[serde(default)]
         waiting: bool,
     },
     List { project_id: i64 },
     SetStatus { id: i64, status: Status },
+    SetDue { id: i64, due: Option<String> },
     SetProject { id: i64, project_id: i64 },
     NameWaiting {
         id: i64,
@@ -801,6 +805,7 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
             project_id INTEGER NOT NULL,
             title TEXT NOT NULL,
             status TEXT NOT NULL,
+            due TEXT,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
         );
@@ -847,6 +852,7 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     add_project_columns(&conn)?;
     add_conversation_columns(&conn)?;
+    add_todo_columns(&conn)?;
     let (todos, next_todo_id) = load(&conn)?;
     let (projects, next_project_id) = load_projects(&conn)?;
     let card_states = load_card_states(&conn)?;
@@ -923,7 +929,7 @@ fn load(conn: &Connection) -> rusqlite::Result<(BTreeMap<i64, Todo>, i64)> {
     let mut todos = BTreeMap::new();
     let mut max_todo_id = 0;
     let mut stmt = conn.prepare(
-        "SELECT id, project_id, title, status, created_at, updated_at
+        "SELECT id, project_id, title, status, due, created_at, updated_at
          FROM todos ORDER BY id",
     )?;
     let rows = stmt.query_map([], |row| {
@@ -933,8 +939,9 @@ fn load(conn: &Connection) -> rusqlite::Result<(BTreeMap<i64, Todo>, i64)> {
             project_id: row.get(1)?,
             title: row.get(2)?,
             status: Status::from_db(&status),
-            created_at: row.get(4)?,
-            updated_at: row.get(5)?,
+            due: row.get(4)?,
+            created_at: row.get(5)?,
+            updated_at: row.get(6)?,
         })
     })?;
     for row in rows {
@@ -944,6 +951,19 @@ fn load(conn: &Connection) -> rusqlite::Result<(BTreeMap<i64, Todo>, i64)> {
     }
 
     Ok((todos, max_todo_id + 1))
+}
+
+// A database made before TODOs had a due date keeps its table, so the column
+// CREATE TABLE IF NOT EXISTS would not add is added here.
+fn add_todo_columns(conn: &Connection) -> rusqlite::Result<()> {
+    let mut stmt = conn.prepare("SELECT name FROM pragma_table_info('todos')")?;
+    let columns: Vec<String> = stmt
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    if !columns.iter().any(|c| c == "due") {
+        conn.execute_batch("ALTER TABLE todos ADD COLUMN due TEXT")?;
+    }
+    Ok(())
 }
 
 // A database made before the projects had an order keeps its table, so the
@@ -1138,12 +1158,13 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
         match change {
             Change::Todo(todo) => {
                 tx.execute(
-                    "INSERT INTO todos (id, project_id, title, status, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                    "INSERT INTO todos (id, project_id, title, status, due, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                      ON CONFLICT(id) DO UPDATE SET
                         project_id = excluded.project_id,
                         title = excluded.title,
                         status = excluded.status,
+                        due = excluded.due,
                         created_at = excluded.created_at,
                         updated_at = excluded.updated_at",
                     params![
@@ -1151,6 +1172,7 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
                         todo.project_id,
                         &todo.title,
                         todo.status.as_str(),
+                        &todo.due,
                         todo.created_at,
                         todo.updated_at
                     ],
@@ -1303,6 +1325,7 @@ fn handle_connection(
             Request::Add {
                 project_id,
                 title,
+                due,
                 waiting,
             } => {
                 let result = {
@@ -1311,6 +1334,8 @@ fn handle_connection(
                         Err(format!("project_id {project_id} is out of range"))
                     } else if title.is_empty() {
                         Err("title is empty".to_string())
+                    } else if due.as_deref().is_some_and(|due| !valid_date(due)) {
+                        Err(format!("bad due date: {}", due.unwrap_or_default()))
                     } else {
                         let now = now();
                         let todo = Todo {
@@ -1318,6 +1343,7 @@ fn handle_connection(
                             project_id,
                             title,
                             status: Status::Todo,
+                            due,
                             created_at: now,
                             updated_at: now,
                         };
@@ -1529,6 +1555,40 @@ fn handle_connection(
                         };
                         match updated {
                             Some(todo) => {
+                                publish(&mut guard, &Change::Todo(todo.clone()));
+                                let _ = save_tx.send(Some(Change::Todo(todo.clone())));
+                                Ok(todo)
+                            }
+                            None => Err(format!("todo {id} not found")),
+                        }
+                    }
+                };
+                match result {
+                    Ok(todo) => reply(
+                        &mut writer,
+                        &TodoResponse { ok: true, todo: &todo },
+                    )?,
+                    Err(error) => reply(
+                        &mut writer,
+                        &ErrorResponse {
+                            ok: false,
+                            error: &error,
+                        },
+                    )?,
+                }
+            }
+            Request::SetDue { id, due } => {
+                let result = {
+                    let mut guard = state.lock().unwrap();
+                    if id < 1 {
+                        Err(format!("id {id} is out of range"))
+                    } else if due.as_deref().is_some_and(|due| !valid_date(due)) {
+                        Err(format!("bad due date: {}", due.unwrap_or_default()))
+                    } else {
+                        match guard.todos.get_mut(&id) {
+                            Some(todo) => {
+                                todo.due = due;
+                                let todo = todo.clone();
                                 publish(&mut guard, &Change::Todo(todo.clone()));
                                 let _ = save_tx.send(Some(Change::Todo(todo.clone())));
                                 Ok(todo)
@@ -2345,6 +2405,39 @@ fn publish(state: &mut State, change: &Change) {
     state
         .subscribers
         .retain(|subscriber| subscriber.send(Outgoing::Change(change.clone())).is_ok());
+}
+
+fn valid_date(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    if bytes
+        .iter()
+        .enumerate()
+        .any(|(i, c)| i != 4 && i != 7 && !c.is_ascii_digit())
+    {
+        return false;
+    }
+    let year: i32 = text[0..4].parse().unwrap();
+    let month: u32 = text[5..7].parse().unwrap();
+    let day: u32 = text[8..10].parse().unwrap();
+    if month < 1 || month > 12 || day < 1 {
+        return false;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        _ => {
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
+    };
+    day <= days
 }
 
 fn project_name(dir: &str) -> String {

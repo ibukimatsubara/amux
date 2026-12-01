@@ -72,6 +72,7 @@ static void	todo_add_todo_line(struct evbuffer *, struct todo *,
 static u_int	todo_number_width(int64_t);
 static void	todo_add_github_line(struct evbuffer *, struct github_card *,
 		    struct session *, u_int, u_int, u_int);
+static void	todo_add_card_due(struct evbuffer *, const char *, u_int);
 static u_int
 todo_add_literal(struct evbuffer *buffer, const char *text, u_int width);
 static void	todo_add_column_line(struct evbuffer *, struct client *,
@@ -320,6 +321,44 @@ todo_add_people(struct evbuffer *line, char **people, u_int count)
 	todo_add_escaped(line, people[0]);
 	if (count > 1)
 		evbuffer_add_printf(line, " +%u", count - 1);
+}
+
+/* A due date at the right end of the line, the rest kept to its left. */
+static void
+todo_add_card_due(struct evbuffer *line, const char *due, u_int width)
+{
+	char			*text, *raw, *trimmed;
+	enum todo_colour_role	 role;
+	u_int			 used, due_width, left_width;
+	int			 days = 1;
+
+	if (due == NULL || (text = todo_date_display(due)) == NULL)
+		return;
+	due_width = utf8_cstrwidth(text);
+	if (width <= due_width + 1) {
+		free(text);
+		return;
+	}
+	left_width = width - due_width - 1;
+	raw = xmemdup(EVBUFFER_DATA(line), EVBUFFER_LENGTH(line));
+	trimmed = format_trim_left(raw, left_width);
+	free(raw);
+	evbuffer_drain(line, EVBUFFER_LENGTH(line));
+	evbuffer_add(line, trimmed, strlen(trimmed));
+	used = format_width(trimmed);
+	free(trimmed);
+	todo_pad(line, used, left_width);
+	evbuffer_add(line, " ", 1);
+	if (todo_date_days(due, &days) == 0 && days < 0)
+		role = TODO_ROLE_ERROR;
+	else if (days == 0)
+		role = TODO_ROLE_ATTENTION;
+	else
+		role = TODO_ROLE_TEXT_DIM;
+	todo_add_fg(line, role);
+	evbuffer_add(line, text, strlen(text));
+	todo_add_fg(line, TODO_ROLE_TEXT);
+	free(text);
 }
 
 static void
@@ -617,6 +656,8 @@ todo_add_todo_line(struct evbuffer *line, struct todo *todo,
 		else
 			todo_add_title_line(line, title, title_width,
 			    row);
+		if (row == 0)
+			todo_add_card_due(line, todo->due, width);
 		return;
 	}
 
@@ -703,6 +744,7 @@ todo_add_github_line(struct evbuffer *line, struct github_card *card,
 			evbuffer_add(line, " ", 1);
 			todo_add_escaped(line, card->labels[i]);
 		}
+		todo_add_card_due(line, card->due, width);
 		return;
 	}
 	if (row >= 1 && row <= lines) {

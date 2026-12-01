@@ -274,7 +274,21 @@ static const char *todo_messages[MSG_COUNT][LANG_COUNT] = {
 					    "毎週 %s %02d:%02d" },
 	[MSG_SCHEDULE_MONTHLY]		= { "Monthly %d %02d:%02d",
 					    "毎月 %d日 %02d:%02d" },
-	[MSG_SCHEDULE_HOOK]		= { "Hook %s", "フック %s" }
+	[MSG_SCHEDULE_HOOK]		= { "Hook %s", "フック %s" },
+	[MSG_DIALOG_SET_DUE]		= { "Set due date", "期日を設定" },
+	[MSG_DUE_PROMPT]		= { "Due (YYYY-MM-DD or M/D, "
+					    "empty clears): ",
+					    "期日 (YYYY-MM-DD か M/D、"
+					    "空で解除): " },
+	[MSG_DUE_INVALID]		= { "Invalid date",
+					    "期日が正しくありません" },
+	[MSG_SET_DATE]			= { "Date", "日付" },
+	[MSG_DATE_MD]			= { "M/D", "月/日" },
+	[MSG_DATE_RELATIVE]		= { "Relative", "相対" },
+	[MSG_DATE_ISO]			= { "YYYY-MM-DD", "YYYY-MM-DD" },
+	[MSG_DUE_TODAY]			= { "today", "今日" },
+	[MSG_DUE_IN]			= { "in %dd", "あと%d日" },
+	[MSG_DUE_LATE]			= { "%dd late", "%d日超過" }
 };
 
 const char *

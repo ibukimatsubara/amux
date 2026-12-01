@@ -20,7 +20,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(60);
 // 保存する RepoData の形を変えたら上げる。古いデータは中身を取り直す。
-const REPO_DATA_VERSION: u64 = 4;
+const REPO_DATA_VERSION: u64 = 5;
 
 // The language the banners amux shows are written in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,6 +168,8 @@ struct Issue {
     author_trusted: bool,
     #[serde(default)]
     comments: u64,
+    #[serde(default)]
+    due: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -341,6 +343,7 @@ struct Card {
     author_trusted: bool,
     head: Option<String>,
     comments: Option<u64>,
+    due: Option<String>,
 }
 
 enum SaveOp {
@@ -1171,6 +1174,7 @@ fn build_cards(data: &RepoData, actions: &BTreeMap<u64, ActionStatus>) -> Vec<Ca
             author_trusted: issue.author_trusted,
             head: None,
             comments: Some(issue.comments),
+            due: issue.due.clone(),
         });
     }
     for pr in data.prs.values() {
@@ -1208,6 +1212,7 @@ fn build_cards(data: &RepoData, actions: &BTreeMap<u64, ActionStatus>) -> Vec<Ca
             author_trusted: pr.author_trusted,
             head: pr.head_oid.clone(),
             comments: None,
+            due: None,
         });
     }
     cards.sort_by_key(|card| card.number);
@@ -1746,7 +1751,7 @@ query($owner: String!, $name: String!, $since: DateTime, $issueStates: [IssueSta
     issues(first: 100, after: $issuesAfter, filterBy: {since: $since, states: $issueStates}) @include(if: $withIssues) {
       pageInfo { hasNextPage endCursor }
       nodes {
-        id number title state updatedAt
+        id number title state updatedAt body
         author { login }
         authorAssociation
         labels(first: 20) { nodes { name } }
@@ -1826,6 +1831,8 @@ struct GqlIssue {
     assignees: GqlNodes<GqlUser>,
     #[serde(default)]
     comments: GqlComments,
+    #[serde(default)]
+    body: String,
 }
 
 #[derive(Deserialize)]
@@ -2314,6 +2321,7 @@ fn apply_graphql_update(
                     author: author_login(issue.author.as_ref()),
                     author_trusted: author_trusted(issue.author_association.as_deref()),
                     comments: issue.comments.total_count,
+                    due: due_from_body(&issue.body),
                 },
             );
         } else {
@@ -2405,6 +2413,64 @@ fn apply_graphql_update(
     }
     guard.repos.insert(repo.to_string(), data);
     publish_repo(&mut guard, repo);
+}
+
+// An Issue's due date comes from a "期日: YYYY-MM-DD" or "Due: YYYY-MM-DD"
+// line of its body, which is read here and not kept.
+fn due_from_body(body: &str) -> Option<String> {
+    for line in body.lines() {
+        let line = line.trim();
+        let rest = if let Some(rest) = line.strip_prefix("期日") {
+            rest
+        } else if line.is_char_boundary(3)
+            && line.as_bytes()[..3].eq_ignore_ascii_case(b"due")
+        {
+            &line[3..]
+        } else {
+            continue;
+        };
+        let rest = match rest.strip_prefix(':').or_else(|| rest.strip_prefix('：')) {
+            Some(rest) => rest.trim_start(),
+            None => continue,
+        };
+        if valid_date(rest) {
+            return Some(rest.to_string());
+        }
+    }
+    None
+}
+
+fn valid_date(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    if bytes
+        .iter()
+        .enumerate()
+        .any(|(i, c)| i != 4 && i != 7 && !c.is_ascii_digit())
+    {
+        return false;
+    }
+    let year: i32 = text[0..4].parse().unwrap();
+    let month: u32 = text[5..7].parse().unwrap();
+    let day: u32 = text[8..10].parse().unwrap();
+    if month < 1 || month > 12 || day < 1 {
+        return false;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        _ => {
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
+    };
+    day <= days
 }
 
 fn label_names(labels: &GqlNodes<GqlLabel>) -> Vec<String> {

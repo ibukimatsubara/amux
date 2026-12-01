@@ -210,8 +210,8 @@ wait_for 'ends "alpha" "$PAST_MD"' \
 line_of "beta" | grep -q "[0-9]/[0-9]" && fail "beta shows a date it does not have"
 $INNER todo show "$A" --json | check "d['due'] == '$PAST'" ||
 	fail "todo show has no due"
-$INNER todo list --json | check "[(t['title'], t['due']) for t in d['items']]
-    == [('alpha', '$PAST'), ('beta', None)]" || fail "todo list has no due"
+$INNER todo list --json | check "{t['title']: t['due'] for t in d['items']}
+    == {'alpha': '$PAST', 'beta': None}" || fail "todo list has no due"
 
 # Past is in the error colour, a later date is not.
 [ "$(colour_of "$PAST_MD")" != "$(colour_of "$SOON_MD")" ] ||
