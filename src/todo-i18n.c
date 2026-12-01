@@ -53,7 +53,10 @@ static const char *todo_messages[MSG_COUNT][LANG_COUNT] = {
 	[MSG_DIALOG_MOVE_DEFERRED]	= { "Move to deferred",
 					    "あとで判断へ移動" },
 	[MSG_DIALOG_BACK_LIST]		= { "Back to the list", "通常の一覧へ戻す" },
-	[MSG_KEYS_SHELL]		= { "Ctrl+] back to board",
+	[MSG_KEYS_SHELL]		= { "Ctrl+click opens  "
+					    "Shift+drag copy  Ctrl+] board",
+					    "Ctrl+クリックで開く  "
+					    "Shift+ドラッグ コピー  "
 					    "Ctrl+] 看板へ戻る" },
 	[MSG_KEYS_DIALOG]		= { "j/k select  Enter run  Esc close",
 					    "j/k 選ぶ  Enter 実行  Esc 閉じる" },

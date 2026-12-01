@@ -43,6 +43,8 @@ struct format_expand_state;
 
 static char	*format_job_get(struct format_expand_state *, const char *);
 static char	*format_quote_shell_single(const char *);
+static size_t	 format_count_char(const char *, size_t, char);
+static u_int	 format_grid_link_length(struct grid *, u_int);
 static char	*format_expand1(struct format_expand_state *, const char *);
 static int	 format_replace(struct format_expand_state *, const char *,
 		     size_t, char **, size_t *, size_t *);
@@ -1381,6 +1383,56 @@ format_cb_mouse_hyperlink(struct format_tree *ft)
 	return (format_grid_hyperlink(gd, x, gd->hsize + y, wp->screen));
 }
 
+/* Return the link under the mouse event, or NULL. Caller frees. */
+char *
+format_mouse_link(struct mouse_event *m)
+{
+	struct window_pane	*wp;
+	struct grid		*gd;
+	char			*link;
+	u_int			 x, y;
+
+	wp = cmd_mouse_pane(m, NULL, NULL);
+	if (wp == NULL)
+		return (NULL);
+	if (cmd_mouse_at(wp, m, &x, &y, 0) != 0)
+		return (NULL);
+
+	if (!TAILQ_EMPTY(&wp->modes)) {
+		if (window_pane_mode(wp) == WINDOW_PANE_NO_MODE)
+			return (NULL);
+		link = window_copy_get_hyperlink(wp, x, y);
+		if (link != NULL)
+			return (link);
+		return (window_copy_get_link(wp, x, y));
+	}
+	gd = wp->base.grid;
+	link = format_grid_hyperlink(gd, x, gd->hsize + y, wp->screen);
+	if (link != NULL)
+		return (link);
+	return (format_grid_link(gd, x, gd->hsize + y));
+}
+
+/* Callback for mouse_link. */
+static void *
+format_cb_mouse_link(struct format_tree *ft)
+{
+	if (!ft->m.valid)
+		return (NULL);
+	return (format_mouse_link(&ft->m));
+}
+
+/* Callback for mouse_link_press. */
+static void *
+format_cb_mouse_link_press(struct format_tree *ft)
+{
+	struct client	*c = ft->client;
+
+	if (c == NULL || c->mouse_link_press == NULL)
+		return (NULL);
+	return (xstrdup(c->mouse_link_press));
+}
+
 /* Callback for mouse_line. */
 static void *
 format_cb_mouse_line(struct format_tree *ft)
@@ -1419,9 +1471,16 @@ format_mouse_status_at(struct format_tree *ft, u_int *x, u_int *y)
 
 	*x = m->x;
 	*y = m->y;
-	if (m->statusat == 0 && m->y < m->statuslines)
-		return (0);
-	if (m->statusat > 0 && m->y >= (u_int)m->statusat) {
+	if (m->statusat == 0) {
+		if (m->y < m->statustop)
+			return (0);
+		if (status_bottom_size(ft->c) != 0 &&
+		    m->y >= ft->c->tty.sy - status_bottom_size(ft->c)) {
+			*y = m->statustop + (m->y - (ft->c->tty.sy -
+			    status_bottom_size(ft->c)));
+			return (0);
+		}
+	} else if (m->statusat > 0 && m->y >= (u_int)m->statusat) {
 		*y -= m->statusat;
 		return (0);
 	}
@@ -1431,7 +1490,7 @@ format_mouse_status_at(struct format_tree *ft, u_int *x, u_int *y)
 		return (-1);
 	*x -= m->sideat;
 	if (m->statusat == 0)
-		*y -= m->statuslines;
+		*y -= m->statustop;
 	return (1);
 }
 
@@ -3985,6 +4044,12 @@ static const struct format_table_entry format_table[] = {
 	},
 	{ "mouse_line", FORMAT_TABLE_STRING,
 	  format_cb_mouse_line
+	},
+	{ "mouse_link", FORMAT_TABLE_STRING,
+	  format_cb_mouse_link
+	},
+	{ "mouse_link_press", FORMAT_TABLE_STRING,
+	  format_cb_mouse_link_press
 	},
 	{ "mouse_pane", FORMAT_TABLE_STRING,
 	  format_cb_mouse_pane
@@ -7470,4 +7535,218 @@ format_grid_hyperlink(struct grid *gd, u_int x, u_int y, struct screen* s)
 	if (!hyperlinks_get(s->hyperlinks, gc.link, &uri, NULL, NULL))
 		return (NULL);
 	return (xstrdup(uri));
+}
+
+static int
+format_is_space(const struct grid_cell *gc)
+{
+	return ((gc->flags & GRID_FLAG_TAB) || utf8_has_whitespace(&gc->data));
+}
+
+/* Length of a line for finding a URL, keeping spaces on wrapped lines. */
+static u_int
+format_grid_link_length(struct grid *gd, u_int y)
+{
+	const struct grid_line	*gl = grid_peek_line(gd, y);
+
+	if (gl->flags & GRID_LINE_WRAPPED)
+		return (gl->cellused < gd->sx ? gl->cellused : gd->sx);
+	return (grid_line_length(gd, y));
+}
+
+/* Length without a trailing Japanese sentence mark. */
+static size_t
+format_trim_japanese(const char *s, size_t len, size_t start)
+{
+	static const char	*suffixes[] = { "。", "、", "！", "？", NULL };
+	size_t			 i, sl;
+
+	for (i = 0; suffixes[i] != NULL; i++) {
+		sl = strlen(suffixes[i]);
+		if (len >= start + sl &&
+		    memcmp(s + len - sl, suffixes[i], sl) == 0)
+			return (len - sl);
+	}
+	return (len);
+}
+
+/* A cell collected for a URL, with the byte offset it starts at. */
+struct format_link_cell {
+	u_int	x;
+	u_int	y;
+	size_t	off;
+};
+
+/* Return the HTTP(S) URL under the given cell, or NULL if none. Caller frees. */
+char *
+format_grid_link(struct grid *gd, u_int x, u_int y)
+{
+	const struct grid_line	*gl;
+	struct grid_cell	 gc;
+	struct utf8_data	*ud = NULL;
+	struct format_link_cell	*cells = NULL;
+	u_int			 end, i, ncells = 0;
+	u_int			 cx, cy;
+	size_t			 size = 0, bytes = 0, len, start, off, trimmed;
+	u_int			 depth;
+	char			*s, *url;
+	const char		*cp;
+	char			 open;
+	int			 found = 0;
+	static const char	 close_chars[] = ")]}", open_chars[] = "([{";
+
+	/* Start from the first cell of a wide character. */
+	grid_get_cell(gd, x, y, &gc);
+	while (x > 0 && (gc.flags & GRID_FLAG_PADDING))
+		grid_get_cell(gd, --x, y, &gc);
+	if (~gc.flags & GRID_FLAG_PADDING && format_is_space(&gc))
+		return (NULL);
+	cx = x;
+	cy = y;
+	for (;;) {
+		grid_get_cell(gd, x, y, &gc);
+		if (~gc.flags & GRID_FLAG_PADDING && format_is_space(&gc)) {
+			found = 1;
+			break;
+		}
+
+		if (x == 0) {
+			if (y == 0)
+				break;
+			gl = grid_peek_line(gd, y - 1);
+			if (~gl->flags & GRID_LINE_WRAPPED)
+				break;
+			y--;
+			x = format_grid_link_length(gd, y);
+			if (x == 0)
+				break;
+		}
+		x--;
+	}
+	for (;;) {
+		if (found) {
+			end = format_grid_link_length(gd, y);
+			if (end == 0 || x == end - 1) {
+				if (y == gd->hsize + gd->sy - 1)
+					break;
+				gl = grid_peek_line(gd, y);
+				if (~gl->flags & GRID_LINE_WRAPPED)
+					break;
+				y++;
+				x = 0;
+			} else
+				x++;
+		}
+		found = 1;
+
+		grid_get_cell(gd, x, y, &gc);
+		if (gc.flags & GRID_FLAG_PADDING)
+			continue;
+		if (format_is_space(&gc))
+			break;
+
+		cells = xreallocarray(cells, ncells + 1, sizeof *cells);
+		cells[ncells].x = x;
+		cells[ncells].y = y;
+		cells[ncells].off = bytes;
+		ncells++;
+		bytes += gc.data.size;
+
+		ud = xreallocarray(ud, size + 2, sizeof *ud);
+		memcpy(&ud[size++], &gc.data, sizeof *ud);
+	}
+	if (size == 0) {
+		free(cells);
+		free(ud);
+		return (NULL);
+	}
+	ud[size].size = 0;
+	s = utf8_tocstr(ud);
+	free(ud);
+
+	/* Find the URL: a token may carry a label (Markdown) before it. */
+	start = (size_t)-1;
+	for (cp = s; *cp != '\0'; cp++) {
+		if (strncmp(cp, "http://", 7) == 0 ||
+		    strncmp(cp, "https://", 8) == 0) {
+			start = (size_t)(cp - s);
+			break;
+		}
+	}
+	if (start == (size_t)-1) {
+		free(cells);
+		free(s);
+		return (NULL);
+	}
+	len = strlen(s);
+	if (start > 0 && (s[start - 1] == '(' || s[start - 1] == '<')) {
+		/*
+		 * A bracketed URL has its own end, so punctuation inside it (as
+		 * in a Markdown link) belongs to the URL.
+		 */
+		open = s[start - 1];
+		cp = (open == '(') ? ")" : ">";
+		depth = 0;
+		for (trimmed = start; trimmed < len; trimmed++) {
+			if (s[trimmed] == open)
+				depth++;
+			else if (s[trimmed] == *cp) {
+				if (depth == 0) {
+					len = trimmed;
+					break;
+				}
+				depth--;
+			}
+		}
+	} else {
+		while (len > start) {
+			trimmed = format_trim_japanese(s, len, start);
+			if (trimmed != len) {
+				len = trimmed;
+				continue;
+			}
+			cp = strchr(close_chars, s[len - 1]);
+			if (cp != NULL) {
+				/* Keep a closing bracket that has its opening one. */
+				open = open_chars[cp - close_chars];
+				if (format_count_char(s + start, len - start,
+				    open) >= format_count_char(s + start,
+				    len - start, *cp))
+					break;
+			} else if (strchr(".,;:>'\"", s[len - 1]) == NULL)
+				break;
+			len--;
+		}
+	}
+	if (len <= start) {
+		free(cells);
+		free(s);
+		return (NULL);
+	}
+
+	/* Only a cell of the URL itself opens it, not nearby punctuation. */
+	url = NULL;
+	for (i = 0; i < ncells; i++) {
+		if (cells[i].x != cx || cells[i].y != cy)
+			continue;
+		off = cells[i].off;
+		if (off >= start && off < len)
+			url = xstrndup(s + start, len - start);
+		break;
+	}
+	free(cells);
+	free(s);
+	return (url);
+}
+
+static size_t
+format_count_char(const char *s, size_t len, char ch)
+{
+	size_t	i, n = 0;
+
+	for (i = 0; i < len; i++) {
+		if (s[i] == ch)
+			n++;
+	}
+	return (n);
 }
