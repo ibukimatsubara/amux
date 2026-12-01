@@ -1684,7 +1684,8 @@ todo_conversations_update(int64_t project_id, struct json_node *array)
 	struct todo_project		*p = todo_project_get(project_id);
 	struct todo_conversation	*tc;
 	struct json_node		*node;
-	const char			*kind, *session_id, *title;
+	const char			*kind, *session_id, *title, *agent;
+	enum todo_agent			 a;
 	int64_t				 number, created_at;
 	u_int				 i;
 
@@ -1707,6 +1708,15 @@ todo_conversations_update(int64_t project_id, struct json_node *array)
 		tc = xcalloc(1, sizeof *tc);
 		tc->kind = i;
 		tc->number = number;
+		tc->agent = TODO_AGENT_CLAUDE;
+		if (json_find_string(node, "agent", &agent, NULL) == 0) {
+			for (a = 0; a < TODO_AGENT_COUNT; a++) {
+				if (strcmp(agent, todo_agent_names[a]) == 0) {
+					tc->agent = a;
+					break;
+				}
+			}
+		}
 		tc->session_id = json_decode_string(session_id);
 		if (json_find_string(node, "title", &title, NULL) == 0)
 			tc->title = json_decode_string(title);

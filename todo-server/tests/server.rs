@@ -1674,3 +1674,58 @@ fn a_removed_waiting_todo_is_no_longer_deferred() {
     let l = c.call(json!({"op": "list_deferred"}));
     assert_eq!(l["cards"], json!([]), "a TODO made later with the same id must not start deferred: {l}");
 }
+
+#[test]
+fn a_conversation_keeps_the_agent_it_runs_in() {
+    let env = Env::new("convagent");
+    {
+        let mut server = env.start();
+        let mut c = server.connect();
+        prompt_hook(&env, &["1", "todo", "4"], S1, "Claude の依頼");
+        prompt_hook(&env, &["1", "todo", "4", "codex"], S2, "Codex の依頼");
+        prompt_hook(&env, &["1", "issue", "3", "pi"], S3, "Pi の依頼");
+        prompt_hook(&env, &["1", "pr", "7", "dsh-tui"], S4, "dsh-tui の依頼");
+        let l = c.call(json!({"op": "list_conversations", "project_id": 1}));
+        let list = l["conversations"].as_array().unwrap();
+        let agent = |id: &str| list.iter().find(|v| v["session_id"] == id).unwrap()["agent"].clone();
+        assert_eq!(agent(S1), "claude", "no agent given is Claude Code: {l}");
+        assert_eq!(agent(S2), "codex", "{l}");
+        assert_eq!(agent(S3), "pi", "{l}");
+        assert_eq!(agent(S4), "dsh-tui", "{l}");
+        thread::sleep(Duration::from_millis(300));
+        server.kill();
+    }
+    let server = env.start();
+    let l = server.connect().call(json!({"op": "list_conversations", "project_id": 1}));
+    let list = l["conversations"].as_array().unwrap();
+    let codex = list.iter().find(|v| v["session_id"] == S2).unwrap();
+    assert_eq!(codex["agent"], "codex", "the agent survives a restart: {l}");
+}
+
+#[test]
+fn conversations_saved_before_agents_were_kept_are_claude_code() {
+    let env = Env::new("convold");
+    std::fs::create_dir_all(env.db().parent().unwrap()).unwrap();
+    {
+        let conn = rusqlite::Connection::open(env.db()).unwrap();
+        conn.execute_batch(&format!(
+            "CREATE TABLE conversations (
+                session_id TEXT PRIMARY KEY,
+                project_id INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                number INTEGER NOT NULL,
+                title TEXT,
+                created_at INTEGER NOT NULL
+            );
+            INSERT INTO conversations VALUES ('{S1}', 1, 'todo', 4, '古い会話', 1);"
+        ))
+        .unwrap();
+    }
+    let server = env.start();
+    let mut c = server.connect();
+    let l = c.call(json!({"op": "list_conversations", "project_id": 1}));
+    assert_eq!(l["conversations"][0]["agent"], "claude", "{l}");
+    prompt_hook(&env, &["1", "todo", "4", "codex"], S2, "新しい会話");
+    let l = c.call(json!({"op": "list_conversations", "project_id": 1}));
+    assert_eq!(l["conversations"].as_array().unwrap().len(), 2, "{l}");
+}

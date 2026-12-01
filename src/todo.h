@@ -299,10 +299,25 @@ struct todo_card_state {
 
 TAILQ_HEAD(todo_card_states, todo_card_state);
 
-/* A Claude Code conversation of a card, kept in amux-todo. */
+/* The agents a card can open; "agent" in settings.json picks Enter's. */
+enum todo_agent {
+	TODO_AGENT_CLAUDE,
+	TODO_AGENT_CODEX,
+	TODO_AGENT_PI,
+	TODO_AGENT_DSH_TUI,
+	TODO_AGENT_AGY,
+	TODO_AGENT_COUNT
+};
+
+extern const char *todo_agent_names[TODO_AGENT_COUNT];
+
+extern const char *todo_agent_display_names[TODO_AGENT_COUNT];
+
+/* A conversation of a card, kept in amux-todo. */
 struct todo_conversation {
 	enum todo_card_kind	 kind;
 	int64_t			 number;
+	enum todo_agent		 agent;
 	char			*session_id;
 	char			*title;		/* NULL until the first prompt */
 	time_t			 created_at;
@@ -347,20 +362,6 @@ struct todo_project {
 RB_HEAD(todo_projects, todo_project);
 
 RB_PROTOTYPE(todo_projects, todo_project, entry, todo_project_cmp);
-
-/* The agents a card can open; "agent" in settings.json picks Enter's. */
-enum todo_agent {
-	TODO_AGENT_CLAUDE,
-	TODO_AGENT_CODEX,
-	TODO_AGENT_PI,
-	TODO_AGENT_DSH_TUI,
-	TODO_AGENT_AGY,
-	TODO_AGENT_COUNT
-};
-
-extern const char *todo_agent_names[TODO_AGENT_COUNT];
-
-extern const char *todo_agent_display_names[TODO_AGENT_COUNT];
 
 /* One model an agent can be started with. */
 struct todo_model {

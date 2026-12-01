@@ -222,6 +222,11 @@ struct Conversation {
     session_id: String,
     title: Option<String>,
     created_at: u64,
+    agent: String,
+}
+
+fn default_agent() -> String {
+    "claude".to_string()
 }
 
 // A conversation that was open in an amux server, so a restarted server opens
@@ -279,6 +284,8 @@ enum Request {
         kind: ConversationKind,
         number: i64,
         session_id: String,
+        #[serde(default = "default_agent")]
+        agent: String,
         title: Option<String>,
     },
     ListConversations { project_id: i64 },
@@ -574,10 +581,11 @@ fn main() {
             let kind = args.next().unwrap_or_else(|| usage());
             let number = args.next().unwrap_or_else(|| usage());
             let number: i64 = number.parse().unwrap_or_else(|_| usage());
+            let agent = args.next().unwrap_or_else(default_agent);
             if project_id < 0 || number < 1 {
                 usage();
             }
-            conversation_title(project_id, &kind, number)
+            conversation_title(project_id, &kind, number, &agent)
         }
         "conversation-session" => {
             let project_id = args.next().unwrap_or_else(|| usage());
@@ -602,7 +610,7 @@ fn usage() -> ! {
     eprintln!("       amux-todo list <project_id>");
     eprintln!("       amux-todo set <id> <status>");
     eprintln!("       amux-todo name-todo <id> <agent> < hook-input.json");
-    eprintln!("       amux-todo conversation-title <project_id> <kind> <number> < hook-input.json");
+    eprintln!("       amux-todo conversation-title <project_id> <kind> <number> [agent] < hook-input.json");
     eprintln!("       amux-todo conversation-session <project_id> <kind> <number> < hook-input.json");
     eprintln!("       (project_id 0 is no project)");
     process::exit(2);
@@ -629,7 +637,7 @@ fn name_todo(id: i64, agent: &str) -> i32 {
 // The UserPromptSubmit hook of Claude Code: the first line of the prompt names
 // the conversation, which is kept from this first prompt on. Claude Code adds
 // the hook's output to the prompt, so nothing is printed.
-fn conversation_title(project_id: i64, kind: &str, number: i64) -> i32 {
+fn conversation_title(project_id: i64, kind: &str, number: i64, agent: &str) -> i32 {
     let hook: PromptHook = match serde_json::from_reader(io::stdin().lock()) {
         Ok(hook) => hook,
         Err(err) => {
@@ -644,7 +652,7 @@ fn conversation_title(project_id: i64, kind: &str, number: i64) -> i32 {
     run_client(
         json!({"op": "add_conversation", "project_id": project_id,
             "kind": kind, "number": number, "session_id": hook.session_id,
-            "title": title}),
+            "agent": agent, "title": title}),
         false,
     )
 }
@@ -821,6 +829,7 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
             project_id INTEGER NOT NULL,
             kind TEXT NOT NULL,
             number INTEGER NOT NULL,
+            agent TEXT NOT NULL DEFAULT 'claude',
             title TEXT,
             created_at INTEGER NOT NULL
         );
@@ -837,6 +846,7 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
         )",
     )?;
     add_project_columns(&conn)?;
+    add_conversation_columns(&conn)?;
     let (todos, next_todo_id) = load(&conn)?;
     let (projects, next_project_id) = load_projects(&conn)?;
     let card_states = load_card_states(&conn)?;
@@ -954,6 +964,21 @@ fn add_project_columns(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+// A database made before the conversations knew their agent keeps its table,
+// so the agent column CREATE TABLE IF NOT EXISTS would not add is added here.
+fn add_conversation_columns(conn: &Connection) -> rusqlite::Result<()> {
+    let mut stmt = conn.prepare("SELECT name FROM pragma_table_info('conversations')")?;
+    let columns: Vec<String> = stmt
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (column, definition) in [("agent", "agent TEXT NOT NULL DEFAULT 'claude'")] {
+        if !columns.iter().any(|c| c == column) {
+            conn.execute_batch(&format!("ALTER TABLE conversations ADD COLUMN {definition}"))?;
+        }
+    }
+    Ok(())
+}
+
 fn load_projects(conn: &Connection) -> rusqlite::Result<(BTreeMap<i64, Project>, i64)> {
     let mut projects = BTreeMap::new();
     let mut max_project_id = 0;
@@ -1022,7 +1047,7 @@ fn load_deferred_cards(conn: &Connection) -> rusqlite::Result<BTreeSet<DeferredC
 fn load_conversations(conn: &Connection) -> rusqlite::Result<BTreeMap<String, Conversation>> {
     let mut conversations = BTreeMap::new();
     let mut stmt = conn.prepare(
-        "SELECT session_id, project_id, kind, number, title, created_at FROM conversations",
+        "SELECT session_id, project_id, kind, number, agent, title, created_at FROM conversations",
     )?;
     let rows = stmt.query_map([], |row| {
         let kind: String = row.get(2)?;
@@ -1031,8 +1056,9 @@ fn load_conversations(conn: &Connection) -> rusqlite::Result<BTreeMap<String, Co
             project_id: row.get(1)?,
             kind: ConversationKind::from_db(&kind),
             number: row.get(3)?,
-            title: row.get(4)?,
-            created_at: row.get(5)?,
+            agent: row.get(4)?,
+            title: row.get(5)?,
+            created_at: row.get(6)?,
         })
     })?;
     for row in rows {
@@ -1177,8 +1203,8 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
             Change::Conversation(conversation) => {
                 tx.execute(
                     "INSERT INTO conversations
-                        (session_id, project_id, kind, number, title, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                        (session_id, project_id, kind, number, agent, title, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                      ON CONFLICT(session_id) DO UPDATE SET
                         title = COALESCE(conversations.title, excluded.title)",
                     params![
@@ -1186,6 +1212,7 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
                         conversation.project_id,
                         conversation.kind.as_str(),
                         conversation.number,
+                        &conversation.agent,
                         &conversation.title,
                         conversation.created_at
                     ],
@@ -1614,6 +1641,7 @@ fn handle_connection(
                 kind,
                 number,
                 session_id,
+                agent,
                 title,
             } => {
                 let result = {
@@ -1635,6 +1663,7 @@ fn handle_connection(
                                     kind,
                                     number,
                                     session_id: session_id.clone(),
+                                    agent,
                                     title,
                                     created_at: now(),
                                 };
