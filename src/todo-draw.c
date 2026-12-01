@@ -64,15 +64,19 @@ static int	todo_card_at(struct session *, u_int, u_int,
 		    struct todo_card *, int64_t *);
 static int	todo_card_heading(struct client *, struct session *, u_int, u_int);
 static void	todo_add_deferred_heading(struct evbuffer *, u_int);
-static u_int	todo_title_line_count(const char *, u_int, u_int);
+static u_int	todo_title_line_count(const char *, u_int, u_int, u_int);
 static void	todo_add_title_line(struct evbuffer *, const char *, u_int,
-		    u_int);
+		    u_int, u_int);
 static void	todo_add_todo_line(struct evbuffer *, struct todo *,
 		    struct session *, u_int, u_int);
 static u_int	todo_number_width(int64_t);
 static void	todo_add_github_line(struct evbuffer *, struct github_card *,
 		    struct session *, u_int, u_int, u_int);
-static void	todo_add_card_due(struct evbuffer *, const char *, u_int);
+static u_int	todo_card_due_width(const char *, u_int, u_int);
+static u_int	todo_line_width(struct evbuffer *);
+static void	todo_add_card_due(struct evbuffer *, const char *, u_int,
+		    u_int);
+static const char *todo_home_due(const struct todo_home_item *);
 static u_int
 todo_add_literal(struct evbuffer *buffer, const char *text, u_int width);
 static void	todo_add_column_line(struct evbuffer *, struct client *,
@@ -323,22 +327,49 @@ todo_add_people(struct evbuffer *line, char **people, u_int count)
 		evbuffer_add_printf(line, " +%u", count - 1);
 }
 
+/* The width a due date takes at the right end, or 0 when it does not fit. */
+static u_int
+todo_card_due_width(const char *due, u_int width, u_int keep)
+{
+	char	*text;
+	u_int	 due_width;
+
+	if (due == NULL || (text = todo_date_display(due)) == NULL)
+		return (0);
+	due_width = utf8_cstrwidth(text);
+	free(text);
+	if (width < keep + due_width + 1)
+		return (0);
+	return (due_width);
+}
+
+/* The display width of the line built so far. */
+static u_int
+todo_line_width(struct evbuffer *line)
+{
+	char	*raw;
+	u_int	 width;
+
+	raw = xmemdup(EVBUFFER_DATA(line), EVBUFFER_LENGTH(line));
+	width = format_width(raw);
+	free(raw);
+	return (width);
+}
+
 /* A due date at the right end of the line, the rest kept to its left. */
 static void
-todo_add_card_due(struct evbuffer *line, const char *due, u_int width)
+todo_add_card_due(struct evbuffer *line, const char *due, u_int width,
+    u_int keep)
 {
 	char			*text, *raw, *trimmed;
 	enum todo_colour_role	 role;
 	u_int			 used, due_width, left_width;
 	int			 days = 1;
 
-	if (due == NULL || (text = todo_date_display(due)) == NULL)
+	if ((due_width = todo_card_due_width(due, width, keep)) == 0)
 		return;
-	due_width = utf8_cstrwidth(text);
-	if (width <= due_width + 1) {
-		free(text);
+	if ((text = todo_date_display(due)) == NULL)
 		return;
-	}
 	left_width = width - due_width - 1;
 	raw = xmemdup(EVBUFFER_DATA(line), EVBUFFER_LENGTH(line));
 	trimmed = format_trim_left(raw, left_width);
@@ -409,16 +440,17 @@ static void	todo_add_home_line(struct evbuffer *, u_int, u_int, u_int,
 static const char *todo_home_title(const struct todo_home_item *);
 
 /*
- * The lines a title takes wrapped at width cells, at most rows lines. The
- * last line is cut when the title does not fit.
+ * The lines a title takes wrapped at first cells on the first line and rest
+ * cells after it, at most rows lines. The last line is cut when the title
+ * does not fit.
  */
 static u_int
-todo_title_line_count(const char *title, u_int width, u_int rows)
+todo_title_line_count(const char *title, u_int first, u_int rest, u_int rows)
 {
 	struct utf8_data	*ud, *loop;
-	u_int			 used = 0, n = 1;
+	u_int			 used = 0, n = 1, width = first;
 
-	if (title == NULL || width == 0 || rows <= 1)
+	if (title == NULL || first == 0 || rows <= 1)
 		return (1);
 	ud = utf8_fromcstr(title);
 	for (loop = ud; loop->size != 0; loop++) {
@@ -427,6 +459,7 @@ todo_title_line_count(const char *title, u_int width, u_int rows)
 				break;
 			n++;
 			used = 0;
+			width = rest;
 		}
 		used += loop->width;
 	}
@@ -434,15 +467,15 @@ todo_title_line_count(const char *title, u_int width, u_int rows)
 	return (n);
 }
 
-/* Add the row-th line of a title wrapped at width cells. */
+/* Add the row-th line of a title wrapped at first cells, then rest cells. */
 static void
-todo_add_title_line(struct evbuffer *line, const char *title, u_int width,
-    u_int row)
+todo_add_title_line(struct evbuffer *line, const char *title, u_int first,
+    u_int rest, u_int row)
 {
 	struct utf8_data	*ud, *loop;
-	u_int			 used = 0, n = 0;
+	u_int			 used = 0, n = 0, width = first;
 
-	if (title == NULL || width == 0)
+	if (title == NULL || first == 0)
 		return;
 	ud = utf8_fromcstr(title);
 	for (loop = ud; loop->size != 0; loop++) {
@@ -451,6 +484,7 @@ todo_add_title_line(struct evbuffer *line, const char *title, u_int width,
 				break;
 			n++;
 			used = 0;
+			width = rest;
 		}
 		used += loop->width;
 		if (n == row) {
@@ -558,6 +592,7 @@ todo_card_line_count(struct client *c, struct session *s, u_int column,
 	struct todo_home_item	 item;
 	int64_t			 project_id;
 	u_int			 columns[TODO_COLUMNS], width, lines;
+	u_int			 title_width, first_width, due_width;
 
 	width = todo_content_width(c);
 	if (width < TODO_COLUMNS)
@@ -569,8 +604,15 @@ todo_card_line_count(struct client *c, struct session *s, u_int column,
 		if (column != 0) {
 			if (!todo_home_card(column, row, &item))
 				return (0);
+			first_width = width;
+			if (item.card.kind == TODO_CARD_TODO) {
+				due_width = todo_card_due_width(todo_home_due(&item),
+				    width, 1);
+				if (due_width != 0)
+					first_width = width - due_width - 1;
+			}
 			lines = todo_title_line_count(todo_home_title(&item),
-			    width, todo_settings.title_lines);
+			    first_width, width, todo_settings.title_lines);
 			return (lines + 1 +
 			    todo_card_heading(c, s, column, row));
 		}
@@ -579,7 +621,7 @@ todo_card_line_count(struct client *c, struct session *s, u_int column,
 		if (column != 0) {
 			if (!github_card_at(s, column, row, &gc))
 				return (0);
-			lines = todo_title_line_count(gc.title, width,
+			lines = todo_title_line_count(gc.title, width, width,
 			    todo_settings.title_lines);
 			return (lines + 3 +
 			    todo_card_heading(c, s, column, row));
@@ -590,8 +632,12 @@ todo_card_line_count(struct client *c, struct session *s, u_int column,
 	if ((p = todo_find_project(project_id)) == NULL ||
 	    (t = todo_item_at(&p->todos, row)) == NULL)
 		return (0);
+	title_width = width > 2 ? width - 2 : 0;
+	first_width = title_width;
+	if ((due_width = todo_card_due_width(t->due, width, 3)) != 0)
+		first_width = title_width - due_width - 1;
 	lines = todo_title_line_count(todo_display_title(t->title),
-	    width > 2 ? width - 2 : 0, todo_settings.title_lines);
+	    first_width, title_width, todo_settings.title_lines);
 	card.kind = TODO_CARD_TODO;
 	card.id = t->id;
 	if (schedule_todo_failure(project_id, t->id) != NULL)
@@ -625,10 +671,13 @@ todo_add_todo_line(struct evbuffer *line, struct todo *todo,
 	const char	*title = todo_display_title(todo->title);
 	enum todo_colour_role	 role;
 	int64_t		 project_id;
-	u_int		 title_width, lines;
+	u_int		 title_width, first_width, due_width, lines;
 
 	title_width = width > 2 ? width - 2 : 0;
-	lines = todo_title_line_count(title, title_width,
+	first_width = title_width;
+	if ((due_width = todo_card_due_width(todo->due, width, 3)) != 0)
+		first_width = title_width - due_width - 1;
+	lines = todo_title_line_count(title, first_width, title_width,
 	    todo_settings.title_lines);
 	if (row < lines) {
 		if (row == 0) {
@@ -654,10 +703,10 @@ todo_add_todo_line(struct evbuffer *line, struct todo *todo,
 		if (lines == 1)
 			todo_add_escaped(line, title);
 		else
-			todo_add_title_line(line, title, title_width,
+			todo_add_title_line(line, title, first_width, title_width,
 			    row);
 		if (row == 0)
-			todo_add_card_due(line, todo->due, width);
+			todo_add_card_due(line, todo->due, width, 3);
 		return;
 	}
 
@@ -707,12 +756,15 @@ todo_add_github_line(struct evbuffer *line, struct github_card *card,
 	struct todo_card		 tc;
 	const char		*ai, *failure, *label;
 	int64_t			 project_id;
-	u_int			 i, shown, hidden, lines;
+	u_int			 i, shown, hidden, lines, avail, due_width;
 	size_t			 used;
 
-	lines = todo_title_line_count(card->title, width,
+	lines = todo_title_line_count(card->title, width, width,
 	    todo_settings.title_lines);
 	if (row == 0) {
+		due_width = todo_card_due_width(card->due, width,
+		    2 + todo_number_width(card->number));
+		avail = due_width != 0 ? width - due_width - 1 : width;
 		evbuffer_add(line, "##", 2);
 		evbuffer_add_printf(line, "%lld", (long long)card->number);
 		used = EVBUFFER_LENGTH(line);
@@ -722,10 +774,10 @@ todo_add_github_line(struct evbuffer *line, struct github_card *card,
 		for (;;) {
 			hidden = card->nissues - shown;
 			if (hidden == 0) {
-				if (used <= width)
+				if (used <= avail)
 					break;
 			} else if (used + 2 + todo_number_width(hidden) <=
-			    width)
+			    avail)
 				break;
 			if (shown == 0)
 				break;
@@ -744,14 +796,16 @@ todo_add_github_line(struct evbuffer *line, struct github_card *card,
 			evbuffer_add(line, " ", 1);
 			todo_add_escaped(line, card->labels[i]);
 		}
-		todo_add_card_due(line, card->due, width);
+		todo_add_card_due(line, card->due, width,
+		    2 + todo_number_width(card->number));
 		return;
 	}
 	if (row >= 1 && row <= lines) {
 		if (lines == 1)
 			todo_add_escaped(line, card->title);
 		else
-			todo_add_title_line(line, card->title, width, row - 1);
+			todo_add_title_line(line, card->title, width, width,
+			    row - 1);
 		return;
 	}
 	if (row == lines + 1) {
@@ -851,6 +905,22 @@ todo_home_title(const struct todo_home_item *item)
 	return (NULL);
 }
 
+/* The due date of a card gathered on the home, or NULL. */
+static const char *
+todo_home_due(const struct todo_home_item *item)
+{
+	struct todo		*t;
+	struct github_card	 gc;
+
+	if (item->card.kind == TODO_CARD_TODO) {
+		if ((t = todo_find_todo(item->project_id, item->card.id)) != NULL)
+			return (t->due);
+	} else if (item->card.kind == TODO_CARD_ISSUE &&
+	    github_card_find(item->project_id, 0, item->card.id, &gc))
+		return (gc.due);
+	return (NULL);
+}
+
 /* A card gathered on the home: the AI mark, its project and its title. */
 static void
 todo_add_home_line(struct evbuffer *line, u_int column, u_int card, u_int row,
@@ -859,8 +929,9 @@ todo_add_home_line(struct evbuffer *line, u_int column, u_int card, u_int row,
 	struct todo_home_item	 item;
 	struct todo_project	*p;
 	struct github_card	 gc = { 0 };
-	const char		*ai, *mark;
+	const char		*ai, *mark, *due = NULL;
 	enum todo_colour_role	 role;
+	u_int			 first_width, due_width;
 
 	if (!todo_home_card(column, card, &item))
 		return;
@@ -886,9 +957,21 @@ todo_add_home_line(struct evbuffer *line, u_int column, u_int card, u_int row,
 		if (item.card.kind != TODO_CARD_TODO)
 			evbuffer_add_printf(line, " #%lld",
 			    (long long)item.card.id);
+		if (item.card.kind == TODO_CARD_ISSUE)
+			todo_add_card_due(line, gc.due, width,
+			    todo_line_width(line));
 		return;
 	}
-	todo_add_title_line(line, todo_home_title(&item), width, row - 1);
+	first_width = width;
+	if (item.card.kind == TODO_CARD_TODO) {
+		due = todo_home_due(&item);
+		if ((due_width = todo_card_due_width(due, width, 1)) != 0)
+			first_width = width - due_width - 1;
+	}
+	todo_add_title_line(line, todo_home_title(&item), first_width, width,
+	    row - 1);
+	if (row == 1 && item.card.kind == TODO_CARD_TODO)
+		todo_add_card_due(line, due, width, 1);
 }
 
 static void

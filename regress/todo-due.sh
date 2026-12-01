@@ -221,6 +221,10 @@ $INNER todo due "$A" 2026-02-30 --json >"$DIR/err.json"
 [ $? -eq 2 ] || fail "a date that does not exist does not exit 2"
 check "d['error'] == 'invalid_argument'" <"$DIR/err.json" ||
 	fail "a date that does not exist is not invalid_argument"
+$INNER todo due "$A" 4294967308/24 --json >"$DIR/err.json"
+[ $? -eq 2 ] || fail "a month that wraps around does not exit 2"
+check "d['error'] == 'invalid_argument'" <"$DIR/err.json" ||
+	fail "a month that wraps around is not invalid_argument"
 $INNER todo due 999999 "$PAST" --json >"$DIR/err.json"
 [ $? -eq 3 ] || fail "a missing TODO does not exit 3"
 check "d['error'] == 'todo_not_found'" <"$DIR/err.json" ||
@@ -303,5 +307,51 @@ wait_for 'ends "#3" "$SOON"' "YYYY-MM-DD is not shown"
 keys , l j j j j j j j j Enter
 wait_for '[ "$(jq_ "$CONF/settings.json" "j.get(\"date_format\")")" = md ]' \
 	"Enter after YYYY-MM-DD did not go back to md"
+keys Escape
+wait_for 'screen | grep -q " board "' "Escape did not leave the settings"
+
+# --- a TODO title on two lines keeps every character with a due date ---
+
+printf '{"language":"ja","card_title_lines":2}\n' >"$CONF/settings.json"
+$INNER reload-settings || fail "reload-settings failed"
+$INNER todo add abcdefghijklmnopqrstuvwxyz --project proj --due "$SOON" \
+	--json >/dev/null || fail "todo add with a long title failed"
+wait_for 'board | grep -q "rstuvwxyz"' \
+	"a wrapped title lost the characters the due date made room for"
+
+# --- a narrow column keeps the Issue number ---
+
+$OUTER resize-window -t outer:0 -x 80 -y 30 || fail "resize-window failed"
+wait_for 'ends "#3" "$SOON_MD"' "#3 lost its due date in a narrow column"
+line_of "#5" | grep -q "#5" || fail "#5 lost its number in a narrow column"
+line_of "#5" | grep -q "$NEXT_YEAR" &&
+	fail "#5 shows a due date that does not fit beside its number"
+$OUTER resize-window -t outer:0 -x 160 -y 30 || fail "resize-window back failed"
+wait_for 'ends "#5" "$NEXT_YEAR/01/10"' "the column did not widen again"
+
+# --- the home: a gathered TODO and Issue show their due ---
+
+card_window()
+{
+	$INNER list-windows -t "$1" -F '#{window_id} #{@card_kind} #{@card_id}' |
+		awk -v k="$2" -v i="$3" '$2 == k && $3 == i { print $1; exit }'
+}
+gather()
+{
+	win=$($INNER new-window -P -F '#{window_id}' -t proj "exec sleep 1000") ||
+		fail "new-window failed"
+	$INNER set -w -t "$win" @card_kind "$1" || fail "set @card_kind failed"
+	$INNER set -w -t "$win" @card_id "$2" || fail "set @card_id failed"
+	$INNER set -w -t "$win" @ai_state "$3" || fail "set @ai_state failed"
+}
+gather todo "$A" waiting
+gather issue 3 replied
+wait_for '[ -n "$(card_window proj todo $A)" ]' "no conversation for alpha"
+keys "]"
+wait_for 'screen | grep -q " home "' "] did not go to the home"
+wait_for 'ends "alpha" "$PAST_MD"' \
+	"the gathered TODO does not show its due: $(line_of alpha)"
+wait_for 'ends "#3" "$SOON_MD"' \
+	"the gathered Issue does not show its due: $(line_of "#3")"
 
 exit 0

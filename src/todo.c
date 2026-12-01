@@ -2214,6 +2214,7 @@ todo_date_input(const char *input, char **out)
 {
 	char	*copy, *start, *end, *slash, *ep;
 	int	 year, month, day, tmonth, tday, tyear;
+	long	 lmonth, lday;
 
 	*out = NULL;
 	copy = xstrdup(input == NULL ? "" : input);
@@ -2229,17 +2230,19 @@ todo_date_input(const char *input, char **out)
 	}
 	if ((slash = strchr(start, '/')) != NULL) {
 		errno = 0;
-		month = (int)strtol(start, &ep, 10);
+		lmonth = strtol(start, &ep, 10);
 		if (ep != slash || errno != 0)
 			goto bad;
-		day = (int)strtol(slash + 1, &ep, 10);
+		lday = strtol(slash + 1, &ep, 10);
 		if (ep == slash + 1 || *ep != '\0' || errno != 0)
 			goto bad;
 		todo_today(&tyear, &tmonth, &tday);
 		year = tyear;
-		if (month < 1 || month > 12 || day < 1 || day > 31)
+		if (lmonth < 1 || lmonth > 12 || lday < 1 || lday > 31)
 			goto bad;
-		if (day > todo_days_in_month(year, (int)month))
+		month = (int)lmonth;
+		day = (int)lday;
+		if (day > todo_days_in_month(year, month))
 			goto bad;
 		xasprintf(out, "%04d-%02d-%02d", year, month, day);
 		free(copy);
