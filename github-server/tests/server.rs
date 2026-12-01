@@ -1396,3 +1396,64 @@ fn a_second_serve_leaves_the_first_one_listening() {
     let mut c = s.server.connect();
     c.list();
 }
+
+fn issue_with_body(number: u64, body: &str) -> Value {
+    let mut v = issue(number, "OPEN", T1);
+    v["body"] = json!(body);
+    v
+}
+
+#[test]
+fn issue_due_date_comes_from_a_due_line_in_the_body() {
+    let mut s = setup(&[("me", "tok")], &["tok"]);
+    s.gh.with(|f| {
+        f.issues = vec![
+            issue_with_body(1, "説明\n期日: 2026-12-05\n"),
+            issue_with_body(2, "Due: 2027-01-10"),
+            issue_with_body(3, "期日：2026-12-24"),
+            issue_with_body(4, "  due:2026-12-31  "),
+            issue_with_body(5, "期日は 2026-12-05 ごろ"),
+            issue_with_body(6, "期日: 2026-02-30"),
+            issue_with_body(7, ""),
+            issue(8, "OPEN", T1),
+        ];
+    });
+    s.conn.sync();
+    let r = s.conn.wait_until("8 cards", |r| r["cards"].as_array().unwrap().len() == 8);
+    assert_eq!(card(&r, 1).unwrap()["due"], "2026-12-05", "{r}");
+    assert_eq!(card(&r, 2).unwrap()["due"], "2027-01-10", "{r}");
+    assert_eq!(card(&r, 3).unwrap()["due"], "2026-12-24", "full-width colon: {r}");
+    assert_eq!(card(&r, 4).unwrap()["due"], "2026-12-31", "lower case, no space: {r}");
+    for n in [5, 6, 7, 8] {
+        assert!(card(&r, n).unwrap()["due"].is_null(), "#{n} has no due date: {r}");
+    }
+}
+
+#[test]
+fn issue_bodies_are_not_stored() {
+    let dir = temp_dir();
+    let state = dir.join(".local/state/amux");
+    let gh = GitHub::start(&["tok"]);
+    let gh_bin = fake_gh(&dir, &[("me", "tok")]);
+    let server = Server::start_with(&dir, &gh.url, &gh_bin, true);
+    let mut conn = server.connect();
+    let project = project_dir(&dir);
+    conn.call(json!({"op": "set_projects", "projects": [{"id": "p", "dir": project}]}));
+    gh.with(|f| f.issues = vec![issue_with_body(1, "SECRET-ISSUE-BODY\n期日: 2026-12-05\n")]);
+    conn.sync();
+    conn.wait_until("card", |r| card(r, 1).is_some());
+
+    let read_db = || {
+        ["github.db", "github.db-wal"]
+            .iter()
+            .filter_map(|name| std::fs::read(state.join(name)).ok())
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .collect::<String>()
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !read_db().contains("issue 1") {
+        assert!(Instant::now() < deadline, "issue was never saved");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!read_db().contains("SECRET-ISSUE-BODY"), "issue body must not be stored");
+}

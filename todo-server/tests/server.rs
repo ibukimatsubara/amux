@@ -1729,3 +1729,87 @@ fn conversations_saved_before_agents_were_kept_are_claude_code() {
     let l = c.call(json!({"op": "list_conversations", "project_id": 1}));
     assert_eq!(l["conversations"].as_array().unwrap().len(), 2, "{l}");
 }
+
+#[test]
+fn due_date_is_set_cleared_and_survives_restart() {
+    let env = Env::new("due");
+    let id;
+    {
+        let mut server = env.start();
+        let mut c = server.connect();
+        let a = c.call(json!({"op": "add", "project_id": 1, "title": "task"}));
+        assert_eq!(a["todo"]["due"], Value::Null, "{a}");
+        id = a["todo"]["id"].as_u64().unwrap();
+
+        let s = c.call(json!({"op": "set_due", "id": id, "due": "2026-12-05"}));
+        assert_eq!(s["ok"], true, "{s}");
+        assert_eq!(s["todo"]["due"], "2026-12-05", "{s}");
+
+        for bad in ["2026-02-30", "12/05", "2026-1-5", ""] {
+            let r = c.call(json!({"op": "set_due", "id": id, "due": bad}));
+            assert_eq!(r["ok"], false, "{bad} is refused: {r}");
+        }
+        let leap = c.call(json!({"op": "set_due", "id": id, "due": "2028-02-29"}));
+        assert_eq!(leap["ok"], true, "leap day is a date: {leap}");
+        c.call(json!({"op": "set_due", "id": id, "due": "2026-12-05"}));
+        let missing = c.call(json!({"op": "set_due", "id": 999999, "due": "2028-02-29"}));
+        assert_eq!(missing["ok"], false, "missing todo: {missing}");
+        thread::sleep(Duration::from_millis(300));
+        server.kill();
+    }
+    let server = env.start();
+    let mut c = server.connect();
+    let l = c.call(json!({"op": "list", "project_id": 1}));
+    assert_eq!(l["todos"][0]["due"], "2026-12-05", "{l}");
+
+    let added = c.call(json!({"op": "add", "project_id": 1, "title": "with due", "due": "2027-03-01"}));
+    assert_eq!(added["todo"]["due"], "2027-03-01", "add takes a due date: {added}");
+    let bad = c.call(json!({"op": "add", "project_id": 1, "title": "bad due", "due": "2027-13-01"}));
+    assert_eq!(bad["ok"], false, "add refuses a bad due date: {bad}");
+
+    let cleared = c.call(json!({"op": "set_due", "id": id, "due": null}));
+    assert_eq!(cleared["ok"], true, "{cleared}");
+    assert_eq!(cleared["todo"]["due"], Value::Null, "{cleared}");
+}
+
+#[test]
+fn todos_table_without_due_column_gets_it() {
+    let env = Env::new("dueold");
+    std::fs::create_dir_all(env.db().parent().unwrap()).unwrap();
+    {
+        let conn = rusqlite::Connection::open(env.db()).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE todos (
+                id INTEGER PRIMARY KEY,
+                project_id INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                status TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            INSERT INTO todos VALUES (1, 1, 'old', 'todo', 1, 1);",
+        )
+        .unwrap();
+    }
+    let server = env.start();
+    let mut c = server.connect();
+    let l = c.call(json!({"op": "list", "project_id": 1}));
+    assert_eq!(l["todos"][0]["title"], "old", "{l}");
+    assert_eq!(l["todos"][0]["due"], Value::Null, "{l}");
+    let s = c.call(json!({"op": "set_due", "id": 1, "due": "2027-01-10"}));
+    assert_eq!(s["todo"]["due"], "2027-01-10", "{s}");
+}
+
+#[test]
+fn subscriber_sees_the_due_date_change() {
+    let env = Env::new("duesub");
+    let server = env.start();
+    let mut c = server.connect();
+    let a = c.call(json!({"op": "add", "project_id": 1, "title": "task"}));
+    let mut sub = server.connect();
+    sub.send(&json!({"op": "subscribe"}));
+    sub.recv_todos();
+    c.call(json!({"op": "set_due", "id": a["todo"]["id"], "due": "2026-12-05"}));
+    let v = sub.recv_todos();
+    assert_eq!(v["todos"][0]["due"], "2026-12-05", "{v}");
+}
