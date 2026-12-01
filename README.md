@@ -89,6 +89,7 @@ TODO・プロジェクト・設定は `~/.local/state/amux/` と `~/.config/amux
 amux                             # 看板を開く（amux-todo と amux-github も一緒に起動する）
 amux project add ~/Code/myrepo   # フォルダをプロジェクトとして登録する
 amux todo add "牛乳を買う"        # プロジェクトなしの TODO を足す（--project で指定もできる）
+amux todo due 12 2026-12-24      # TODO に期日を付ける（--clear で外す、add の --due でも付く）
 ```
 
 初めて起動すると、入っているエージェントの確認と、Claude Code・Codex の履歴にあるフォルダからのプロジェクトの取り込みを案内します。
