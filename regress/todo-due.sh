@@ -221,10 +221,6 @@ $INNER todo due "$A" 2026-02-30 --json >"$DIR/err.json"
 [ $? -eq 2 ] || fail "a date that does not exist does not exit 2"
 check "d['error'] == 'invalid_argument'" <"$DIR/err.json" ||
 	fail "a date that does not exist is not invalid_argument"
-$INNER todo due "$A" 4294967308/24 --json >"$DIR/err.json"
-[ $? -eq 2 ] || fail "a month that wraps around does not exit 2"
-check "d['error'] == 'invalid_argument'" <"$DIR/err.json" ||
-	fail "a month that wraps around is not invalid_argument"
 $INNER todo due 999999 "$PAST" --json >"$DIR/err.json"
 [ $? -eq 3 ] || fail "a missing TODO does not exit 3"
 check "d['error'] == 'todo_not_found'" <"$DIR/err.json" ||
@@ -260,6 +256,16 @@ keys m
 wait_for 'screen | grep -q "期日を設定"' "m does not offer 期日を設定 again"
 keys Up Up Enter
 wait_for 'screen | grep -q "$YEAR-12-24"' "the prompt does not start with the date"
+# A month past what an int holds must not wrap around into 12.
+keys C-u 4294967308/24 Enter
+sleep 0.3
+$INNER todo show "$B" --json | check "d['due'] == '$YEAR-12-24'" ||
+	fail "a month that wraps around changed the date"
+keys C-c
+keys m
+wait_for 'screen | grep -q "期日を設定"' "m does not offer 期日を設定 a third time"
+keys Up Up Enter
+wait_for 'screen | grep -q "$YEAR-12-24"' "the prompt does not open again"
 keys C-u Enter
 wait_for '$INNER todo show "$B" --json | check "d[\"due\"] is None"' \
 	"an empty date did not clear it"
@@ -322,10 +328,13 @@ wait_for 'board | grep -q "rstuvwxyz"' \
 # --- a narrow column keeps the Issue number ---
 
 $OUTER resize-window -t outer:0 -x 80 -y 30 || fail "resize-window failed"
-wait_for 'ends "#3" "$SOON_MD"' "#3 lost its due date in a narrow column"
-line_of "#5" | grep -q "#5" || fail "#5 lost its number in a narrow column"
-line_of "#5" | grep -q "$NEXT_YEAR" &&
-	fail "#5 shows a due date that does not fit beside its number"
+wait_for 'ends "#3" "$SOON_MD" && line_of "#5" | grep -q "#5" &&
+    ! line_of "#5" | grep -q "$NEXT_YEAR"' \
+	"in a narrow column #3 does not keep its date or #5 its number: $(line_of "#5")"
+# At 86 columns the Issue column has just room for "#5 2027/01/10".
+$OUTER resize-window -t outer:0 -x 86 -y 30 || fail "resize-window failed"
+wait_for 'ends "#5" "$NEXT_YEAR/01/10"' \
+	"#5 and its date do not share a column they just fit: $(line_of "#5")"
 $OUTER resize-window -t outer:0 -x 160 -y 30 || fail "resize-window back failed"
 wait_for 'ends "#5" "$NEXT_YEAR/01/10"' "the column did not widen again"
 
@@ -353,5 +362,9 @@ wait_for 'ends "alpha" "$PAST_MD"' \
 	"the gathered TODO does not show its due: $(line_of alpha)"
 wait_for 'ends "#3" "$SOON_MD"' \
 	"the gathered Issue does not show its due: $(line_of "#3")"
+# In a narrow home the project name gives way, not the Issue's number or date.
+$OUTER resize-window -t outer:0 -x 80 -y 30 || fail "resize-window failed"
+wait_for 'ends "#3" "$SOON_MD"' \
+	"the gathered Issue loses its due in a narrow home: $(line_of "#3")"
 
 exit 0
