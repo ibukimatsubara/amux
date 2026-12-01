@@ -1,8 +1,9 @@
 #!/bin/sh
 
-# A card's number on the board starts with a Nerd Font icon for its kind
-# (#39): U+F407 for a PR, U+F41B for an Issue, so the two can be told apart.
-# A PR's linked Issue numbers after it get no icon. 表示's カードのアイコン
+# A card's number on the board shows a Nerd Font icon for its kind in place
+# of the # (#39): U+F407 for a PR, U+F41B for an Issue, so the two can be told
+# apart. A PR's linked Issue numbers after it get the Issue icon in place of
+# their # too. 表示's カードのアイコン
 # switches between Nerd Font and なし on Enter and is saved to settings.json as
 # card_icons ("nerd" or "none"); なし shows the bare numbers as before. The
 # default is Nerd Font, and the value is kept across a restart.
@@ -111,7 +112,7 @@ start()
 	$OUTER new-session -d -s outer -x 160 -y 30 "$INNER attach -t proj" ||
 		exit 1
 	$OUTER set -g status off || exit 1
-	wait_for 'screen | grep -q "#3"' "the Issue card is not shown"
+	wait_for 'screen | grep -q "issue three"' "the Issue card is not shown"
 	keys C-]
 	wait_for 'screen | grep -q "^ board "' "C-] does not go to the board"
 }
@@ -150,12 +151,11 @@ $TEST_AMUX_TODO add 1 "todo one" >/dev/null || fail "add failed"
 
 start
 
-# Nerd Font by default: each card's number starts with its kind's icon.
-wait_for 'cards | grep -q "$ISSUE_ICON #3"' "the Issue card has no Issue icon"
-cards | grep -q "$PR_ICON #4 #7" || fail "the PR card has no PR icon"
-cards | grep -q "$PR_ICON #3" && fail "the Issue card has the PR icon"
-cards | grep -q "$ISSUE_ICON #4" && fail "the PR card has the Issue icon"
-cards | grep -q "#4 $ISSUE_ICON" && fail "the PR's linked Issue has an icon"
+# Nerd Font by default: each card's number shows its kind's icon instead of #.
+wait_for 'cards | grep -q "│${ISSUE_ICON}3"' "the Issue card has no Issue icon"
+cards | grep -q "│${PR_ICON}4 ${ISSUE_ICON}7" ||
+	fail "the PR card has no PR icon, or its linked Issue no Issue icon"
+cards | grep -q "#[0-9]" && fail "Nerd Font still shows # before a number"
 
 keys ,
 wait_for 'screen | grep -q "カードのアイコン"' "表示 has no card icons row"
@@ -190,6 +190,6 @@ keys , l j j j j j j j j Enter
 wait_for '[ "$(jq_ "$CONF/settings.json" "j.get(\"card_icons\")")" = nerd ]' \
 	"Enter after なし did not save card_icons nerd"
 keys Escape
-wait_for 'cards | grep -q "$ISSUE_ICON #3"' "Nerd Font did not come back"
+wait_for 'cards | grep -q "${ISSUE_ICON}3"' "Nerd Font did not come back"
 
 exit 0

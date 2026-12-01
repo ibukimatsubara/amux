@@ -165,7 +165,7 @@ for text, c in want.items():
         sys.exit("%s is in column %d, not %d" % (text, col(text), c))
 ' || fail "cards are not in their columns"
 screen | grep -q "?修正待ち" || fail "the task state is not shown"
-screen | grep -q "#10" || fail "the PR number is not shown"
+screen | grep -q "$(printf '\357\220\207')10" || fail "the PR number is not shown"
 
 cards '"GitHub に届きません（オフライン）・最終 14:32"' null null
 wait_for 'screen | grep -q "GitHub に届きません"' "the banner is not shown"
@@ -174,10 +174,10 @@ wait_for '! screen | grep -q "GitHub に届きません"' "the banner does not g
 
 # Select the 承認済み column and open the menu on "Ship it".
 keys l l l
-$OUTER capture-pane -ept outer | grep "#11" | python3 -c '
+$OUTER capture-pane -ept outer | python3 -c '
 import re, sys
 line = sys.stdin.read()
-sys.exit(0 if re.search("\x1b\\[(?:[0-9;]*;)?(?:4[0-7]|10[0-7]|48;[25];[0-9;]+)m(?:\x1b\\[38;[25];[0-9;]*m)*\uf407(?:[^\x1b]|\x1b\\[38;[25];[0-9;]*m)*#11", line) else 1)
+sys.exit(0 if re.search("\x1b\\[(?:[0-9;]*;)?(?:4[0-7]|10[0-7]|48;[25];[0-9;]+)m(?:\x1b\\[38;[25];[0-9;]*m)*\uf407(?:\x1b\\[38;[25];[0-9;]*m)*11 ", line) else 1)
 ' || fail "the selected GitHub card is not highlighted"
 # From the new conversation row: shell, Approve, マージ.
 keys m
