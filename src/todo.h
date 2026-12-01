@@ -449,6 +449,8 @@ struct todo_settings {
 	u_int		done_limit;	/* 0: show every done TODO */
 	struct todo_snippet *snippets;	/* what Enter can send to a card */
 	u_int		nsnippets;
+	char		**webhooks;	/* where a state change is POSTed */
+	u_int		nwebhooks;
 	struct todo_model *claude_models;	/* what claude_command adds */
 	u_int		nclaude_models;
 	char		*claude_command;	/* NULL is claude */
@@ -718,10 +720,13 @@ void	todo_snippet_dialog(struct client *);
 
 struct window_pane *todo_api_card_pane(struct window *);
 
-void	todo_api_add_session(struct evbuffer *, struct winlink *,
-	    struct window_pane *);
+void	todo_webhook_send(struct evbuffer *);
 
-void	todo_api_notify_review_decision(int64_t, int64_t, const char *);
+void	todo_webhook_ai_state(struct session *, struct window *,
+	    const char *, const char *);
+
+void	todo_webhook_card_state(int64_t, int64_t, const char *, const char *,
+	    const char *);
 
 void	todo_pane_paste(struct window_pane *, const char *);
 

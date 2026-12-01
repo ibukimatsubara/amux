@@ -5,35 +5,35 @@ amux の看板（TODO・Issue・PR）と Claude Code を使うまでの手順で
 ## ビルドと配置
 
 必要なツールと版、ビルドと配置の手順は [build.md](build.md) にまとめています。
-`amux`・`amux-todo`・`amux-github`・`amux-decide` の4つを、`PATH` の通った同じフォルダに置きます。
-`amux-decide` は判断キューです。構成・DB・受け渡しは [decide-server.png](decide-server.png)（元の図は [decide-server.excalidraw](decide-server.excalidraw)）にまとめています。
+`amux`・`amux-todo`・`amux-github` の3つを、`PATH` の通った同じフォルダに置きます。
 
 看板を使うには、ほかに次のものが要ります。
 
 - `gh`（GitHub にログイン済み。`gh auth status` で確かめる）
 - `claude`（Claude Code。TODO から開くときに使う）
+- `curl`（webhook を送るとき。`build.md` の手順で入る）
 
-### 外のエージェントへ知らせる（webhook）
+### 状態変化を webhook で知らせる
 
-`~/.config/amux/settings.json` の `decide.hooks` に URL を並べると、次のときに `amux-decide` がその URL へ JSON を POST します。
-常駐の AI エージェントやチャットのボットが、状態を読みに行かなくても判断待ちに気づけるようにするためのものです。
-送るのは1回だけで、失敗しても送り直しません。
-URL は `http://` だけに対応します（`https://` には送れません）。
+`~/.config/amux/settings.json` の `webhooks` に URL を並べると、カードの状態が変わったときに JSON を POST します。
+常駐のエージェントやチャットが、amux を読みに行かなくても確認待ちや修正待ちに気づけます。
 
 ```json
-{"decide": {"hooks": ["http://<ボットの受け口>"]}}
+{"webhooks": ["https://hooks.slack.com/services/...", "http://127.0.0.1:9000/amux"]}
 ```
 
-| `event` | 送るとき | ほかの中身 |
-| --- | --- | --- |
-| `decision` | `amux-decide ask` で判断のカードが出たとき | カード全体と、答えを返す `url` |
-| `session_needs_confirmation` | カードの会話が確認待ちになったとき | `session`（API の会話一覧と同じ形。`ai.session_id` で会話を操作できる） |
-| `session_done` | カードの会話が返答済みになったとき | `session`（同上） |
-| `review_decision` | PR が `!判断待ち` になったとき（レビューが人の判断を求めたとき、またはスケジュールの修正回数が上限に達したとき） | `project`（`id`・`name`）と `about`（`kind`・`number`・`title`） |
+送るのは、状態が変わったときの1回だけです。再送はしません。
 
-`decision` 以外の3つには、知らせた amux server のソケット（`server_socket`）も付けます。amux server を複数動かすと会話の id が重なるためです。
-スケジュールが始めた会話の確認待ち・返答済みは送りません。結果は `review_decision` で分かるためです。
-amux を起動した時点ですでに判断待ちの PR と、判断待ちの状態で新しく現れた PR も送りません。
+| `to` | 送るとき |
+| --- | --- |
+| `waiting` | カードの会話が確認待ちになったとき |
+| `replied` | カードの会話が返答済みになったとき |
+| `review_waiting` | PR がレビュー待ちになったとき |
+| `fix_waiting` | PR が修正待ち（Waiting for fixes）になったとき |
+
+JSON は `event`（`state_changed`）・`server_socket`・`at`・`project`・`target`・`from`・`to` を持ちます。
+`target` は、会話なら `{"type":"session","id":"@12","about":{"kind":"todo","id":"5","title":"..."}}`、PR なら `{"type":"card","kind":"pr","number":10,"title":"..."}` です。
+URL ごとに独立して送るので、1つが失敗しても、ほかの URL と amux は止まりません。
 
 ## 使い方
 

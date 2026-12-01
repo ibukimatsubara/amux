@@ -19,6 +19,7 @@ amux では、カード1枚ごとにエージェントの会話を持たせ、�
 - **スニペット**: よく送る指示を定型文として登録しておくと、会話のないカードでは `Enter` で、どのカードでも操作画面（`m`）で選べて、選んだスニペットを最初の依頼にして新しい会話を始めます。
 - **スケジュール**: 時刻・一定間隔・GitHub のできごと（レビュー待ちの PR、CI の失敗、新しい Issue など）・会話の返答をきっかけに、決めた指示でエージェントを動かします。PR の自動レビュー・指摘の自動修正・Issue の自動実装などのひな形が入っています（最初はすべて OFF）。
 - **TODO・Issue・PR 連携**: GitHub の Issue・PR はプロジェクトの `origin` から60秒おきに取り込みます。PR のカードには CI・競合・レビューの状態が出て、看板から Approve・マージ・クローズができます。
+- **通知**: 会話の確認待ち・返答済み、PR のレビュー待ち・修正待ちを、`settings.json` の `webhooks` に並べた複数の URL へ非同期で POST します。
 - **CLI と MCP**: `amux session start` などのコマンドと、組み込みの MCP サーバー（`amux mcp`）で、ほかのエージェントからカードの会話を始めたり、TODO やスケジュールを扱ったりできます。
 
 ## インストール
@@ -32,7 +33,7 @@ Linux と macOS で動かしています。
 
 - C のビルド: C コンパイラ・make・autoconf・automake・pkg-config・bison（または yacc）・libevent 2.x・ncurses
   - macOS（Homebrew）: `brew install autoconf automake pkg-config bison libevent ncurses utf8proc`
-- Rust（`cargo`）: TODO を持つ `amux-todo`、GitHub を取り込む `amux-github`、判断キューの `amux-decide` のビルドに使います。
+- Rust（`cargo`）: TODO を持つ `amux-todo` と、GitHub を取り込む `amux-github` のビルドに使います。
 - `gh`: GitHub にログインしておきます（`gh auth status` で確かめられます）。
 - エージェントを1つ以上: `claude`（Claude Code）・`codex`・`pi`・`dsh-tui`・`agy` のどれか。
 
