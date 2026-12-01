@@ -109,6 +109,7 @@ enum todo_settings_kind {
 	TODO_SETTINGS_DONE_LIMIT,
 	TODO_SETTINGS_TITLE_LINES,
 	TODO_SETTINGS_DATE,
+	TODO_SETTINGS_CARD_ICONS,
 	TODO_SETTINGS_LANGUAGE,
 	TODO_SETTINGS_PROJECT,
 	TODO_SETTINGS_SCHEDULE,
@@ -232,8 +233,9 @@ static const char *todo_date_format_names[] = { "md", "relative", "iso" };
 #define TODO_SAVE_MODEL 0x100
 
 #define TODO_SAVE_EFFORT 0x200
+#define TODO_SAVE_CARD_ICONS 0x400
 
-#define TODO_SAVE_DATE_FORMAT 0x400
+#define TODO_SAVE_DATE_FORMAT 0x800
 
 /* The snippet a prompt adds, or the place of the one it edits. */
 struct todo_snippet_edit {
@@ -338,6 +340,8 @@ todo_settings_next_title_lines(void);
 static void
 todo_settings_next_date_format(void);
 static void
+todo_settings_next_card_icons(void);
+static void
 todo_settings_next_language(void);
 static char *
 todo_schedule_temp(const char *text);
@@ -437,6 +441,7 @@ todo_settings_defaults(void)
 	todo_settings.width_percent = TODO_WIDTH_DEFAULT;
 	todo_settings.title_lines = 1;
 	todo_settings.date_format = TODO_DATE_MD;
+	todo_settings.card_icons = TODO_CARD_ICONS_NERD;
 	todo_settings.agent = TODO_AGENT_CLAUDE;
 	free(todo_settings.model);
 	todo_settings.model = NULL;
@@ -529,6 +534,12 @@ todo_settings_parse(struct json_node *root)
 				break;
 			}
 		}
+	}
+	if (json_find_string(root, "card_icons", &value, NULL) == 0) {
+		if (strcmp(value, "nerd") == 0)
+			todo_settings.card_icons = TODO_CARD_ICONS_NERD;
+		else if (strcmp(value, "none") == 0)
+			todo_settings.card_icons = TODO_CARD_ICONS_NONE;
 	}
 	if (json_find_string(root, "theme", &value, NULL) == 0) {
 		free(todo_settings.theme);
@@ -1118,6 +1129,10 @@ todo_settings_rows(u_int category, struct client *c,
 		}
 		todo_settings_add(&rows, &n, TODO_SETTINGS_DATE,
 		    xstrdup(tr(MSG_SET_DATE)), value, 0);
+		todo_settings_add(&rows, &n, TODO_SETTINGS_CARD_ICONS,
+		    xstrdup(tr(MSG_SET_CARD_ICONS)),
+		    xstrdup(tr(todo_settings.card_icons == TODO_CARD_ICONS_NERD ?
+		    MSG_SET_CARD_ICONS_NERD : MSG_SET_CARD_ICONS_NONE)), 0);
 		todo_settings_add(&rows, &n, TODO_SETTINGS_LANGUAGE,
 		    xstrdup(tr(MSG_SET_LANGUAGE)), xstrdup(tr(MSG_LANG_NAME)), 0);
 		break;
@@ -1626,6 +1641,11 @@ todo_save_callback(__unused int fd, __unused short events,
 		json_set_string(root, "date_format",
 		    todo_date_format_names[todo_settings.date_format]);
 	}
+	if (todo_save_flags & TODO_SAVE_CARD_ICONS) {
+		json_set_string(root, "card_icons",
+		    todo_settings.card_icons == TODO_CARD_ICONS_NERD ?
+		    "nerd" : "none");
+	}
 	if (todo_save_flags & TODO_SAVE_LANGUAGE) {
 		json_set_string(root, "language",
 		    todo_settings.language == LANG_JA ? "ja" : "en");
@@ -1885,6 +1905,17 @@ todo_settings_next_date_format(void)
 	todo_settings.date_format =
 	    (todo_settings.date_format + 1) % nitems(todo_date_format_names);
 	todo_save_soon(TODO_SAVE_DATE_FORMAT);
+	todo_redraw_clients();
+}
+
+static void
+todo_settings_next_card_icons(void)
+{
+	if (todo_settings.card_icons == TODO_CARD_ICONS_NERD)
+		todo_settings.card_icons = TODO_CARD_ICONS_NONE;
+	else
+		todo_settings.card_icons = TODO_CARD_ICONS_NERD;
+	todo_save_soon(TODO_SAVE_CARD_ICONS);
 	todo_redraw_clients();
 }
 
@@ -2779,6 +2810,9 @@ todo_settings_change(struct client *c, struct todo_settings_row *row)
 		break;
 	case TODO_SETTINGS_DATE:
 		todo_settings_next_date_format();
+		break;
+	case TODO_SETTINGS_CARD_ICONS:
+		todo_settings_next_card_icons();
 		break;
 	case TODO_SETTINGS_LANGUAGE:
 		todo_settings_next_language();

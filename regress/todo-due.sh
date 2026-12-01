@@ -34,7 +34,7 @@ AMUX_GITHUB_SOCKET=$DIR/github.sock
 export TMUX_TMPDIR HOME AMUX_GITHUB_SOCKET
 CONF=$HOME/.config/amux
 mkdir -p "$CONF" "$HOME/proj"
-printf '{"language":"ja"}\n' >"$CONF/settings.json"
+printf '{"language":"ja","card_icons":"none"}\n' >"$CONF/settings.json"
 SOCKET=$DIR/amux-$(id -u)/todo.sock
 INNER="$TEST_TMUX -Ldue-inner -f/dev/null"
 OUTER="$TEST_TMUX -Ldue-outer -f/dev/null"
@@ -318,7 +318,7 @@ wait_for 'screen | grep -q " board "' "Escape did not leave the settings"
 
 # --- a TODO title on two lines keeps every character with a due date ---
 
-printf '{"language":"ja","card_title_lines":2}\n' >"$CONF/settings.json"
+printf '{"language":"ja","card_icons":"none","card_title_lines":2}\n' >"$CONF/settings.json"
 $INNER reload-settings || fail "reload-settings failed"
 $INNER todo add abcdefghijklmnopqrstuvwxyz --project proj --due "$SOON" \
 	--json >/dev/null || fail "todo add with a long title failed"
