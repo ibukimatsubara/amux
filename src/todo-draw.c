@@ -235,6 +235,22 @@ todo_add_fg(struct evbuffer *line, enum todo_colour_role role)
 	evbuffer_add_printf(line, "#[fg=%s]", todo_colour(role));
 }
 
+/*
+ * What goes before a card's number: the icon for its kind with Nerd Font
+ * icons, or # without.
+ */
+static void
+todo_add_number_mark(struct evbuffer *line, int is_pr)
+{
+	if (todo_settings.card_icons != TODO_CARD_ICONS_NERD) {
+		evbuffer_add(line, "##", 2);
+		return;
+	}
+	todo_add_fg(line, is_pr ? TODO_ROLE_ACTIVE : TODO_ROLE_OK);
+	evbuffer_add(line, is_pr ? "\xef\x90\x87" : "\xef\x90\x9b", 3);
+	todo_add_fg(line, TODO_ROLE_TEXT);
+}
+
 /* The cells a line takes on the screen, without its styles. */
 static u_int
 todo_line_width(struct evbuffer *line)
@@ -685,15 +701,7 @@ todo_add_github_line(struct evbuffer *line, struct github_card *card,
 	lines = todo_title_line_count(card->title, width,
 	    todo_settings.title_lines);
 	if (row == 0) {
-		if (todo_settings.card_icons == TODO_CARD_ICONS_NERD) {
-			todo_add_fg(line, card->is_pr ? TODO_ROLE_ACTIVE :
-			    TODO_ROLE_OK);
-			evbuffer_add(line, card->is_pr ? "\xef\x90\x87" :
-			    "\xef\x90\x9b", 3);
-			todo_add_fg(line, TODO_ROLE_TEXT);
-			evbuffer_add(line, " ", 1);
-		}
-		evbuffer_add(line, "##", 2);
+		todo_add_number_mark(line, card->is_pr);
 		evbuffer_add_printf(line, "%lld", (long long)card->number);
 		used = todo_line_width(line);
 		for (i = 0; i < card->nissues; i++)
@@ -713,7 +721,8 @@ todo_add_github_line(struct evbuffer *line, struct github_card *card,
 			used -= 2 + todo_number_width(card->issues[shown]);
 		}
 		for (i = 0; i < shown; i++) {
-			evbuffer_add(line, " ##", 3);
+			evbuffer_add(line, " ", 1);
+			todo_add_number_mark(line, 0);
 			evbuffer_add_printf(line, "%lld",
 			    (long long)card->issues[i]);
 		}
