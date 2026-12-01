@@ -827,7 +827,7 @@ todo_codex_conversation_command(const char *amux_todo)
 
 	xasprintf(&command,
 	    "if [ -n \"${AMUX_PANE-}\" ] && [ -n \"${AMUX_BIN-}\" ] && "
-	    "[ -n \"${AMUX_CARD_KIND-}\" ]; then "
+	    "[ \"${AMUX_CARD_AGENT-}\" = codex ]; then "
 	    "input=$(cat); "
 	    "printf '%%s\\n' \"$input\" | '%s' conversation-title "
 	    "\"$AMUX_CARD_PROJECT\" \"$AMUX_CARD_KIND\" "
@@ -1113,12 +1113,11 @@ todo_pi_extension(void)
 	    "}\n"
 	    "\n"
 	    "function recordConversation(event, ctx) {\n"
-	    "\tconst kind = process.env.AMUX_CARD_KIND;\n"
-	    "\tif (!kind) return;\n"
+	    "\tif (process.env.AMUX_CARD_AGENT !== \"pi\") return;\n"
 	    "\tconst id = ctx?.sessionManager?.getSessionId();\n"
 	    "\tif (!id) return;\n"
 	    "\tconst command = spawn(\"%s\", [\"conversation-title\",\n"
-	    "\t\tprocess.env.AMUX_CARD_PROJECT, kind,\n"
+	    "\t\tprocess.env.AMUX_CARD_PROJECT, process.env.AMUX_CARD_KIND,\n"
 	    "\t\tprocess.env.AMUX_CARD_NUMBER, \"pi\"]);\n"
 	    "\tcommand.on(\"error\", () => {});\n"
 	    "\tcommand.stdin.end(JSON.stringify({ session_id: id, "
@@ -1230,17 +1229,19 @@ todo_dsh_tui_patch(void)
 	    "\t\t\t.map((part) => part.text).join(\"\");\n"
 	    "\t};\n"
 	    "\tconst record = (session, content) => {\n"
-	    "\t\tconst kind = process.env.AMUX_CARD_KIND;\n"
-	    "\t\tif (!kind || session?.id == null) return;\n"
+	    "\t\tif (process.env.AMUX_CARD_AGENT !== \"dsh-tui\" ||\n"
+	    "\t\t    session?.id == null) return;\n"
 	    "\t\tconst id = String(session.id);\n"
-	    "\t\tif (recorded.has(id)) return;\n"
-	    "\t\trecorded.add(id);\n"
-	    "\t\tconst command = spawn(\"%s\", [\"conversation-title\",\n"
-	    "\t\t\tprocess.env.AMUX_CARD_PROJECT, kind,\n"
-	    "\t\t\tprocess.env.AMUX_CARD_NUMBER, \"dsh-tui\"]);\n"
-	    "\t\tcommand.on(\"error\", () => {});\n"
-	    "\t\tcommand.stdin.end(JSON.stringify({ session_id: id,\n"
-	    "\t\t\tprompt: text(content) }));\n"
+	    "\t\tif (!recorded.has(id)) {\n"
+	    "\t\t\trecorded.add(id);\n"
+	    "\t\t\tconst command = spawn(\"%s\", [\"conversation-title\",\n"
+	    "\t\t\t\tprocess.env.AMUX_CARD_PROJECT,\n"
+	    "\t\t\t\tprocess.env.AMUX_CARD_KIND,\n"
+	    "\t\t\t\tprocess.env.AMUX_CARD_NUMBER, \"dsh-tui\"]);\n"
+	    "\t\t\tcommand.on(\"error\", () => {});\n"
+	    "\t\t\tcommand.stdin.end(JSON.stringify({ session_id: id,\n"
+	    "\t\t\t\tprompt: text(content) }));\n"
+	    "\t\t}\n"
 	    "\t\tconst amux = process.env.AMUX_BIN;\n"
 	    "\t\tconst pane = process.env.AMUX_PANE;\n"
 	    "\t\tif (!amux || !pane) return;\n"
@@ -1615,6 +1616,9 @@ todo_spawn_card_common(struct session *s, struct client *c,
 		    todo_card_kind_names[card->kind]);
 		environ_set(env, "AMUX_CARD_NUMBER", 0, "%lld",
 		    (long long)card->id);
+		/* An agent started inside another one's window inherits these. */
+		environ_set(env, "AMUX_CARD_AGENT", 0, "%s",
+		    todo_agent_names[agent]);
 		context = todo_card_context(s, card);
 		switch (agent) {
 		case TODO_AGENT_CLAUDE:

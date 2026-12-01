@@ -42,6 +42,8 @@ TODO_PID=
 #   session id and the prompt on stdin.
 # - pi runs before_agent_start of the extension it is given with -e.
 # - dsh-tui gives the plugin of the --patch overlay a user/message event.
+# - claude runs the Codex hooks too, as a Codex started inside Claude Code
+#   (by a plugin, say) does with the environment of Claude Code's window.
 cat >"$DIR/pi-prompt.mjs" <<'EOF'
 import { copyFileSync } from "node:fs";
 const [ext, sid, prompt] = process.argv.slice(2);
@@ -62,7 +64,7 @@ handlers["session/event"]({ id: sid }, { type: "user/message",
 	data: { source: { kind: "user" }, content: prompt } });
 await new Promise((r) => setTimeout(r, 500));
 EOF
-for a in codex pi dsh-tui; do
+for a in claude codex pi dsh-tui; do
 	cat >"$DIR/bin/$a" <<EOF
 #!/bin/sh
 printf '%s\n' "\$*" >"$HOME/$a-args"
@@ -72,7 +74,7 @@ while IFS= read -r line; do
 	n=\$((n + 1))
 	sid=$a-sid-\$n
 	case $a in
-	codex)
+	claude|codex)
 		python3 -c '
 import json, subprocess, sys
 hooks = json.load(open(sys.argv[1]))["hooks"].get("UserPromptSubmit", [])
@@ -233,5 +235,52 @@ check()
 check codex "resume" "Codex の依頼"
 check pi "--session" "Pi の依頼"
 check dsh-tui "--resume" "dsh の依頼"
+
+# A Codex run inside Claude Code's window is not the card's conversation: the
+# window keeps its own, and nothing is kept for the card.
+agent claude
+rm -f "$HOME/claude-prompted"
+keys m
+wait_for 'screen | grep -q "新しい会話を始める"' "m does not open the dialog for claude"
+keys Enter
+wait_for '[ -n "$(agent_window claude)" ]' "新しい会話を始める did not start claude"
+before=$(agent_window claude | cut -d" " -f2)
+keys -l "Codex inside Claude"
+keys Enter
+wait_for '[ -f "$HOME/claude-prompted" ]' "claude did not take the prompt"
+sleep 0.5
+[ "$(agent_window claude | cut -d" " -f2)" = "$before" ] ||
+	fail "a Codex inside Claude Code replaced the window's conversation"
+keys C-]
+keys m
+wait_for 'screen | grep -q "Pi の依頼"' "the dialog does not list the conversations"
+screen | grep -q "Codex inside Claude" &&
+	fail "a Codex inside Claude Code was kept as the card's conversation"
+close_dialog
+
+# dsh-tui can go back to a conversation it had in the same window: the
+# window then holds that one again.
+PANE=$($INNER new-window -d -P -F '#{pane_id}' -t proj "exec sleep 100") ||
+	exit 1
+printf '#!/bin/sh\nexec %s "$@"\n' "$INNER" >"$DIR/inner"
+chmod +x "$DIR/inner"
+AMUX_CARD_PROJECT=1 AMUX_CARD_KIND=todo AMUX_CARD_NUMBER=1 \
+    AMUX_CARD_AGENT=dsh-tui AMUX_BIN=$DIR/inner AMUX_PANE=$PANE "$NODE" --input-type=module -e '
+import { readFileSync } from "node:fs";
+const plugin = readFileSync(process.argv[1], "utf8").match(/name: *"(.*)"/)[1];
+const handlers = {};
+(await import(plugin)).apply({ on: (name, f) => { handlers[name] = f; } });
+const say = async (id) => {
+	handlers["session/event"]({ id }, { type: "user/message",
+	    data: { source: { kind: "user" }, content: id } });
+	await new Promise((r) => setTimeout(r, 500));
+};
+await say("dsh-a");
+await say("dsh-b");
+await say("dsh-a");
+' "$(sed -n 's/.*--patch \([^ ]*\).*/\1/p' "$HOME/dsh-tui-args")" ||
+	fail "the dsh-tui plugin failed"
+[ "$($INNER display -p -t "$PANE" '#{@conversation}')" = dsh-a ] ||
+	fail "going back to a dsh-tui conversation did not put it on the window: $($INNER display -p -t "$PANE" '#{@conversation}')"
 
 exit 0
