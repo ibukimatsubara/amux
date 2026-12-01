@@ -139,6 +139,14 @@ screen()
 	$OUTER capture-pane -pt outer
 }
 
+# Escape and then m within the escape time would reach amux as M-m.
+close_dialog()
+{
+	keys Escape
+	wait_for '! screen | grep -q "新しい会話を始める"' "Escape did not close the dialog"
+	sleep 0.6
+}
+
 agent()
 {
 	printf '{"language": "ja", "agent": "%s"}\n' "$1" \
@@ -191,7 +199,7 @@ check()
 	wait_for 'screen | grep -q "$prompt"' "the dialog does not name the $a conversation"
 	[ "$(screen | grep -c "$prompt")" -eq 1 ] ||
 		fail "the open $a conversation is listed twice"
-	keys Escape
+	close_dialog
 
 	$INNER kill-window -t "$(agent_window "$a" | cut -d" " -f1)" ||
 		fail "could not close the $a window"
@@ -214,7 +222,7 @@ check()
 	wait_for 'screen | grep -q "$prompt"' "the resumed $a conversation is not listed"
 	[ "$(screen | grep -c "$prompt")" -eq 1 ] ||
 		fail "the resumed $a conversation is listed twice"
-	keys Escape
+	close_dialog
 	$INNER kill-window -t "$(agent_window "$a" | cut -d" " -f1)" ||
 		fail "could not close the resumed $a window"
 	wait_for '[ -z "$(agent_window "$a")" ]' "the resumed $a window did not close"
