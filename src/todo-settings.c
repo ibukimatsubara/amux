@@ -108,6 +108,7 @@ enum todo_settings_kind {
 	TODO_SETTINGS_DONE_HOURS,
 	TODO_SETTINGS_DONE_LIMIT,
 	TODO_SETTINGS_TITLE_LINES,
+	TODO_SETTINGS_CARD_ICONS,
 	TODO_SETTINGS_LANGUAGE,
 	TODO_SETTINGS_PROJECT,
 	TODO_SETTINGS_SCHEDULE,
@@ -227,6 +228,7 @@ static const u_int todo_done_limit_presets[] = { 5, 10, 20, 50, 0 };
 #define TODO_SAVE_LANGUAGE 0x80
 #define TODO_SAVE_MODEL 0x100
 #define TODO_SAVE_EFFORT 0x200
+#define TODO_SAVE_CARD_ICONS 0x400
 
 /* The snippet a prompt adds, or the place of the one it edits. */
 struct todo_snippet_edit {
@@ -329,6 +331,8 @@ todo_settings_next_done_limit(void);
 static void
 todo_settings_next_title_lines(void);
 static void
+todo_settings_next_card_icons(void);
+static void
 todo_settings_next_language(void);
 static char *
 todo_schedule_temp(const char *text);
@@ -427,6 +431,7 @@ todo_settings_defaults(void)
 	}
 	todo_settings.width_percent = TODO_WIDTH_DEFAULT;
 	todo_settings.title_lines = 1;
+	todo_settings.card_icons = TODO_CARD_ICONS_NERD;
 	todo_settings.agent = TODO_AGENT_CLAUDE;
 	free(todo_settings.model);
 	todo_settings.model = NULL;
@@ -511,6 +516,12 @@ todo_settings_parse(struct json_node *root)
 	if (json_find_number(root, "card_title_lines", &title_lines, NULL) == 0 &&
 	    title_lines >= 1 && title_lines <= 3)
 		todo_settings.title_lines = (u_int)title_lines;
+	if (json_find_string(root, "card_icons", &value, NULL) == 0) {
+		if (strcmp(value, "nerd") == 0)
+			todo_settings.card_icons = TODO_CARD_ICONS_NERD;
+		else if (strcmp(value, "none") == 0)
+			todo_settings.card_icons = TODO_CARD_ICONS_NONE;
+	}
 	if (json_find_string(root, "theme", &value, NULL) == 0) {
 		free(todo_settings.theme);
 		todo_settings.theme = json_decode_string(value);
@@ -1086,6 +1097,10 @@ todo_settings_rows(u_int category, struct client *c,
 		xasprintf(&value, tr(MSG_SET_LINES), todo_settings.title_lines);
 		todo_settings_add(&rows, &n, TODO_SETTINGS_TITLE_LINES,
 		    xstrdup(tr(MSG_SET_TITLE_LINES)), value, 0);
+		todo_settings_add(&rows, &n, TODO_SETTINGS_CARD_ICONS,
+		    xstrdup(tr(MSG_SET_CARD_ICONS)),
+		    xstrdup(tr(todo_settings.card_icons == TODO_CARD_ICONS_NERD ?
+		    MSG_SET_CARD_ICONS_NERD : MSG_SET_CARD_ICONS_NONE)), 0);
 		todo_settings_add(&rows, &n, TODO_SETTINGS_LANGUAGE,
 		    xstrdup(tr(MSG_SET_LANGUAGE)), xstrdup(tr(MSG_LANG_NAME)), 0);
 		break;
@@ -1590,6 +1605,11 @@ todo_save_callback(__unused int fd, __unused short events,
 		json_set_number(root, "card_title_lines",
 		    todo_settings.title_lines);
 	}
+	if (todo_save_flags & TODO_SAVE_CARD_ICONS) {
+		json_set_string(root, "card_icons",
+		    todo_settings.card_icons == TODO_CARD_ICONS_NERD ?
+		    "nerd" : "none");
+	}
 	if (todo_save_flags & TODO_SAVE_LANGUAGE) {
 		json_set_string(root, "language",
 		    todo_settings.language == LANG_JA ? "ja" : "en");
@@ -1839,6 +1859,17 @@ todo_settings_next_title_lines(void)
 {
 	todo_settings.title_lines = todo_settings.title_lines % 3 + 1;
 	todo_save_soon(TODO_SAVE_TITLE_LINES);
+	todo_redraw_clients();
+}
+
+static void
+todo_settings_next_card_icons(void)
+{
+	if (todo_settings.card_icons == TODO_CARD_ICONS_NERD)
+		todo_settings.card_icons = TODO_CARD_ICONS_NONE;
+	else
+		todo_settings.card_icons = TODO_CARD_ICONS_NERD;
+	todo_save_soon(TODO_SAVE_CARD_ICONS);
 	todo_redraw_clients();
 }
 
@@ -2730,6 +2761,9 @@ todo_settings_change(struct client *c, struct todo_settings_row *row)
 		break;
 	case TODO_SETTINGS_TITLE_LINES:
 		todo_settings_next_title_lines();
+		break;
+	case TODO_SETTINGS_CARD_ICONS:
+		todo_settings_next_card_icons();
 		break;
 	case TODO_SETTINGS_LANGUAGE:
 		todo_settings_next_language();

@@ -155,7 +155,7 @@ screen | grep "Language" | grep -q "English" ||
 
 # Enter on the Language row, the last row of Display, switches to Japanese at
 # once and saves it.
-keys l j j j j j j j j Enter
+keys l j j j j j j j j j Enter
 wait_for 'screen | grep -q "テーマ"' "Enter on Language does not switch the screen to Japanese"
 wait_for '[ "$(jq_ "$CONF/settings.json" "j.get(\"language\")")" = ja ]' \
 	"the language is not saved to settings.json"
