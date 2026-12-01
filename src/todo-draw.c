@@ -235,6 +235,19 @@ todo_add_fg(struct evbuffer *line, enum todo_colour_role role)
 	evbuffer_add_printf(line, "#[fg=%s]", todo_colour(role));
 }
 
+/* The cells a line takes on the screen, without its styles. */
+static u_int
+todo_line_width(struct evbuffer *line)
+{
+	char	*raw;
+	u_int	 used;
+
+	raw = xmemdup(EVBUFFER_DATA(line), EVBUFFER_LENGTH(line));
+	used = format_width(raw);
+	free(raw);
+	return (used);
+}
+
 /*
  * A horizontal line, in the accent colour from column from up to to, with the
  * junction character where the column lines cross it.
@@ -672,9 +685,17 @@ todo_add_github_line(struct evbuffer *line, struct github_card *card,
 	lines = todo_title_line_count(card->title, width,
 	    todo_settings.title_lines);
 	if (row == 0) {
+		if (todo_settings.card_icons == TODO_CARD_ICONS_NERD) {
+			todo_add_fg(line, card->is_pr ? TODO_ROLE_ACTIVE :
+			    TODO_ROLE_OK);
+			evbuffer_add(line, card->is_pr ? "\xef\x90\x87" :
+			    "\xef\x90\x9b", 3);
+			todo_add_fg(line, TODO_ROLE_TEXT);
+			evbuffer_add(line, " ", 1);
+		}
 		evbuffer_add(line, "##", 2);
 		evbuffer_add_printf(line, "%lld", (long long)card->number);
-		used = EVBUFFER_LENGTH(line);
+		used = todo_line_width(line);
 		for (i = 0; i < card->nissues; i++)
 			used += 2 + todo_number_width(card->issues[i]);
 		shown = card->nissues;

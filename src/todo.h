@@ -134,6 +134,9 @@ enum todo_message {
 	MSG_SET_COUNT,
 	MSG_SET_TITLE_LINES,
 	MSG_SET_LINES,
+	MSG_SET_CARD_ICONS,
+	MSG_SET_CARD_ICONS_NERD,
+	MSG_SET_CARD_ICONS_NONE,
 	MSG_SET_SCHEDULE_AGENT,
 	MSG_SET_SCHEDULE_MODEL,
 	MSG_SET_SCHEDULE_PROMPT,
@@ -435,11 +438,18 @@ struct todo_snippet {
 	char		*effort;
 };
 
+/* Whether a card's number starts with the kind's Nerd Font icon. */
+enum todo_card_icons {
+	TODO_CARD_ICONS_NERD,
+	TODO_CARD_ICONS_NONE
+};
+
 /* TODO settings from settings.json. */
 struct todo_settings {
 	key_code	keys[TODO_ACTION_COUNT][TODO_KEYS_MAX];
 	u_int		width_percent;
 	u_int		title_lines;
+	enum todo_card_icons card_icons;
 	enum todo_agent	agent;
 	char		*model;	/* the agent's model, NULL for its own */
 	char		*effort;	/* the agent's effort, NULL for its own */

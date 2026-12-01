@@ -609,7 +609,7 @@ W=$($INNER new-window -d -P -F '#{window_id}' -t proj "exec sleep 100") || exit 
 $INNER set -w -t "$W" @card_kind pr || exit 1
 $INNER set -w -t "$W" @card_id 8 || exit 1
 $INNER set -w -t "$W" @ai_state working || exit 1
-wait_for 'screen | grep -o "│#[78] " | head -1 | grep -q "#8"' \
+wait_for 'screen | grep -o "│. #[78] " | head -1 | grep -q "#8"' \
 	"PR 8 did not move above PR 7"
 keys j j j Enter
 wait_for 'grep "\"action\"" "$DIR/requests" | grep -q "\"number\":7"' \

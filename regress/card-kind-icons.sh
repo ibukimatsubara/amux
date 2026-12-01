@@ -170,7 +170,7 @@ wait_for 'screen | grep "カードのアイコン" | grep -q "なし"' \
 	"the card icons row does not show なし"
 keys Escape
 wait_for 'board' "Escape does not go back to the board"
-wait_for 'cards | grep -q " #4 #7"' "the PR card's number is not shown under なし"
+wait_for 'cards | grep -q "│#4 #7"' "the PR card's number is not shown under なし"
 cards | grep -q "$PR_ICON" && fail "なし still shows the PR icon"
 cards | grep -q "$ISSUE_ICON" && fail "なし still shows the Issue icon"
 
