@@ -239,11 +239,11 @@ check dsh-tui "--resume" "dsh の依頼"
 # A Codex run inside Claude Code's window is not the card's conversation: the
 # window keeps its own, and nothing is kept for the card.
 agent claude
-rm -f "$HOME/claude-prompted"
+rm -f "$HOME/claude-args" "$HOME/claude-prompted"
 keys m
 wait_for 'screen | grep -q "新しい会話を始める"' "m does not open the dialog for claude"
 keys Enter
-wait_for '[ -n "$(agent_window claude)" ]' "新しい会話を始める did not start claude"
+wait_for '[ -f "$HOME/claude-args" ]' "新しい会話を始める did not start claude"
 before=$(agent_window claude | cut -d" " -f2)
 keys -l "Codex inside Claude"
 keys Enter
@@ -270,11 +270,13 @@ import { readFileSync } from "node:fs";
 const plugin = readFileSync(process.argv[1], "utf8").match(/name: *"(.*)"/)[1];
 const handlers = {};
 (await import(plugin)).apply({ on: (name, f) => { handlers[name] = f; } });
-const say = async (id) => {
+const say = async (id, content = id) => {
 	handlers["session/event"]({ id }, { type: "user/message",
-	    data: { source: { kind: "user" }, content: id } });
+	    data: { source: { kind: "user" }, content } });
 	await new Promise((r) => setTimeout(r, 500));
 };
+await say("dsh-c", "");
+await say("dsh-c", "dsh-c の次の依頼");
 await say("dsh-a");
 await say("dsh-b");
 await say("dsh-a");
@@ -282,5 +284,13 @@ await say("dsh-a");
 	fail "the dsh-tui plugin failed"
 [ "$($INNER display -p -t "$PANE" '#{@conversation}')" = dsh-a ] ||
 	fail "going back to a dsh-tui conversation did not put it on the window: $($INNER display -p -t "$PANE" '#{@conversation}')"
+
+# A first prompt with no text (an image, say) does not name the conversation,
+# so the next prompt records it.
+keys m
+wait_for 'screen | grep -q "新しい会話を始める"' "m does not open the dialog"
+screen | grep -q "dsh-c の次の依頼" ||
+	fail "a dsh-tui conversation whose first prompt had no text was not kept"
+close_dialog
 
 exit 0
