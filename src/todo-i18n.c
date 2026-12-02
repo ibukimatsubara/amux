@@ -243,21 +243,29 @@ static const char *todo_messages[MSG_COUNT][LANG_COUNT] = {
 					    "Title: %s\n"
 					    "URL: https://github.com/%s/pull/%lld\n"
 					    "Project folder: %s\n"
+					    "First read the body and comments with "
+					    "`gh pr view %lld -R %s --comments`\n"
 					    "Work on the PR's branch",
 					    "対象: %s の PR #%lld\n"
 					    "タイトル: %s\n"
 					    "URL: https://github.com/%s/pull/%lld\n"
 					    "プロジェクトのフォルダ: %s\n"
+					    "はじめに `gh pr view %lld -R %s --comments` "
+					    "で本文とコメントを読む\n"
 					    "PRのブランチで作業を行う" },
 	[MSG_AGENT_CONTEXT_ISSUE]	= { "For %s, Issue #%lld\n"
 					    "Title: %s\n"
 					    "URL: https://github.com/%s/issues/%lld\n"
 					    "Project folder: %s\n"
+					    "First read the body and comments with "
+					    "`gh issue view %lld -R %s --comments`\n"
 					    "Cut a worktree and implement it",
 					    "対象: %s の Issue #%lld\n"
 					    "タイトル: %s\n"
 					    "URL: https://github.com/%s/issues/%lld\n"
 					    "プロジェクトのフォルダ: %s\n"
+					    "はじめに `gh issue view %lld -R %s --comments` "
+					    "で本文とコメントを読む\n"
 					    "worktreeを切って実装を行う" },
 	[MSG_SCHEDULE_PROMPT_TODO]	= { "About TODO \"%s\"\n\n%s",
 					    "TODO「%s」について\n\n%s" },

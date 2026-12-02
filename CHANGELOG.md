@@ -22,6 +22,7 @@ tmux 本家の変更は [CHANGES](CHANGES) にある。
 
 ### 変更
 
+- Issue・PR のカードから開いたエージェントに、最初に `gh issue view`・`gh pr view`（`--comments` 付き）で本文とコメントを読むよう伝える。
 - v0.1.0 の webhook 通知の設定 `decide.hooks` は読まなくなった。送り先は `webhooks` に書き直す。送る JSON の形と `event` 名（`session_needs_confirmation`・`session_done`・`review_decision` → `state_changed`）も変わった。
 - `set-clipboard` の既定を `on` にし、アプリがコピーした文字（OSC 52）を OS のクリップボードへ通す。アプリからのクリップボードの読み取り（`get-clipboard`）は既定で `off` にする。`set-clipboard` を自分で `on` にして `get-clipboard` の旧既定 `buffer` に頼っていた場合は、読み取りに応答しなくなる。
 - 設定画面のスニペット: 未登録なら「まだありません。a で追加します。」と出し、追加・直す・消すのキーと看板での使い方を一覧の下に出す。
