@@ -6,13 +6,15 @@ tmux 本家の変更は [CHANGES](CHANGES) にある。
 
 ## [未リリース]
 
+## [0.2.0] - 2026-12-03
+
+元にした tmux: master の 4d437007（tmux 2026-11-23 時点）
+
 ### 追加
 
 - TODO に期日を付けられる。看板で `m` →「期日を設定」から `YYYY-MM-DD` か `M/D`（今年）を入れる（空で外す）。エージェントは `amux todo due ID DATE`・`amux todo add --due DATE` と、同じ名前の MCP のツールで付けられる。
 - Issue の本文に `期日: YYYY-MM-DD` か `Due: YYYY-MM-DD` の行があれば、その日を Issue の期日にする。
 - TODO はタイトルの1行目、Issue は番号の行の右端に期日を出す。過ぎたものは赤、今日のものは黄色。設定画面の表示の「日付」で、月/日・相対（あと3日・2日超過）・YYYY-MM-DD を選べる。
-### 追加
-
 - マウスを使うアプリの中でも、Shift+ドラッグで文字を選んでコピーできる（離すとクリップボードへ送る）。ドラッグしない Shift+クリックは、これまでどおりアプリへ渡る。
 - Ctrl+クリックで、下にあるリンク（OSC 8 のリンクと `http://`・`https://` で始まる URL）を `xdg-open`（macOS は `open`）で開く。開くのは URL の文字の上だけで、隣の句読点や Markdown の見出し語では開かない。開けなかったときはステータス行に出し、ペインはそのまま使える。
 - 右クリックのペインメニューにも「Open」を出す。メニューを開いた時点のリンクを開くので、その間にペインの表示が変わっても開く先は変わらない。
@@ -71,5 +73,6 @@ tmux 本家の変更は [CHANGES](CHANGES) にある。
 - 〜できるようにした（#番号）
 -->
 
-[未リリース]: https://github.com/ibukimatsubara/amux/compare/v0.1.0...main
+[未リリース]: https://github.com/ibukimatsubara/amux/compare/v0.2.0...main
+[0.2.0]: https://github.com/ibukimatsubara/amux/releases/tag/v0.2.0
 [0.1.0]: https://github.com/ibukimatsubara/amux/releases/tag/v0.1.0
