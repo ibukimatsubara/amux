@@ -1258,12 +1258,13 @@ fn the_verdict_line_of_the_latest_review_sets_the_task_state() {
             reviewed(pr(18, "OPEN", false, Value::Null, "", &[], T3), "APPROVED", "", "a", "a"),
             with_ci(reviewed(pr(19, "OPEN", false, Value::Null, "", &[], T3), "COMMENTED", "判定: マージ待ち", "a", "a"), Some("FAILURE"), "MERGEABLE"),
             with_ci(reviewed(pr(20, "OPEN", false, Value::Null, "", &[], T3), "COMMENTED", "判定: マージ待ち", "a", "a"), Some("SUCCESS"), "CONFLICTING"),
+            reviewed(pr(21, "OPEN", false, Value::Null, "", &[], T3), "COMMENTED", "判定: マージ待ち", "a", "b"),
         ];
     });
     s.conn.sync();
-    let r = s.conn.wait_until("11 cards with CI", |r| {
+    let r = s.conn.wait_until("12 cards with CI", |r| {
         let cards = r["cards"].as_array().unwrap();
-        cards.len() == 11 && !card(r, 19).unwrap()["ci"].is_null() && !card(r, 20).unwrap()["conflict"].is_null()
+        cards.len() == 12 && !card(r, 19).unwrap()["ci"].is_null() && !card(r, 20).unwrap()["conflict"].is_null()
     });
     let state = |n| card(&r, n).unwrap()["state"].clone();
     assert_eq!(state(10), "fix_waiting", "{r}");
@@ -1277,7 +1278,12 @@ fn the_verdict_line_of_the_latest_review_sets_the_task_state() {
     assert_eq!(state(18), "merge_waiting", "{r}");
     assert_eq!(state(19), "fix_waiting", "a failed CI wins over the verdict: {r}");
     assert_eq!(state(20), "action_needed", "a conflict wins over マージ待ち: {r}");
-    assert_eq!(card(&r, 10).unwrap()["column"], "review", "{r}");
+    let column = |n| card(&r, n).unwrap()["column"].clone();
+    assert_eq!(column(10), "review", "{r}");
+    assert_eq!(column(12), "approved", "マージ待ち on the latest commit counts as approved without APPROVED: {r}");
+    assert_eq!(column(21), "review", "a push after マージ待ち sends it back to review: {r}");
+    assert_eq!(column(18), "approved", "{r}");
+    assert_eq!(column(19), "review", "a failed CI keeps マージ待ち in review so it goes to the automatic fix: {r}");
 }
 
 #[test]
@@ -1389,4 +1395,65 @@ fn a_second_serve_leaves_the_first_one_listening() {
     assert!(!status.success());
     let mut c = s.server.connect();
     c.list();
+}
+
+fn issue_with_body(number: u64, body: &str) -> Value {
+    let mut v = issue(number, "OPEN", T1);
+    v["body"] = json!(body);
+    v
+}
+
+#[test]
+fn issue_due_date_comes_from_a_due_line_in_the_body() {
+    let mut s = setup(&[("me", "tok")], &["tok"]);
+    s.gh.with(|f| {
+        f.issues = vec![
+            issue_with_body(1, "説明\n期日: 2026-12-05\n"),
+            issue_with_body(2, "Due: 2027-01-10"),
+            issue_with_body(3, "期日：2026-12-24"),
+            issue_with_body(4, "  due:2026-12-31  "),
+            issue_with_body(5, "期日は 2026-12-05 ごろ"),
+            issue_with_body(6, "期日: 2026-02-30"),
+            issue_with_body(7, ""),
+            issue(8, "OPEN", T1),
+        ];
+    });
+    s.conn.sync();
+    let r = s.conn.wait_until("8 cards", |r| r["cards"].as_array().unwrap().len() == 8);
+    assert_eq!(card(&r, 1).unwrap()["due"], "2026-12-05", "{r}");
+    assert_eq!(card(&r, 2).unwrap()["due"], "2027-01-10", "{r}");
+    assert_eq!(card(&r, 3).unwrap()["due"], "2026-12-24", "full-width colon: {r}");
+    assert_eq!(card(&r, 4).unwrap()["due"], "2026-12-31", "lower case, no space: {r}");
+    for n in [5, 6, 7, 8] {
+        assert!(card(&r, n).unwrap()["due"].is_null(), "#{n} has no due date: {r}");
+    }
+}
+
+#[test]
+fn issue_bodies_are_not_stored() {
+    let dir = temp_dir();
+    let state = dir.join(".local/state/amux");
+    let gh = GitHub::start(&["tok"]);
+    let gh_bin = fake_gh(&dir, &[("me", "tok")]);
+    let server = Server::start_with(&dir, &gh.url, &gh_bin, true);
+    let mut conn = server.connect();
+    let project = project_dir(&dir);
+    conn.call(json!({"op": "set_projects", "projects": [{"id": "p", "dir": project}]}));
+    gh.with(|f| f.issues = vec![issue_with_body(1, "SECRET-ISSUE-BODY\n期日: 2026-12-05\n")]);
+    conn.sync();
+    conn.wait_until("card", |r| card(r, 1).is_some());
+
+    let read_db = || {
+        ["github.db", "github.db-wal"]
+            .iter()
+            .filter_map(|name| std::fs::read(state.join(name)).ok())
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .collect::<String>()
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !read_db().contains("issue 1") {
+        assert!(Instant::now() < deadline, "issue was never saved");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!read_db().contains("SECRET-ISSUE-BODY"), "issue body must not be stored");
 }

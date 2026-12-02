@@ -28,7 +28,7 @@ HOME=$DIR/home
 AMUX_GITHUB_SOCKET=$DIR/github.sock
 export TMUX_TMPDIR HOME AMUX_GITHUB_SOCKET
 mkdir -p "$HOME/.config/amux" "$HOME/proj" "$DIR/bin"
-printf '{"language":"ja"}\n' >"$HOME/.config/amux/settings.json"
+printf '{"language":"ja","card_icons":"none"}\n' >"$HOME/.config/amux/settings.json"
 PROJ=$(cd "$HOME/proj" && pwd -P)
 SOCKET=$DIR/amux-$(id -u)/todo.sock
 INNER="$TEST_TMUX -Ldlg-inner -f/dev/null"
@@ -432,7 +432,11 @@ keys C-]
 wait_for 'board' "C-] does not go back to the board"
 
 # A card that has never opened a conversation in this server still lists its
-# past ones, kept by amux-todo.
+# past ones, kept by amux-todo. Its window is closed first, or the restarted
+# server would open it again.
+kill "$R"
+wait_for '[ "$(windows)" -eq 1 ]' "the resumed conversation did not close"
+sleep 1.5
 $OUTER kill-server
 $INNER kill-server
 wait_for '! $INNER has-session 2>/dev/null' "the server did not stop"

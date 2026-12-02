@@ -1,7 +1,7 @@
 # configure.ac
 
 AC_INIT([tmux], next-3.9)
-AMUX_VERSION=0.1.0
+AMUX_VERSION=0.2.0
 AC_SUBST([AMUX_VERSION])
 AC_PREREQ([2.60])
 
@@ -13,7 +13,7 @@ if test "x$program_transform_name" = "xs,x,x," &&
 fi
 
 AC_CONFIG_AUX_DIR(etc)
-AC_CONFIG_LIBOBJ_DIR(compat)
+AC_CONFIG_LIBOBJ_DIR(src/compat)
 AM_INIT_AUTOMAKE([foreign subdir-objects])
 
 AC_CANONICAL_HOST
@@ -550,7 +550,7 @@ if test "x$enable_cgroups" = xyes; then
 	fi
 fi
 
-# Look for linux/keyctl.h, compat/keyring-linux.c used if found and enabled.
+# Look for linux/keyctl.h, src/compat/keyring-linux.c used if found and enabled.
 AC_ARG_ENABLE(
 	keyring,
 	AS_HELP_STRING(--disable-keyring, disable giving the server its own Linux session keyring)
@@ -842,7 +842,7 @@ else
 	AC_LIBOBJ(imsg-buffer)
 fi
 
-# Look for daemon, compat/daemon.c used if missing. Solaris 10 has it in
+# Look for daemon, src/compat/daemon.c used if missing. Solaris 10 has it in
 # libresolv, but no declaration anywhere, so check for declaration as well as
 # function.
 AC_CHECK_FUNC(daemon, found_daemon=yes, found_daemon=no)
@@ -861,7 +861,7 @@ else
 	AC_LIBOBJ(daemon)
 fi
 
-# Look for stravis, compat/{vis,unvis}.c used if missing.
+# Look for stravis, src/compat/{vis,unvis}.c used if missing.
 AC_CHECK_FUNC(stravis, found_stravis=yes, found_stravis=no)
 if test "x$found_stravis" = xyes; then
 	AC_MSG_CHECKING(if strnvis is broken)

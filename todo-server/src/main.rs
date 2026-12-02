@@ -56,6 +56,7 @@ struct Todo {
     project_id: i64,
     title: String,
     status: Status,
+    due: Option<String>,
     created_at: u64,
     updated_at: u64,
 }
@@ -222,6 +223,23 @@ struct Conversation {
     session_id: String,
     title: Option<String>,
     created_at: u64,
+    agent: String,
+}
+
+fn default_agent() -> String {
+    "claude".to_string()
+}
+
+// A conversation that was open in an amux server, so a restarted server opens
+// it again. The socket tells the servers sharing one database apart.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct OpenWindow {
+    project_id: i64,
+    kind: ConversationKind,
+    number: i64,
+    agent: String,
+    resume_id: String,
+    state: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -231,10 +249,13 @@ enum Request {
         project_id: i64,
         title: String,
         #[serde(default)]
+        due: Option<String>,
+        #[serde(default)]
         waiting: bool,
     },
     List { project_id: i64 },
     SetStatus { id: i64, status: Status },
+    SetDue { id: i64, due: Option<String> },
     SetProject { id: i64, project_id: i64 },
     NameWaiting {
         id: i64,
@@ -267,9 +288,18 @@ enum Request {
         kind: ConversationKind,
         number: i64,
         session_id: String,
+        #[serde(default = "default_agent")]
+        agent: String,
         title: Option<String>,
     },
     ListConversations { project_id: i64 },
+    SetOpenWindows {
+        socket: String,
+        windows: Vec<OpenWindow>,
+    },
+    ListOpenWindows {
+        socket: String,
+    },
     Subscribe,
 }
 
@@ -299,6 +329,11 @@ enum Change {
     ConversationRemoved {
         project_id: i64,
         session_id: String,
+    },
+    // The whole list of one socket, saved as a replacement of that socket's rows.
+    OpenWindows {
+        socket: String,
+        windows: Vec<OpenWindow>,
     },
 }
 
@@ -438,6 +473,13 @@ struct ConversationsEvent<'a> {
     conversations: ProjectConversations<'a>,
 }
 
+#[derive(Serialize)]
+struct OpenWindowsEvent<'a> {
+    event: &'static str,
+    socket: &'a str,
+    windows: &'a [OpenWindow],
+}
+
 #[derive(Deserialize)]
 struct PromptHook {
     session_id: String,
@@ -484,9 +526,10 @@ struct State {
     card_states: BTreeMap<(i64, CardKind, i64), CardState>,
     deferred_cards: BTreeSet<DeferredCard>,
     conversations: BTreeMap<String, Conversation>,
+    open_windows: BTreeMap<String, Vec<OpenWindow>>,
     received_prompt: BTreeSet<i64>,
     waiting: BTreeSet<i64>,
-    subscribers: Vec<Sender<Change>>,
+    subscribers: Vec<Sender<Outgoing>>,
     subscribed: usize,
     candidates: Option<Arc<Vec<Candidate>>>,
     usage: Arc<Vec<Service>>,
@@ -542,10 +585,11 @@ fn main() {
             let kind = args.next().unwrap_or_else(|| usage());
             let number = args.next().unwrap_or_else(|| usage());
             let number: i64 = number.parse().unwrap_or_else(|_| usage());
+            let agent = args.next().unwrap_or_else(default_agent);
             if project_id < 0 || number < 1 {
                 usage();
             }
-            conversation_title(project_id, &kind, number)
+            conversation_title(project_id, &kind, number, &agent)
         }
         "conversation-session" => {
             let project_id = args.next().unwrap_or_else(|| usage());
@@ -570,7 +614,7 @@ fn usage() -> ! {
     eprintln!("       amux-todo list <project_id>");
     eprintln!("       amux-todo set <id> <status>");
     eprintln!("       amux-todo name-todo <id> <agent> < hook-input.json");
-    eprintln!("       amux-todo conversation-title <project_id> <kind> <number> < hook-input.json");
+    eprintln!("       amux-todo conversation-title <project_id> <kind> <number> [agent] < hook-input.json");
     eprintln!("       amux-todo conversation-session <project_id> <kind> <number> < hook-input.json");
     eprintln!("       (project_id 0 is no project)");
     process::exit(2);
@@ -597,7 +641,7 @@ fn name_todo(id: i64, agent: &str) -> i32 {
 // The UserPromptSubmit hook of Claude Code: the first line of the prompt names
 // the conversation, which is kept from this first prompt on. Claude Code adds
 // the hook's output to the prompt, so nothing is printed.
-fn conversation_title(project_id: i64, kind: &str, number: i64) -> i32 {
+fn conversation_title(project_id: i64, kind: &str, number: i64, agent: &str) -> i32 {
     let hook: PromptHook = match serde_json::from_reader(io::stdin().lock()) {
         Ok(hook) => hook,
         Err(err) => {
@@ -612,7 +656,7 @@ fn conversation_title(project_id: i64, kind: &str, number: i64) -> i32 {
     run_client(
         json!({"op": "add_conversation", "project_id": project_id,
             "kind": kind, "number": number, "session_id": hook.session_id,
-            "title": title}),
+            "agent": agent, "title": title}),
         false,
     )
 }
@@ -761,6 +805,7 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
             project_id INTEGER NOT NULL,
             title TEXT NOT NULL,
             status TEXT NOT NULL,
+            due TEXT,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
         );
@@ -789,16 +834,31 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
             project_id INTEGER NOT NULL,
             kind TEXT NOT NULL,
             number INTEGER NOT NULL,
+            agent TEXT NOT NULL DEFAULT 'claude',
             title TEXT,
             created_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS open_windows (
+            socket TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            project_id INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            number INTEGER NOT NULL,
+            agent TEXT NOT NULL,
+            resume_id TEXT NOT NULL,
+            state TEXT,
+            PRIMARY KEY (socket, position)
         )",
     )?;
     add_project_columns(&conn)?;
+    add_conversation_columns(&conn)?;
+    add_todo_columns(&conn)?;
     let (todos, next_todo_id) = load(&conn)?;
     let (projects, next_project_id) = load_projects(&conn)?;
     let card_states = load_card_states(&conn)?;
     let deferred_cards = load_deferred_cards(&conn)?;
     let conversations = load_conversations(&conn)?;
+    let open_windows = load_open_windows(&conn)?;
 
     let (save_tx, save_rx) = mpsc::channel();
     thread::spawn(move || saver(conn, save_rx));
@@ -811,6 +871,7 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
         card_states,
         deferred_cards,
         conversations,
+        open_windows,
         received_prompt: BTreeSet::new(),
         waiting: BTreeSet::new(),
         subscribers: Vec::new(),
@@ -868,7 +929,7 @@ fn load(conn: &Connection) -> rusqlite::Result<(BTreeMap<i64, Todo>, i64)> {
     let mut todos = BTreeMap::new();
     let mut max_todo_id = 0;
     let mut stmt = conn.prepare(
-        "SELECT id, project_id, title, status, created_at, updated_at
+        "SELECT id, project_id, title, status, due, created_at, updated_at
          FROM todos ORDER BY id",
     )?;
     let rows = stmt.query_map([], |row| {
@@ -878,8 +939,9 @@ fn load(conn: &Connection) -> rusqlite::Result<(BTreeMap<i64, Todo>, i64)> {
             project_id: row.get(1)?,
             title: row.get(2)?,
             status: Status::from_db(&status),
-            created_at: row.get(4)?,
-            updated_at: row.get(5)?,
+            due: row.get(4)?,
+            created_at: row.get(5)?,
+            updated_at: row.get(6)?,
         })
     })?;
     for row in rows {
@@ -889,6 +951,19 @@ fn load(conn: &Connection) -> rusqlite::Result<(BTreeMap<i64, Todo>, i64)> {
     }
 
     Ok((todos, max_todo_id + 1))
+}
+
+// A database made before TODOs had a due date keeps its table, so the column
+// CREATE TABLE IF NOT EXISTS would not add is added here.
+fn add_todo_columns(conn: &Connection) -> rusqlite::Result<()> {
+    let mut stmt = conn.prepare("SELECT name FROM pragma_table_info('todos')")?;
+    let columns: Vec<String> = stmt
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    if !columns.iter().any(|c| c == "due") {
+        conn.execute_batch("ALTER TABLE todos ADD COLUMN due TEXT")?;
+    }
+    Ok(())
 }
 
 // A database made before the projects had an order keeps its table, so the
@@ -904,6 +979,21 @@ fn add_project_columns(conn: &Connection) -> rusqlite::Result<()> {
     ] {
         if !columns.iter().any(|c| c == column) {
             conn.execute_batch(&format!("ALTER TABLE projects ADD COLUMN {definition}"))?;
+        }
+    }
+    Ok(())
+}
+
+// A database made before the conversations knew their agent keeps its table,
+// so the agent column CREATE TABLE IF NOT EXISTS would not add is added here.
+fn add_conversation_columns(conn: &Connection) -> rusqlite::Result<()> {
+    let mut stmt = conn.prepare("SELECT name FROM pragma_table_info('conversations')")?;
+    let columns: Vec<String> = stmt
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (column, definition) in [("agent", "agent TEXT NOT NULL DEFAULT 'claude'")] {
+        if !columns.iter().any(|c| c == column) {
+            conn.execute_batch(&format!("ALTER TABLE conversations ADD COLUMN {definition}"))?;
         }
     }
     Ok(())
@@ -977,7 +1067,7 @@ fn load_deferred_cards(conn: &Connection) -> rusqlite::Result<BTreeSet<DeferredC
 fn load_conversations(conn: &Connection) -> rusqlite::Result<BTreeMap<String, Conversation>> {
     let mut conversations = BTreeMap::new();
     let mut stmt = conn.prepare(
-        "SELECT session_id, project_id, kind, number, title, created_at FROM conversations",
+        "SELECT session_id, project_id, kind, number, agent, title, created_at FROM conversations",
     )?;
     let rows = stmt.query_map([], |row| {
         let kind: String = row.get(2)?;
@@ -986,8 +1076,9 @@ fn load_conversations(conn: &Connection) -> rusqlite::Result<BTreeMap<String, Co
             project_id: row.get(1)?,
             kind: ConversationKind::from_db(&kind),
             number: row.get(3)?,
-            title: row.get(4)?,
-            created_at: row.get(5)?,
+            agent: row.get(4)?,
+            title: row.get(5)?,
+            created_at: row.get(6)?,
         })
     })?;
     for row in rows {
@@ -995,6 +1086,36 @@ fn load_conversations(conn: &Connection) -> rusqlite::Result<BTreeMap<String, Co
         conversations.insert(conversation.session_id.clone(), conversation);
     }
     Ok(conversations)
+}
+
+fn load_open_windows(
+    conn: &Connection,
+) -> rusqlite::Result<BTreeMap<String, Vec<OpenWindow>>> {
+    let mut windows: BTreeMap<String, Vec<OpenWindow>> = BTreeMap::new();
+    let mut stmt = conn.prepare(
+        "SELECT socket, project_id, kind, number, agent, resume_id, state
+         FROM open_windows ORDER BY socket, position",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        let socket: String = row.get(0)?;
+        let kind: String = row.get(2)?;
+        Ok((
+            socket,
+            OpenWindow {
+                project_id: row.get(1)?,
+                kind: ConversationKind::from_db(&kind),
+                number: row.get(3)?,
+                agent: row.get(4)?,
+                resume_id: row.get(5)?,
+                state: row.get(6)?,
+            },
+        ))
+    })?;
+    for row in rows {
+        let (socket, window) = row?;
+        windows.entry(socket).or_default().push(window);
+    }
+    Ok(windows)
 }
 
 // None は、それまでの変更を書き切ってから終了する合図。
@@ -1037,12 +1158,13 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
         match change {
             Change::Todo(todo) => {
                 tx.execute(
-                    "INSERT INTO todos (id, project_id, title, status, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                    "INSERT INTO todos (id, project_id, title, status, due, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                      ON CONFLICT(id) DO UPDATE SET
                         project_id = excluded.project_id,
                         title = excluded.title,
                         status = excluded.status,
+                        due = excluded.due,
                         created_at = excluded.created_at,
                         updated_at = excluded.updated_at",
                     params![
@@ -1050,6 +1172,7 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
                         todo.project_id,
                         &todo.title,
                         todo.status.as_str(),
+                        &todo.due,
                         todo.created_at,
                         todo.updated_at
                     ],
@@ -1102,8 +1225,8 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
             Change::Conversation(conversation) => {
                 tx.execute(
                     "INSERT INTO conversations
-                        (session_id, project_id, kind, number, title, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                        (session_id, project_id, kind, number, agent, title, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                      ON CONFLICT(session_id) DO UPDATE SET
                         title = COALESCE(conversations.title, excluded.title)",
                     params![
@@ -1111,6 +1234,7 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
                         conversation.project_id,
                         conversation.kind.as_str(),
                         conversation.number,
+                        &conversation.agent,
                         &conversation.title,
                         conversation.created_at
                     ],
@@ -1121,6 +1245,30 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
                     "DELETE FROM conversations WHERE session_id = ?1",
                     params![session_id],
                 )?;
+            }
+            Change::OpenWindows { socket, windows } => {
+                tx.execute(
+                    "DELETE FROM open_windows WHERE socket = ?1",
+                    params![socket],
+                )?;
+                for (position, window) in windows.iter().enumerate() {
+                    tx.execute(
+                        "INSERT INTO open_windows
+                            (socket, position, project_id, kind, number, agent,
+                             resume_id, state)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                        params![
+                            socket,
+                            position as i64,
+                            window.project_id,
+                            window.kind.as_str(),
+                            window.number,
+                            &window.agent,
+                            &window.resume_id,
+                            &window.state
+                        ],
+                    )?;
+                }
             }
             Change::Project(project) => {
                 tx.execute(
@@ -1153,7 +1301,7 @@ fn handle_connection(
     let mut reader = BufReader::new(stream.try_clone()?);
     // A subscribed connection only carries events back, so its writes get no reply line.
     let mut writer = Some(stream);
-    let mut _subscription = None;
+    let mut _subscription: Option<Subscription> = None;
     let mut line = String::new();
 
     loop {
@@ -1177,6 +1325,7 @@ fn handle_connection(
             Request::Add {
                 project_id,
                 title,
+                due,
                 waiting,
             } => {
                 let result = {
@@ -1185,6 +1334,8 @@ fn handle_connection(
                         Err(format!("project_id {project_id} is out of range"))
                     } else if title.is_empty() {
                         Err("title is empty".to_string())
+                    } else if due.as_deref().is_some_and(|due| !valid_date(due)) {
+                        Err(format!("bad due date: {}", due.unwrap_or_default()))
                     } else {
                         let now = now();
                         let todo = Todo {
@@ -1192,6 +1343,7 @@ fn handle_connection(
                             project_id,
                             title,
                             status: Status::Todo,
+                            due,
                             created_at: now,
                             updated_at: now,
                         };
@@ -1425,6 +1577,40 @@ fn handle_connection(
                     )?,
                 }
             }
+            Request::SetDue { id, due } => {
+                let result = {
+                    let mut guard = state.lock().unwrap();
+                    if id < 1 {
+                        Err(format!("id {id} is out of range"))
+                    } else if due.as_deref().is_some_and(|due| !valid_date(due)) {
+                        Err(format!("bad due date: {}", due.unwrap_or_default()))
+                    } else {
+                        match guard.todos.get_mut(&id) {
+                            Some(todo) => {
+                                todo.due = due;
+                                let todo = todo.clone();
+                                publish(&mut guard, &Change::Todo(todo.clone()));
+                                let _ = save_tx.send(Some(Change::Todo(todo.clone())));
+                                Ok(todo)
+                            }
+                            None => Err(format!("todo {id} not found")),
+                        }
+                    }
+                };
+                match result {
+                    Ok(todo) => reply(
+                        &mut writer,
+                        &TodoResponse { ok: true, todo: &todo },
+                    )?,
+                    Err(error) => reply(
+                        &mut writer,
+                        &ErrorResponse {
+                            ok: false,
+                            error: &error,
+                        },
+                    )?,
+                }
+            }
             Request::SetProject { id, project_id } => {
                 let result = {
                     let mut guard = state.lock().unwrap();
@@ -1515,6 +1701,7 @@ fn handle_connection(
                 kind,
                 number,
                 session_id,
+                agent,
                 title,
             } => {
                 let result = {
@@ -1536,6 +1723,7 @@ fn handle_connection(
                                     kind,
                                     number,
                                     session_id: session_id.clone(),
+                                    agent,
                                     title,
                                     created_at: now(),
                                 };
@@ -1623,6 +1811,24 @@ fn handle_connection(
                         conversations: &conversations,
                     },
                 )?;
+            }
+            Request::SetOpenWindows { socket, windows } => {
+                {
+                    let mut guard = state.lock().unwrap();
+                    guard.open_windows.insert(socket.clone(), windows.clone());
+                }
+                let change = Change::OpenWindows { socket, windows };
+                let _ = save_tx.send(Some(change));
+                reply(&mut writer, &json!({"ok": true}))?;
+            }
+            // The amux server subscribes before it asks, so its list comes back
+            // as an event on the same connection.
+            Request::ListOpenWindows { socket } => {
+                if let Some(subscription) = &_subscription {
+                    let _ = subscription
+                        .list_tx
+                        .send(Outgoing::OpenWindows { socket });
+                }
             }
             Request::AddProject { dir } => {
                 if dir.is_empty() {
@@ -1746,10 +1952,11 @@ fn handle_connection(
             }
             Request::Subscribe => {
                 if let Some(stream) = writer.take() {
-                    subscribe(stream, &state);
+                    let list_tx = subscribe(stream, &state);
                     _subscription = Some(Subscription {
                         state: Arc::clone(&state),
                         save_tx: save_tx.clone(),
+                        list_tx,
                     });
                 }
             }
@@ -1761,6 +1968,7 @@ fn handle_connection(
 struct Subscription {
     state: Arc<Mutex<State>>,
     save_tx: Sender<Option<Change>>,
+    list_tx: Sender<Outgoing>,
 }
 
 impl Drop for Subscription {
@@ -1775,8 +1983,16 @@ impl Drop for Subscription {
     }
 }
 
-fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) {
-    let (tx, rx) = mpsc::channel::<Change>();
+// What goes to one subscribed connection: a change for everyone, or the one
+// connection's open windows, which the others must not see.
+enum Outgoing {
+    Change(Change),
+    OpenWindows { socket: String },
+}
+
+fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) -> Sender<Outgoing> {
+    let (tx, rx) = mpsc::channel::<Outgoing>();
+    let state = Arc::clone(state);
     // Keep a snapshot in the subscriber thread so publishing a change only clones
     // the changed item instead of the whole list on the request thread.
     let (
@@ -1796,7 +2012,7 @@ fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) {
         let local_deferred = guard.deferred_cards.clone();
         let found = guard.candidates.clone();
         let usage = Arc::clone(&guard.usage);
-        guard.subscribers.push(tx);
+        guard.subscribers.push(tx.clone());
         guard.subscribed += 1;
         (
             local,
@@ -1850,7 +2066,23 @@ fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) {
         if !local_deferred.is_empty() && send_deferred(&mut stream, &local_deferred).is_err() {
             return;
         }
-        while let Ok(change) = rx.recv() {
+        while let Ok(message) = rx.recv() {
+            let change = match message {
+                Outgoing::Change(change) => change,
+                Outgoing::OpenWindows { socket } => {
+                    let windows = state
+                        .lock()
+                        .unwrap()
+                        .open_windows
+                        .get(&socket)
+                        .cloned()
+                        .unwrap_or_default();
+                    if send_open_windows(&mut stream, &socket, &windows).is_err() {
+                        break;
+                    }
+                    continue;
+                }
+            };
             match change {
                 Change::Todo(todo) => {
                     let project_id = todo.project_id;
@@ -1942,9 +2174,12 @@ fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) {
                         break;
                     }
                 }
+                // Saved only: a socket's list goes to that connection alone.
+                Change::OpenWindows { .. } => {}
             }
         }
     });
+    tx
 }
 
 fn send_projects(stream: &mut UnixStream, projects: &BTreeMap<i64, Project>) -> io::Result<()> {
@@ -2020,6 +2255,19 @@ fn send_conversations(
             conversations,
             project_id,
         },
+    };
+    send_json(stream, &event)
+}
+
+fn send_open_windows(
+    stream: &mut UnixStream,
+    socket: &str,
+    windows: &[OpenWindow],
+) -> io::Result<()> {
+    let event = OpenWindowsEvent {
+        event: "open_windows",
+        socket,
+        windows,
     };
     send_json(stream, &event)
 }
@@ -2156,7 +2404,40 @@ fn publish(state: &mut State, change: &Change) {
     }
     state
         .subscribers
-        .retain(|subscriber| subscriber.send(change.clone()).is_ok());
+        .retain(|subscriber| subscriber.send(Outgoing::Change(change.clone())).is_ok());
+}
+
+fn valid_date(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    if bytes
+        .iter()
+        .enumerate()
+        .any(|(i, c)| i != 4 && i != 7 && !c.is_ascii_digit())
+    {
+        return false;
+    }
+    let year: i32 = text[0..4].parse().unwrap();
+    let month: u32 = text[5..7].parse().unwrap();
+    let day: u32 = text[8..10].parse().unwrap();
+    if month < 1 || month > 12 || day < 1 {
+        return false;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        _ => {
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
+    };
+    day <= days
 }
 
 fn project_name(dir: &str) -> String {

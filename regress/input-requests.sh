@@ -189,6 +189,8 @@ try:
                     os.write(fd, b"Z")
                     wait_pane(b"Z", context)
 finally:
-    cleanup(pid)
+    # Close the pty first: nothing reads it during cleanup, so a client
+    # blocked writing a full pty would otherwise never exit.
     os.close(fd)
+    cleanup(pid)
 PY
