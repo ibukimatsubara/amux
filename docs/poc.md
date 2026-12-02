@@ -41,6 +41,7 @@ URL ごとに独立して送るので、1つが失敗しても、ほかの URL �
 amux                              # amux-todo と amux-github も一緒に起動する
 amux project add ~/Code/myrepo   # プロジェクトを登録すると、そのフォルダのセッションができる
 amux todo add "牛乳を買う"         # プロジェクトなしの TODO を足す（--project で指定もできる）
+amux todo due 12 2026-12-24       # TODO に期日を付ける（--clear で外す、add の --due でも付く）
 ```
 
 `amux` は、起動するたびにホームを開いて始まります。

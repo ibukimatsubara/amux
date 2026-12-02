@@ -163,7 +163,7 @@ screen | grep "カードのアイコン" | grep -q "Nerd Font" ||
 	fail "the card icons row does not show Nerd Font by default"
 
 # なし: the bare numbers as before.
-keys l j j j j j j j j Enter
+keys l j j j j j j j j j Enter
 wait_for '[ "$(jq_ "$CONF/settings.json" "j.get(\"card_icons\")")" = none ]' \
 	"Enter did not save card_icons none"
 wait_for 'screen | grep "カードのアイコン" | grep -q "なし"' \
@@ -186,7 +186,7 @@ start
 cards | grep -q "$ISSUE_ICON" && fail "なし was not kept across a restart"
 
 # Enter goes back to Nerd Font.
-keys , l j j j j j j j j Enter
+keys , l j j j j j j j j j Enter
 wait_for '[ "$(jq_ "$CONF/settings.json" "j.get(\"card_icons\")")" = nerd ]' \
 	"Enter after なし did not save card_icons nerd"
 keys Escape

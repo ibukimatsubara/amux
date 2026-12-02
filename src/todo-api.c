@@ -537,6 +537,8 @@ todo_api_add_todo(struct api_call *call, struct todo_project *p,
 		evbuffer_add(evb, "null", 4);
 	evbuffer_add(evb, ",\"title\":", 9);
 	api_string(evb, t->title);
+	evbuffer_add(evb, ",\"due\":", 7);
+	api_string(evb, t->due);
 	evbuffer_add_printf(evb, ",\"board\":{\"column\":\"todo\","
 	    "\"status\":\"%s\"},\"ai\":", status);
 	todo_api_add_ai(evb, wl == NULL ? NULL : wl->window);
@@ -568,6 +570,8 @@ todo_api_add_github(struct api_call *call, struct session *s,
 	todo_api_add_project(evb, p, 0);
 	evbuffer_add(evb, ",\"title\":", 9);
 	api_string(evb, gc->title);
+	evbuffer_add(evb, ",\"due\":", 7);
+	api_string(evb, gc->due);
 	evbuffer_add_printf(evb, ",\"board\":{\"column\":\"%s\",\"status\":",
 	    todo_api_columns[column]);
 	api_string(evb, status);
@@ -808,10 +812,16 @@ todo_api_todo_add(struct cmdq_item *item, struct api_call *call)
 {
 	struct todo_project	*p = NULL;
 	const char		*title = api_get(call, "TITLE");
+	const char		*due = api_get(call, "--due");
 	int64_t			 project_id = 0;
 
 	if (title == NULL || *title == '\0') {
 		api_error(item, call, "invalid_argument", "title is empty");
+		return;
+	}
+	if (due != NULL && !todo_date_valid(due)) {
+		api_error(item, call, "invalid_argument", "bad due date: %s",
+		    due);
 		return;
 	}
 	if (api_get(call, "--project") != NULL &&
@@ -824,10 +834,12 @@ todo_api_todo_add(struct cmdq_item *item, struct api_call *call)
 	}
 	if (p != NULL)
 		project_id = p->project_id;
-	todo_add(project_id, title);
+	todo_add_due(project_id, title, due);
 	if (call->as_json) {
 		evbuffer_add(call->json, "{\"id\":null,\"title\":", 19);
 		api_string(call->json, title);
+		evbuffer_add(call->json, ",\"due\":", 7);
+		api_string(call->json, due);
 		evbuffer_add(call->json, ",\"project\":", 11);
 		if (p != NULL)
 			todo_api_add_project(call->json, p, 1);
@@ -835,6 +847,59 @@ todo_api_todo_add(struct cmdq_item *item, struct api_call *call)
 			evbuffer_add(call->json, "null", 4);
 		evbuffer_add(call->json, "}", 1);
 	}
+}
+
+/* Set or clear a TODO's due date at once; amux-todo is told behind. */
+void
+todo_api_todo_due(struct cmdq_item *item, struct api_call *call)
+{
+	struct todo_project	*p, *found = NULL;
+	struct todo		*t, *todo = NULL;
+	const char		*value = api_get(call, "ID"), *date, *errstr;
+	int64_t			 id;
+
+	id = strtonum(value, 1, LLONG_MAX, &errstr);
+	if (errstr != NULL) {
+		api_error(item, call, "invalid_argument", "bad id: %s", value);
+		return;
+	}
+	date = api_get(call, "DATE");
+	if (date == NULL && api_get(call, "--clear") == NULL) {
+		api_error(item, call, "invalid_argument",
+		    "a date or --clear is needed");
+		return;
+	}
+	if (date != NULL && api_get(call, "--clear") != NULL) {
+		api_error(item, call, "invalid_argument",
+		    "a date and --clear cannot both be given");
+		return;
+	}
+	if (date != NULL && !todo_date_valid(date)) {
+		api_error(item, call, "invalid_argument", "bad due date: %s",
+		    date);
+		return;
+	}
+	RB_FOREACH(p, todo_projects, &todo_projects) {
+		if (p->name == NULL || p->dir == NULL) {
+			if (p->project_id != 0)
+				continue;
+		}
+		TAILQ_FOREACH(t, &p->todos, entry) {
+			if (t->id == id) {
+				found = p;
+				todo = t;
+				break;
+			}
+		}
+		if (todo != NULL)
+			break;
+	}
+	if (todo == NULL) {
+		api_error(item, call, "todo_not_found", "no TODO: %s", value);
+		return;
+	}
+	todo_set_due(id, date);
+	todo_api_add_todo(call, found, todo, 1);
 }
 
 void

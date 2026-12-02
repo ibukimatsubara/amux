@@ -42,6 +42,7 @@ enum todo_dialog_type {
 	TODO_DIALOG_ALL,
 	TODO_DIALOG_ACTION,
 	TODO_DIALOG_STATE,
+	TODO_DIALOG_DUE,
 	TODO_DIALOG_DEFER,
 	TODO_DIALOG_MOVE,
 	TODO_DIALOG_SNIPPET
@@ -113,6 +114,8 @@ static void	todo_dialog_open(struct client *, int);
 static void	todo_dialog_show(struct client *, struct todo_card *,
 		    int64_t, char *, char **, struct todo_dialog_row *, u_int,
 		    int);
+static void	todo_due_prompt(struct client *, struct todo_card *,
+		    int64_t);
 static char	*todo_snippet_settings(const struct todo_snippet *, int);
 static char	*todo_snippet_row(char *, const char *,
 		    const struct todo_snippet *, u_int);
@@ -483,6 +486,50 @@ todo_card_enter_conversation(struct client *c)
 	return (1);
 }
 
+/* A due date being typed for the TODO the dialog was opened on. */
+struct todo_due_prompt {
+	struct todo_card	 card;
+};
+
+static enum prompt_result
+todo_due_callback(struct client *c, void *data, const char *s,
+    __unused enum prompt_key_result key)
+{
+	struct todo_due_prompt	*dp = data;
+	char			*due;
+
+	if (s == NULL || (c->flags & CLIENT_DEAD))
+		return (PROMPT_CLOSE);
+	if (todo_date_input(s, &due) != 0) {
+		status_message_set(c, -1, 1, 0, 0, "%s", tr(MSG_DUE_INVALID));
+		return (PROMPT_CLOSE);
+	}
+	todo_set_due(dp->card.id, due);
+	free(due);
+	return (PROMPT_CLOSE);
+}
+
+static void
+todo_due_free(void *data)
+{
+	free(data);
+}
+
+static void
+todo_due_prompt(struct client *c, struct todo_card *card,
+    int64_t project_id)
+{
+	struct todo_due_prompt	*dp;
+	struct todo		*t;
+
+	dp = xmalloc(sizeof *dp);
+	dp->card = *card;
+	t = todo_find_todo(project_id, card->id);
+	status_prompt_set(c, NULL, tr(MSG_DUE_PROMPT),
+	    t == NULL ? NULL : t->due, todo_due_callback, todo_due_free, dp,
+	    0, PROMPT_TYPE_COMMAND);
+}
+
 /*
  * Run the chosen row on a later queue turn, as the menu key handling still
  * uses the window a conversation may replace. Only on the card the dialog
@@ -524,6 +571,9 @@ todo_dialog_run(struct cmdq_item *item, void *data)
 			break;
 		case TODO_DIALOG_STATE:
 			todo_set_card_state(c, row->name);
+			break;
+		case TODO_DIALOG_DUE:
+			todo_due_prompt(c, &card, project_id);
 			break;
 		case TODO_DIALOG_DEFER:
 			todo_set_deferred(c, row->deferred);
@@ -745,6 +795,8 @@ todo_dialog_open(struct client *c, int all)
 	if (card.kind == TODO_CARD_TODO) {
 		todo_dialog_add_row(&items, &rows, &n,
 		    xstrdup(tr(MSG_DIALOG_ACTIONS)), TODO_DIALOG_NONE);
+		todo_dialog_add_row(&items, &rows, &n,
+		    xstrdup(tr(MSG_DIALOG_SET_DUE)), TODO_DIALOG_DUE);
 	}
 	todo_dialog_add_row(&items, &rows, &n,
 	    xstrdup(todo_card_deferred(&card, project_id) ?

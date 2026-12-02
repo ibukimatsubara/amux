@@ -225,12 +225,30 @@ enum todo_message {
 	MSG_SCHEDULE_WEEKLY,
 	MSG_SCHEDULE_MONTHLY,
 	MSG_SCHEDULE_HOOK,
+	MSG_DIALOG_SET_DUE,
+	MSG_DUE_PROMPT,
+	MSG_DUE_INVALID,
+	MSG_SET_DATE,
+	MSG_DATE_MD,
+	MSG_DATE_RELATIVE,
+	MSG_DATE_ISO,
+	MSG_DUE_TODAY,
+	MSG_DUE_IN,
+	MSG_DUE_LATE,
 	MSG_COUNT
 };
 
 const char *tr(enum todo_message);
 
 const char *todo_display_title(const char *);
+
+int	todo_date_valid(const char *);
+
+char	*todo_date_display(const char *);
+
+int	todo_date_days(const char *, int *);
+
+int	todo_date_input(const char *, char **);
 
 struct todo_card {
 	enum todo_card_kind	 kind;
@@ -278,11 +296,19 @@ extern const char *todo_action_defaults[TODO_ACTION_COUNT][TODO_KEYS_MAX];
 #define TODO_OPEN_WINDOWS_RESUME \
 	"amux の再起動で中断されました。続きから作業を進めてください。"
 
+/* How a due date is shown on the cards. */
+enum todo_date_format {
+	TODO_DATE_MD,
+	TODO_DATE_RELATIVE,
+	TODO_DATE_ISO
+};
+
 /* TODO item. */
 struct todo {
 	int64_t			 id;
 	char			*title;
 	enum todo_status	 status;
+	char			*due;		/* YYYY-MM-DD, or NULL */
 	time_t			 updated_at;	/* when the status was last set */
 	int			 hidden;		/* a done TODO off the board */
 
@@ -450,6 +476,7 @@ struct todo_settings {
 	key_code	keys[TODO_ACTION_COUNT][TODO_KEYS_MAX];
 	u_int		width_percent;
 	u_int		title_lines;
+	enum todo_date_format date_format;
 	enum todo_card_icons card_icons;
 	enum todo_agent	agent;
 	char		*model;	/* the agent's model, NULL for its own */

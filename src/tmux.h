@@ -4501,6 +4501,7 @@ struct github_card {
 	char		*failed;
 	char		*head;
 	int64_t		 comments;
+	char		*due;
 };
 void		 github_start(void);
 void		 github_stop(void);
@@ -4582,6 +4583,8 @@ char		*todo_read_file(const char *);
 int		 todo_write_file(const char *, const char *);
 void		 todo_add_project(const char *);
 void		 todo_add(int64_t, const char *);
+void		 todo_add_due(int64_t, const char *, const char *);
+void		 todo_set_due(int64_t, const char *);
 void		 todo_cards_changed(int64_t, int);
 void		 todo_ai_state_changed(struct session *, struct window *,
 		     const char *);
@@ -4624,6 +4627,7 @@ void		 todo_api_project_add(struct cmdq_item *, struct api_call *);
 void		 todo_api_todo_list(struct cmdq_item *, struct api_call *);
 void		 todo_api_todo_show(struct cmdq_item *, struct api_call *);
 void		 todo_api_todo_add(struct cmdq_item *, struct api_call *);
+void		 todo_api_todo_due(struct cmdq_item *, struct api_call *);
 void		 todo_api_issue_list(struct cmdq_item *, struct api_call *);
 void		 todo_api_issue_show(struct cmdq_item *, struct api_call *);
 void		 todo_api_pr_list(struct cmdq_item *, struct api_call *);
