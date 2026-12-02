@@ -1429,11 +1429,13 @@ todo_card_context(struct session *s, struct todo_card *card)
 			if (card->kind == TODO_CARD_PR) {
 				xasprintf(&out, tr(MSG_AGENT_CONTEXT_PR), repo,
 				    (long long)card->id, gc.title, repo,
-				    (long long)card->id, dir);
+				    (long long)card->id, dir,
+				    (long long)card->id, repo);
 			} else {
 				xasprintf(&out, tr(MSG_AGENT_CONTEXT_ISSUE), repo,
 				    (long long)card->id, gc.title, repo,
-				    (long long)card->id, dir);
+				    (long long)card->id, dir,
+				    (long long)card->id, repo);
 			}
 		}
 	}
