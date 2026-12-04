@@ -51,9 +51,11 @@ export SHELL HOME
 cd "$HOME" || exit 1
 exec "$SHELL" -c "$command"
 EOF
-# A stand-in for Pi: it records where it ran and its arguments.
+# A stand-in for Pi: it records where it ran and its arguments. amux also
+# runs it with --list-models when it starts, which is not a conversation.
 cat >"$DIR/bin/pi" <<'EOF'
 #!/bin/sh
+[ "$1" = --list-models ] && exit 0
 dir=$(cd "$(dirname "$0")/.." && pwd -P)
 pwd -P >"$dir/pi-cwd"
 for a; do printf '%s\0' "$a"; done >"$dir/pi-args"

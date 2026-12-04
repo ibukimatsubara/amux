@@ -51,7 +51,8 @@ cd "$HOME" || exit 1
 exec "$SHELL" -c "$command"
 EOF
 # A stand-in for Claude Code: it records where and how it started, and runs
-# the hooks of each event typed into it from its --settings.
+# the hooks of each event typed into it from its --settings. As in Claude
+# Code, a hook has no controlling terminal and reads the event as JSON.
 cat >"$DIR/bin/claude" <<'EOF'
 #!/bin/sh
 dir=$(cd "$(dirname "$0")/.." && pwd -P)
@@ -61,15 +62,14 @@ printf '%s\n' "${AMUX_TODO_ID-unset}" >"$dir/claude-todo"
 for a; do printf '%s\0' "$a"; done >"$dir/claude-args"
 while IFS= read -r event; do
 	python3 -c '
-import json, sys
+import json, subprocess, sys
 args = open(sys.argv[1], "rb").read().decode().split("\0")[:-1]
 settings = json.loads(args[args.index("--settings") + 1])
 for group in settings.get("hooks", {}).get(sys.argv[2], []):
     for hook in group["hooks"]:
-        print(hook["command"])
-' "$dir/claude-args" "$event" | while IFS= read -r command; do
-		printf '{}' | sh -c "$command"
-	done
+        subprocess.run(hook["command"], shell=True, start_new_session=True,
+            input=b"{\"background_tasks\":[]}")
+' "$dir/claude-args" "$event"
 done
 EOF
 chmod +x "$DIR/bin/ssh" "$DIR/bin/claude"
@@ -179,8 +179,8 @@ done
 
 # The hooks report the state through the terminal, so the card follows it.
 w=$(newest)
-for step in "UserPromptSubmit working" "Notification waiting" \
-    "UserPromptSubmit working" "Stop replied"; do
+for step in "Stop replied" "UserPromptSubmit working" \
+    "Notification waiting" "Stop replied"; do
 	event=${step% *}
 	state=${step#* }
 	$AMUX send-keys -t "$w" "$event" Enter || fail "send-keys failed"
