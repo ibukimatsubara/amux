@@ -602,6 +602,57 @@ fn projects_are_added_once_per_folder_and_survive_restart() {
 }
 
 #[test]
+fn project_ssh_machine_is_sent_saved_and_cleared() {
+    let env = Env::new("projssh");
+    let dir = env.home.join("Code/remote");
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = dir.to_str().unwrap().to_string();
+    let id;
+    {
+        let mut server = env.start();
+        let mut c = server.connect();
+        let r = c.call(json!({"op": "add_project", "dir": dir}));
+        id = r["project"]["id"].as_i64().unwrap();
+        assert_eq!(r["project"]["ssh"], Value::Null, "a new project runs here: {r}");
+
+        let mut sub = server.connect();
+        sub.send(&json!({"op": "subscribe"}));
+        let ssh = json!({"host": "g5", "dir": "~/Code/remote"});
+        let r = c.call(json!({"op": "set_project_ssh", "project_id": id, "ssh": ssh}));
+        assert_eq!(r["ok"], true, "{r}");
+        let mut sent = false;
+        for _ in 0..10 {
+            let ev = sub.recv();
+            if ev["event"] == "projects" && ev["projects"][0]["ssh"] == ssh {
+                sent = true;
+                break;
+            }
+        }
+        assert!(sent, "subscribers are not told the project's machine");
+
+        let r = c.call(json!({"op": "set_project_ssh", "project_id": 999, "ssh": ssh}));
+        assert_eq!(r["ok"], false, "an unknown project is refused: {r}");
+        thread::sleep(Duration::from_millis(300));
+        server.kill();
+    }
+    {
+        let mut server = env.start();
+        let mut c = server.connect();
+        let l = c.call(json!({"op": "list_projects"}));
+        assert_eq!(l["projects"][0]["ssh"]["host"], "g5", "saved across restart: {l}");
+        assert_eq!(l["projects"][0]["ssh"]["dir"], "~/Code/remote", "{l}");
+
+        let r = c.call(json!({"op": "set_project_ssh", "project_id": id, "ssh": null}));
+        assert_eq!(r["ok"], true, "{r}");
+        thread::sleep(Duration::from_millis(300));
+        server.kill();
+    }
+    let server = env.start();
+    let l = server.connect().call(json!({"op": "list_projects"}));
+    assert_eq!(l["projects"][0]["ssh"], Value::Null, "cleared across restart: {l}");
+}
+
+#[test]
 fn subscriber_gets_the_project_list_and_its_changes() {
     let env = Env::new("projsub");
     let server = env.start();
