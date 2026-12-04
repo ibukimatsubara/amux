@@ -361,6 +361,8 @@ todo_settings_remove_callback(struct client *c, void *data, const char *s,
 static void
 todo_settings_remove(struct client *c);
 static void
+todo_settings_ssh_prompt(struct client *c, u_int index);
+static void
 todo_settings_change(struct client *c, struct todo_settings_row *row);
 static void
 todo_settings_snippet_prompt(struct client *c, u_int index, int add);
@@ -1141,8 +1143,14 @@ todo_settings_rows(u_int category, struct client *c,
 		for (i = 0; i < count; i++) {
 			dir = todo_short_dir(list[i]->dir == NULL ? "" :
 			    list[i]->dir);
-			xasprintf(&label, "%u  %s  %s", i + 1, list[i]->name,
-			    dir);
+			if (list[i]->ssh_host != NULL) {
+				xasprintf(&label, "%u  %s  %s  ssh %s:%s", i + 1,
+				    list[i]->name, dir, list[i]->ssh_host,
+				    list[i]->ssh_dir);
+			} else {
+				xasprintf(&label, "%u  %s  %s", i + 1,
+				    list[i]->name, dir);
+			}
 			free(dir);
 			todo_settings_add(&rows, &n, TODO_SETTINGS_PROJECT,
 			    label, NULL, i);
@@ -2263,6 +2271,54 @@ todo_settings_remove(struct client *c)
 }
 
 static enum prompt_result
+todo_settings_ssh_callback(struct client *c, void *data, const char *s,
+    __unused enum prompt_key_result key)
+{
+	struct todo_project	*p = data;
+	char			*host, *dir;
+
+	if ((c->flags & CLIENT_DEAD) || s == NULL)
+		return (PROMPT_CLOSE);
+	if (*s == '\0') {
+		todo_project_ssh_set(p, NULL, NULL);
+		todo_redraw(0, 1);
+		return (PROMPT_CLOSE);
+	}
+	if (!todo_project_ssh_split(s, &host, &dir)) {
+		todo_settings_message(tr(MSG_SET_SSH_INVALID));
+		return (PROMPT_CLOSE);
+	}
+	todo_project_ssh_set(p, host, dir);
+	free(host);
+	free(dir);
+	todo_redraw(0, 1);
+	return (PROMPT_CLOSE);
+}
+
+static void
+todo_settings_ssh_prompt(struct client *c, u_int index)
+{
+	struct todo_project	**list, *p;
+	char			*input;
+	u_int			 n;
+
+	n = todo_ordered_projects(&list);
+	if (index >= n) {
+		free(list);
+		return;
+	}
+	p = list[index];
+	free(list);
+	if (p->ssh_host != NULL)
+		xasprintf(&input, "%s:%s", p->ssh_host, p->ssh_dir);
+	else
+		input = xstrdup("");
+	status_prompt_set(c, NULL, tr(MSG_SET_SSH_PROMPT), input,
+	    todo_settings_ssh_callback, NULL, p, 0, PROMPT_TYPE_COMMAND);
+	free(input);
+}
+
+static enum prompt_result
 todo_settings_snippet_callback(struct client *c, void *data, const char *s,
     __unused enum prompt_key_result key)
 {
@@ -2854,9 +2910,11 @@ todo_settings_change(struct client *c, struct todo_settings_row *row)
 	case TODO_SETTINGS_SCHEDULE_PROMPT:
 		todo_schedule_edit(c, row->index, 0, 1);
 		break;
+	case TODO_SETTINGS_PROJECT:
+		todo_settings_ssh_prompt(c, row->index);
+		break;
 	case TODO_SETTINGS_HEADING:
 	case TODO_SETTINGS_SEPARATOR:
-	case TODO_SETTINGS_PROJECT:
 	case TODO_SETTINGS_KEY:
 		break;
 	}

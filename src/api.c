@@ -67,6 +67,13 @@ static const struct api_command api_commands[] = {
 	  "Add a folder as a project and open its session.", "Project",
 	  todo_api_project_add,
 	  { { "DIR", API_STRING, 1, "The project folder." } } },
+	{ "project ssh", "project ssh P [HOST:DIR | --clear]",
+	  "Run a project's card conversations and shells on another machine "
+	  "over ssh, in DIR there; --clear runs them here again.", "Project",
+	  todo_api_project_ssh,
+	  { { "P", API_STRING, 1, "The project (name or id)." },
+	    { "HOST:DIR", API_STRING, 0, "The machine and the folder there." },
+	    { "--clear", API_FLAG, 0, "Run on this machine again." } } },
 	{ "todo list", "todo list [--project P]", "List the TODO cards.",
 	  "TodoList", todo_api_todo_list, { API_PROJECT_FILTER } },
 	{ "todo show", "todo show ID",

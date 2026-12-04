@@ -62,10 +62,12 @@ static const char *todo_messages[MSG_COUNT][LANG_COUNT] = {
 					    "j/k 選ぶ  Enter 実行  Esc 閉じる" },
 	[MSG_KEYS_SETTINGS_LEFT]	= { "j/k category  l enter  Esc board",
 					    "j/k 分類  l 中へ  Esc 看板へ" },
-	[MSG_KEYS_SETTINGS_PROJECTS]	= { "j/k select  J/K reorder  "
-					    "d remove  h category  Esc board",
-					    "j/k 選ぶ  J/K 並べ替え  "
-					    "d 一覧から除く  h 分類へ  Esc 看板へ" },
+	[MSG_KEYS_SETTINGS_PROJECTS]	= { "j/k select  Enter machine  "
+					    "J/K reorder  d remove  h category  "
+					    "Esc board",
+					    "j/k 選ぶ  Enter マシン  J/K 並べ替え  "
+					    "d 一覧から除く  h 分類へ  "
+					    "Esc 看板へ" },
 	[MSG_KEYS_SETTINGS_ROWS]	= { "j/k select  Enter change  "
 					    "h category  Esc board",
 					    "j/k 選ぶ  Enter 変える  "
@@ -125,6 +127,12 @@ static const char *todo_messages[MSG_COUNT][LANG_COUNT] = {
 					    "conversations close too (y/n) ",
 					    "%s を一覧から外す？ 会話も"
 					    "閉じます (y/n) " },
+	[MSG_SET_SSH_PROMPT]		= { "Run on (host:folder, empty for this "
+					    "machine): ",
+					    "実行するマシン（ホスト:フォルダ、"
+					    "空ならこのマシン）: " },
+	[MSG_SET_SSH_INVALID]		= { "Enter the machine as host:folder",
+					    "ホスト:フォルダの形で入力してください" },
 	[MSG_SET_SNIPPET_PROMPT]	= { "Snippet: ", "スニペット: " },
 	[MSG_SET_SNIPPETS_EMPTY]	= { "No snippets yet. Press a to add one.",
 					    "スニペットはまだありません。a で追加します。" },

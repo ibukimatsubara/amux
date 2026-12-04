@@ -120,7 +120,8 @@ todo_project_update(struct json_node *project)
 	struct todo_project	*p;
 	struct session		*s;
 	struct todo_switch	*ts, *ts1;
-	const char		*name, *dir;
+	struct json_node	*ssh;
+	const char		*name, *dir, *host, *remote_dir;
 	char			*name_copy, *dir_copy;
 	int64_t			 id, position;
 	int			 archived;
@@ -141,6 +142,16 @@ todo_project_update(struct json_node *project)
 	p->name = name_copy;
 	free(p->dir);
 	p->dir = dir_copy;
+	free(p->ssh_host);
+	p->ssh_host = NULL;
+	free(p->ssh_dir);
+	p->ssh_dir = NULL;
+	if (json_find_object(project, "ssh", &ssh, NULL) == 0 &&
+	    json_find_string(ssh, "host", &host, NULL) == 0 &&
+	    json_find_string(ssh, "dir", &remote_dir, NULL) == 0) {
+		p->ssh_host = json_decode_string(host);
+		p->ssh_dir = json_decode_string(remote_dir);
+	}
 	p->position = position;
 	p->archived = archived;
 	if (archived) {
@@ -160,6 +171,47 @@ todo_project_update(struct json_node *project)
 			todo_switch_free(ts);
 		}
 	}
+}
+
+/* Split HOST:DIR at its first ':'; both parts must be non-empty. */
+int
+todo_project_ssh_split(const char *spec, char **hostp, char **dirp)
+{
+	const char	*colon;
+
+	if (spec == NULL || (colon = strchr(spec, ':')) == NULL ||
+	    colon == spec || colon[1] == '\0')
+		return (0);
+	*hostp = xstrndup(spec, colon - spec);
+	*dirp = xstrdup(colon + 1);
+	return (1);
+}
+
+/* Point a project at another machine, or at this one again when host and
+ * dir are NULL; amux-todo is told behind the caller. */
+void
+todo_project_ssh_set(struct todo_project *p, const char *host, const char *dir)
+{
+	char	*escaped_host, *escaped_dir;
+
+	free(p->ssh_host);
+	free(p->ssh_dir);
+	if (host == NULL || dir == NULL) {
+		p->ssh_host = NULL;
+		p->ssh_dir = NULL;
+		todo_send("{\"op\":\"set_project_ssh\",\"project_id\":%lld,"
+		    "\"ssh\":null}\n", (long long)p->project_id);
+		return;
+	}
+	p->ssh_host = xstrdup(host);
+	p->ssh_dir = xstrdup(dir);
+	escaped_host = todo_json_escape(p->ssh_host);
+	escaped_dir = todo_json_escape(p->ssh_dir);
+	todo_send("{\"op\":\"set_project_ssh\",\"project_id\":%lld,"
+	    "\"ssh\":{\"host\":\"%s\",\"dir\":\"%s\"}}\n",
+	    (long long)p->project_id, escaped_host, escaped_dir);
+	free(escaped_host);
+	free(escaped_dir);
 }
 
 struct session *

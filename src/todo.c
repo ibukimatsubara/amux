@@ -400,6 +400,8 @@ todo_clear(void)
 		free(p->home_cards);
 		free(p->name);
 		free(p->dir);
+		free(p->ssh_host);
+		free(p->ssh_dir);
 		free(p);
 	}
 }
@@ -415,6 +417,8 @@ todo_project_get(int64_t project_id)
 	p->project_id = project_id;
 	p->name = NULL;
 	p->dir = NULL;
+	p->ssh_host = NULL;
+	p->ssh_dir = NULL;
 	TAILQ_INIT(&p->todos);
 	TAILQ_INIT(&p->card_states);
 	TAILQ_INIT(&p->conversations);

@@ -142,6 +142,8 @@ enum todo_message {
 	MSG_SET_SCHEDULE_PROMPT,
 	MSG_SET_SCHEDULE_AGENT_SET,
 	MSG_SET_REMOVE_PROMPT,
+	MSG_SET_SSH_PROMPT,
+	MSG_SET_SSH_INVALID,
 	MSG_SET_SNIPPET_PROMPT,
 	MSG_SET_SNIPPETS_EMPTY,
 	MSG_SET_SNIPPETS_KEYS,
@@ -376,6 +378,8 @@ struct todo_project {
 	int64_t			 project_id;
 	char			*name;
 	char			*dir;
+	char			*ssh_host;
+	char			*ssh_dir;
 	struct todo_items	 todos;
 	struct todo_card_states	 card_states;
 	struct todo_conversations conversations;
@@ -655,6 +659,13 @@ struct session *todo_ensure_session(int64_t, const char *,
 		    const char *);
 
 void	todo_project_update(struct json_node *);
+
+/* Split HOST:DIR at its first ':'; both parts must be non-empty. */
+int	todo_project_ssh_split(const char *, char **, char **);
+
+/* Point a project at another machine, or at this one again when host and
+ * dir are NULL; amux-todo is told behind the caller. */
+void	todo_project_ssh_set(struct todo_project *, const char *, const char *);
 
 void	todo_usage_update(struct json_node *);
 

@@ -36,6 +36,7 @@ static char	*todo_amux_path(void);
 static char	*todo_hook_command(const char *, const char *);
 static char	*todo_claude_settings(const char *, int64_t,
 		    const struct todo_card *);
+static char	*todo_claude_remote_settings(void);
 static char	*todo_uuid(void);
 static char *
 todo_codex_hook_command(const char *state);
@@ -52,6 +53,7 @@ static void	todo_agy_hooks(struct client *);
 static char	*todo_agy_session_start(const char *);
 static void	todo_agy_hook_add(struct json_node *);
 static char	*todo_pi_extension(void);
+static char	*todo_pi_extension_text(void);
 static char	*todo_dsh_tui_patch(void);
 static int	todo_write_if_changed(const char *, const char *);
 static char *
@@ -62,6 +64,8 @@ static void
 todo_codex_option(char **option, const char *escaped);
 static char	*todo_helper_path(const char *);
 static void	todo_login_shell_argv(const char *, u_int *, char ***);
+static char	*todo_ssh_command(const char *, struct environ *, char **, u_int,
+		    int);
 static u_int	todo_claude_listed_models(const struct todo_model **);
 static u_int	todo_claude_efforts(const char *, const char ***);
 static u_int	todo_pi_efforts(const char *, const char ***);
@@ -774,6 +778,43 @@ todo_claude_settings(const char *amux, int64_t project_id,
 	return (settings);
 }
 
+/*
+ * Claude Code's settings when the conversation runs on another machine: there
+ * is no amux or amux-todo there, so the hooks only report the state through
+ * the terminal, which input.c turns into the card's state.
+ */
+static char *
+todo_claude_remote_settings(void)
+{
+	char	*working, *blocked, *stop, *settings, *command;
+
+	command = xstrdup("printf '\\033]7501;state=working:app=claude\\033"
+	    "\\\\' >/dev/tty");
+	working = todo_json_escape(command);
+	free(command);
+	command = xstrdup("printf '\\033]7501;state=blocked:app=claude\\033"
+	    "\\\\' >/dev/tty");
+	blocked = todo_json_escape(command);
+	free(command);
+	command = xstrdup("if grep -q '\"background_tasks\":\\['; then "
+	    "s=working; else s=done; fi; printf "
+	    "'\\033]7501;state=%s:app=claude\\033\\\\' \"$s\" >/dev/tty");
+	stop = todo_json_escape(command);
+	free(command);
+	xasprintf(&settings,
+	    "{\"hooks\":{"
+	    "\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\","
+	    "\"command\":\"%s\"}]}],"
+	    "\"Notification\":[{\"matcher\":\"permission_prompt\","
+	    "\"hooks\":[{\"type\":\"command\",\"command\":\"%s\"}]}],"
+	    "\"Stop\":[{\"hooks\":[{\"type\":\"command\","
+	    "\"command\":\"%s\"}]}]}}", working, blocked, stop);
+	free(working);
+	free(blocked);
+	free(stop);
+	return (settings);
+}
+
 /* A random (version 4) UUID, the session id Claude Code is started with. */
 static char *
 todo_uuid(void)
@@ -1086,20 +1127,13 @@ out:
 	free(dir);
 }
 
-/* The Pi extension that reports the agent's state as OSC 7501 and asks Pi's
- * own model to name a TODO made with A. */
+/* The Pi extension text that reports the agent's state as OSC 7501 and asks
+ * Pi's own model to name a TODO made with A. */
 static char *
-todo_pi_extension(void)
+todo_pi_extension_text(void)
 {
-	const char *home = find_home();
-	char	*dir, *path, *bin, *escaped, *extension;
+	char	*bin, *escaped, *extension;
 
-	if (home == NULL)
-		return (NULL);
-	xasprintf(&dir, "%s/.local/state/amux", home);
-	todo_make_dir(dir);
-	xasprintf(&path, "%s/pi-extension.ts", dir);
-	free(dir);
 	if ((bin = todo_helper_path("amux-todo")) == NULL)
 		bin = xstrdup("amux-todo");
 	escaped = todo_json_escape(bin);
@@ -1185,6 +1219,24 @@ todo_pi_extension(void)
 	    "\t});\n"
 	    "}\n", escaped, escaped);
 	free(escaped);
+	return (extension);
+}
+
+/* Write the Pi extension next to amux, and return its path. */
+static char *
+todo_pi_extension(void)
+{
+	const char *home = find_home();
+	char	*dir, *path, *extension;
+
+	if (home == NULL)
+		return (NULL);
+	if ((extension = todo_pi_extension_text()) == NULL)
+		return (NULL);
+	xasprintf(&dir, "%s/.local/state/amux", home);
+	todo_make_dir(dir);
+	xasprintf(&path, "%s/pi-extension.ts", dir);
+	free(dir);
 	(void)todo_write_if_changed(path, extension);
 	free(extension);
 	return (path);
@@ -1542,6 +1594,147 @@ todo_login_shell_argv(const char *shell, u_int *argc, char ***argv)
 	*argc = n;
 }
 
+/*
+ * Quote one string so the remote login shell (a POSIX shell or fish) and the
+ * sh that runs the script read it back unchanged. Runs of ordinary characters
+ * stay inside single quotes; ' and \ go outside as \' and \\, which fish
+ * reads the same way.
+ */
+static char *
+todo_ssh_quote(const char *s)
+{
+	struct evbuffer	*buffer;
+	char		*out;
+	size_t		 i, start, len = strlen(s);
+
+	buffer = evbuffer_new();
+	if (buffer == NULL)
+		fatalx("out of memory");
+	if (len == 0)
+		evbuffer_add(buffer, "''", 2);
+	for (i = 0; i < len; ) {
+		if (s[i] == '\'') {
+			evbuffer_add(buffer, "\\'", 2);
+			i++;
+		} else if (s[i] == '\\') {
+			evbuffer_add(buffer, "\\\\", 2);
+			i++;
+		} else {
+			for (start = i; i < len && s[i] != '\'' &&
+			    s[i] != '\\'; i++)
+				;
+			evbuffer_add(buffer, "'", 1);
+			evbuffer_add(buffer, s + start, i - start);
+			evbuffer_add(buffer, "'", 1);
+		}
+	}
+	out = xmemdup(EVBUFFER_DATA(buffer), EVBUFFER_LENGTH(buffer));
+	evbuffer_free(buffer);
+	return (out);
+}
+
+/* The remote login shell wrapper, mirroring todo_login_shell_argv. */
+static void
+todo_ssh_shell_case(struct evbuffer *script)
+{
+	struct evbuffer	*posix;
+	const char	*fish = NULL;
+	u_int		 i, nposix = 0;
+
+	posix = evbuffer_new();
+	if (posix == NULL)
+		fatalx("out of memory");
+	for (i = 0; i < nitems(todo_shell_forms); i++) {
+		if (todo_shell_forms[i].form == TODO_SHELL_FISH) {
+			fish = todo_shell_forms[i].name;
+			continue;
+		}
+		if (todo_shell_forms[i].form != TODO_SHELL_POSIX)
+			continue;
+		evbuffer_add_printf(posix, "%s%s", nposix == 0 ? "" : "|",
+		    todo_shell_forms[i].name);
+		nposix++;
+	}
+	evbuffer_add_printf(script, "case ${SHELL##*/} in ");
+	if (fish != NULL)
+		evbuffer_add_printf(script, "%s) exec \"$SHELL\" -lic "
+		    "'exec $argv' \"$@\";; ", fish);
+	evbuffer_add_printf(script, "%.*s) exec \"$SHELL\" -lic "
+	    "'exec \"$@\"' \"${SHELL##*/}\" \"$@\";; *) exec \"$@\";; "
+	    "esac", (int)EVBUFFER_LENGTH(posix), EVBUFFER_DATA(posix));
+	evbuffer_free(posix);
+}
+
+/*
+ * The script ssh runs on the other machine: go to the folder, carry the
+ * environment the window would have had, and run the agent there under its
+ * login shell, or a plain shell. Nothing runs on this machine.
+ */
+static char *
+todo_ssh_command(const char *dir, struct environ *env, char **argv, u_int argc,
+    int shell)
+{
+	struct evbuffer		*script, *buffer;
+	struct environ_entry	*entry;
+	const char		*cd_dir;
+	char			*quoted, *out;
+	u_int			 i;
+
+	script = evbuffer_new();
+	buffer = evbuffer_new();
+	if (script == NULL || buffer == NULL)
+		fatalx("out of memory");
+
+	/* ssh starts in the remote home, so "~/x" is relative to it. */
+	if (dir != NULL && strncmp(dir, "~/", 2) == 0)
+		cd_dir = dir + 2;
+	else if (dir != NULL && strcmp(dir, "~") != 0)
+		cd_dir = dir;
+	else
+		cd_dir = NULL;
+	if (cd_dir != NULL && *cd_dir != '\0') {
+		quoted = todo_ssh_quote(cd_dir);
+		evbuffer_add_printf(script, "cd %s || exit 1\n", quoted);
+		free(quoted);
+	}
+
+	/* sc.environ does not cross ssh, so it is set again there. */
+	for (entry = environ_first(env); entry != NULL;
+	    entry = environ_next(entry)) {
+		if (strcmp(entry->name, "AMUX_BIN") == 0)
+			continue;
+		quoted = todo_ssh_quote(entry->value == NULL ? "" :
+		    entry->value);
+		evbuffer_add_printf(script, "export %s=%s\n", entry->name,
+		    quoted);
+		free(quoted);
+	}
+
+	if (shell)
+		evbuffer_add_printf(script, "exec \"${SHELL:-/bin/sh}\" -l\n");
+	else {
+		evbuffer_add_printf(script, "set --");
+		for (i = 0; i < argc; i++) {
+			quoted = todo_ssh_quote(argv[i]);
+			evbuffer_add_printf(script, " %s", quoted);
+			free(quoted);
+		}
+		evbuffer_add_printf(script, "\n");
+		todo_ssh_shell_case(script);
+		evbuffer_add_printf(script, "\n");
+	}
+
+	out = xmemdup(EVBUFFER_DATA(script), EVBUFFER_LENGTH(script));
+	quoted = todo_ssh_quote(out);
+	free(out);
+	evbuffer_add_printf(buffer, "sh -c %s", quoted);
+	free(quoted);
+	out = xmemdup(EVBUFFER_DATA(buffer), EVBUFFER_LENGTH(buffer));
+	evbuffer_free(buffer);
+	evbuffer_free(script);
+	return (out);
+}
+
 static void
 todo_argv_add(char ***argv, u_int *argc, char *arg)
 {
@@ -1589,11 +1782,14 @@ todo_spawn_card_common(struct session *s, struct client *c,
 	char				*amux, *settings, *extension;
 	char				*cause = NULL, **argv = NULL;
 	char				*context = NULL, *escaped, *option;
-	char				*conversation = NULL;
+	char				*conversation = NULL, *command;
 	const char			*login_shell, *title;
 	u_int				 argc = 0;
+	int				 remote;
 
 	todo_project_id(s, &project_id);
+	p = todo_find_project(project_id);
+	remote = (p != NULL && p->ssh_host != NULL);
 	env = environ_create();
 	amux = todo_amux_path();
 	environ_set(env, "AMUX_BIN", 0, "%s", amux);
@@ -1619,7 +1815,8 @@ todo_spawn_card_common(struct session *s, struct client *c,
 		context = todo_card_context(s, card);
 		switch (agent) {
 		case TODO_AGENT_CLAUDE:
-			settings = todo_claude_settings(amux, project_id, card);
+			settings = remote ? todo_claude_remote_settings() :
+			    todo_claude_settings(amux, project_id, card);
 			if (resume != NULL)
 				conversation = xstrdup(resume);
 			else
@@ -1639,7 +1836,8 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			}
 			break;
 		case TODO_AGENT_CODEX:
-			todo_codex_hooks(c);
+			if (!remote)
+				todo_codex_hooks(c);
 			todo_argv_add(&argv, &argc, xstrdup("codex"));
 			if (resume != NULL) {
 				todo_argv_add(&argv, &argc, xstrdup("resume"));
@@ -1654,14 +1852,44 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			}
 			break;
 		case TODO_AGENT_PI:
-			todo_argv_add(&argv, &argc, xstrdup("pi"));
+			if (!remote) {
+				todo_argv_add(&argv, &argc, xstrdup("pi"));
+				if (resume != NULL) {
+					todo_argv_add(&argv, &argc,
+					    xstrdup("--session"));
+					todo_argv_add(&argv, &argc,
+					    xstrdup(resume));
+				}
+				if ((extension = todo_pi_extension()) != NULL) {
+					todo_argv_add(&argv, &argc,
+					    xstrdup("-e"));
+					todo_argv_add(&argv, &argc, extension);
+				}
+				if (context != NULL) {
+					todo_argv_add(&argv, &argc,
+					    xstrdup("--append-system-prompt"));
+					todo_argv_add(&argv, &argc,
+					    xstrdup(context));
+				}
+				break;
+			}
+			/* The extension is written on that machine, so a small
+			 * sh writes it there before pi reads it. */
+			if ((extension = todo_pi_extension_text()) != NULL) {
+				todo_argv_add(&argv, &argc, xstrdup("sh"));
+				todo_argv_add(&argv, &argc, xstrdup("-c"));
+				todo_argv_add(&argv, &argc, xstrdup(
+				    "d=$HOME/.local/state/amux; mkdir -p \"$d\""
+				    " && printf %s \"$1\" >\"$d/pi-extension.ts\""
+				    " || exit 1; shift; exec pi -e "
+				    "\"$d/pi-extension.ts\" \"$@\""));
+				todo_argv_add(&argv, &argc, xstrdup("sh"));
+				todo_argv_add(&argv, &argc, extension);
+			} else
+				todo_argv_add(&argv, &argc, xstrdup("pi"));
 			if (resume != NULL) {
 				todo_argv_add(&argv, &argc, xstrdup("--session"));
 				todo_argv_add(&argv, &argc, xstrdup(resume));
-			}
-			if ((extension = todo_pi_extension()) != NULL) {
-				todo_argv_add(&argv, &argc, xstrdup("-e"));
-				todo_argv_add(&argv, &argc, extension);
 			}
 			if (context != NULL) {
 				todo_argv_add(&argv, &argc,
@@ -1671,7 +1899,8 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			break;
 		case TODO_AGENT_DSH_TUI:
 			todo_argv_add(&argv, &argc, xstrdup("dsh-tui"));
-			if ((extension = todo_dsh_tui_patch()) != NULL) {
+			if (!remote &&
+			    (extension = todo_dsh_tui_patch()) != NULL) {
 				todo_argv_add(&argv, &argc, xstrdup("--patch"));
 				todo_argv_add(&argv, &argc, extension);
 			}
@@ -1685,8 +1914,9 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			}
 			break;
 		case TODO_AGENT_AGY:
-			todo_agy_hooks(c);
-			if (context != NULL) {
+			if (!remote)
+				todo_agy_hooks(c);
+			if (context != NULL && !remote) {
 				escaped = todo_agy_session_start(context);
 				environ_set(env, "AMUX_AGY_SESSION_START", 0,
 				    "%s", escaped);
@@ -1717,7 +1947,16 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			todo_argv_add(&argv, &argc, xstrdup(prompt));
 		}
 	}
-	if (!shell && argc != 0) {
+	if (remote) {
+		command = todo_ssh_command(p->ssh_dir, env, argv, argc, shell);
+		cmd_free_argv(argc, argv);
+		argv = xcalloc(4, sizeof *argv);
+		argv[0] = xstrdup("ssh");
+		argv[1] = xstrdup("-t");
+		argv[2] = xstrdup(p->ssh_host);
+		argv[3] = command;
+		argc = 4;
+	} else if (!shell && argc != 0) {
 		login_shell = options_get_string(s->options, "default-shell");
 		if (!checkshell(login_shell))
 			login_shell = _PATH_BSHELL;
