@@ -1365,7 +1365,7 @@ todo_header(void)
 {
 	char	*out;
 
-	xasprintf(&out, "#[fg=%s]amux v0.1.0#[default]",
+	xasprintf(&out, "#[fg=%s]amux v" AMUX_VERSION "#[default]",
 	    todo_colour(TODO_ROLE_TEXT_DIM));
 	return (out);
 }
