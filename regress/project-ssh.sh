@@ -37,12 +37,16 @@ SOCKET=$DIR/amux-$(id -u)/todo.sock
 AMUX="$TEST_TMUX -Lproject-ssh -f/dev/null"
 TODO_PID=
 
-# A stand-in for ssh: it records its arguments and runs the command as sshd
-# would, with the login shell named in remote-shell and $DIR/remote as HOME.
+# A stand-in for ssh: it records its arguments and the -o options it reads
+# with getopts, as ssh does, and runs the command as sshd would, with the
+# login shell named in remote-shell and $DIR/remote as HOME.
 cat >"$DIR/bin/ssh" <<'EOF'
 #!/bin/sh
 dir=$(cd "$(dirname "$0")/.." && pwd -P)
 for a; do printf '%s\0' "$a"; done >"$dir/ssh-args"
+while getopts to: opt; do
+	[ "$opt" = o ] && printf '%s\n' "$OPTARG" >>"$dir/ssh-options"
+done
 eval "command=\${$#}"
 SHELL=$(cat "$dir/remote-shell")
 HOME=$dir/remote
@@ -190,6 +194,17 @@ for step in "Stop replied" "UserPromptSubmit working" \
 	wait_for '[ "$($AMUX show -wv -t "$w" @ai_state 2>/dev/null)" = $state ]' \
 	    "$event did not make the card $state"
 done
+
+# A machine that looks like an ssh option is still only a machine name, as an
+# agent may set it through MCP.
+$AMUX project ssh proj "-oProxyCommand=touch $DIR/pwned:~/my work" ||
+	fail "project ssh failed"
+rm -f "$DIR"/ssh-options "$DIR"/claude-*
+printf 'x' | $AMUX session start --project proj --about todo:$TODO_ID \
+    --message-stdin --json >/dev/null || fail "session start failed"
+wait_for '[ -f "$DIR/claude-args" ]' "Claude Code did not start"
+[ -f "$DIR/ssh-options" ] &&
+	fail "ssh read the machine as the option $(cat "$DIR/ssh-options")"
 
 # Cleared, the next conversation starts here again.
 $AMUX project ssh proj --clear || fail "project ssh --clear failed"
