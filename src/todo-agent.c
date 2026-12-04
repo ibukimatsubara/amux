@@ -1943,12 +1943,13 @@ todo_spawn_card_common(struct session *s, struct client *c,
 	if (remote) {
 		command = todo_ssh_command(p->ssh_dir, env, argv, argc, shell);
 		cmd_free_argv(argc, argv);
-		argv = xcalloc(4, sizeof *argv);
+		argv = xcalloc(5, sizeof *argv);
 		argv[0] = xstrdup("ssh");
 		argv[1] = xstrdup("-t");
-		argv[2] = xstrdup(p->ssh_host);
-		argv[3] = command;
-		argc = 4;
+		argv[2] = xstrdup("--");
+		argv[3] = xstrdup(p->ssh_host);
+		argv[4] = command;
+		argc = 5;
 	} else if (!shell && argc != 0) {
 		login_shell = options_get_string(s->options, "default-shell");
 		if (!checkshell(login_shell))
