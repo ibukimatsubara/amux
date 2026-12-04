@@ -62,10 +62,10 @@ static const char *todo_messages[MSG_COUNT][LANG_COUNT] = {
 					    "j/k 選ぶ  Enter 実行  Esc 閉じる" },
 	[MSG_KEYS_SETTINGS_LEFT]	= { "j/k category  l enter  Esc board",
 					    "j/k 分類  l 中へ  Esc 看板へ" },
-	[MSG_KEYS_SETTINGS_PROJECTS]	= { "j/k select  Enter machine  "
+	[MSG_KEYS_SETTINGS_PROJECTS]	= { "j/k select  Enter ssh  "
 					    "J/K reorder  d remove  h category  "
 					    "Esc board",
-					    "j/k 選ぶ  Enter マシン  J/K 並べ替え  "
+					    "j/k 選ぶ  Enter SSH先  J/K 並べ替え  "
 					    "d 一覧から除く  h 分類へ  "
 					    "Esc 看板へ" },
 	[MSG_KEYS_SETTINGS_ROWS]	= { "j/k select  Enter change  "

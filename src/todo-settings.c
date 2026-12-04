@@ -2274,10 +2274,12 @@ static enum prompt_result
 todo_settings_ssh_callback(struct client *c, void *data, const char *s,
     __unused enum prompt_key_result key)
 {
-	struct todo_project	*p = data;
+	int64_t			*project_id = data;
+	struct todo_project	*p;
 	char			*host, *dir;
 
-	if ((c->flags & CLIENT_DEAD) || s == NULL)
+	if ((c->flags & CLIENT_DEAD) || s == NULL ||
+	    (p = todo_find_project(*project_id)) == NULL)
 		return (PROMPT_CLOSE);
 	if (*s == '\0') {
 		todo_project_ssh_set(p, NULL, NULL);
@@ -2299,6 +2301,7 @@ static void
 todo_settings_ssh_prompt(struct client *c, u_int index)
 {
 	struct todo_project	**list, *p;
+	int64_t			*project_id;
 	char			*input;
 	u_int			 n;
 
@@ -2308,14 +2311,17 @@ todo_settings_ssh_prompt(struct client *c, u_int index)
 		return;
 	}
 	p = list[index];
-	free(list);
+	project_id = xmalloc(sizeof *project_id);
+	*project_id = p->project_id;
 	if (p->ssh_host != NULL)
 		xasprintf(&input, "%s:%s", p->ssh_host, p->ssh_dir);
 	else
 		input = xstrdup("");
 	status_prompt_set(c, NULL, tr(MSG_SET_SSH_PROMPT), input,
-	    todo_settings_ssh_callback, NULL, p, 0, PROMPT_TYPE_COMMAND);
+	    todo_settings_ssh_callback, free, project_id, 0,
+	    PROMPT_TYPE_COMMAND);
 	free(input);
+	free(list);
 }
 
 static enum prompt_result

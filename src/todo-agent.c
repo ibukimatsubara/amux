@@ -789,16 +789,17 @@ todo_claude_remote_settings(void)
 	char	*working, *blocked, *stop, *settings, *command;
 
 	command = xstrdup("printf '\\033]7501;state=working:app=claude\\033"
-	    "\\\\' >/dev/tty");
+	    "\\\\' >\"$AMUX_TTY\"");
 	working = todo_json_escape(command);
 	free(command);
 	command = xstrdup("printf '\\033]7501;state=blocked:app=claude\\033"
-	    "\\\\' >/dev/tty");
+	    "\\\\' >\"$AMUX_TTY\"");
 	blocked = todo_json_escape(command);
 	free(command);
-	command = xstrdup("if grep -q '\"background_tasks\":\\['; then "
+	command = xstrdup("if grep -q '\"background_tasks\":\\[{'; then "
 	    "s=working; else s=done; fi; printf "
-	    "'\\033]7501;state=%s:app=claude\\033\\\\' \"$s\" >/dev/tty");
+	    "'\\033]7501;state=%s:app=claude\\033\\\\' \"$s\" "
+	    ">\"$AMUX_TTY\"");
 	stop = todo_json_escape(command);
 	free(command);
 	xasprintf(&settings,
@@ -1713,6 +1714,10 @@ todo_ssh_command(const char *dir, struct environ *env, char **argv, u_int argc,
 	if (shell)
 		evbuffer_add_printf(script, "exec \"${SHELL:-/bin/sh}\" -l\n");
 	else {
+		/* A hook has no controlling terminal, so it reports to the
+		 * pty this script runs on. */
+		evbuffer_add_printf(script,
+		    "AMUX_TTY=$(tty) && export AMUX_TTY\n");
 		evbuffer_add_printf(script, "set --");
 		for (i = 0; i < argc; i++) {
 			quoted = todo_ssh_quote(argv[i]);
@@ -1852,30 +1857,10 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			}
 			break;
 		case TODO_AGENT_PI:
-			if (!remote) {
-				todo_argv_add(&argv, &argc, xstrdup("pi"));
-				if (resume != NULL) {
-					todo_argv_add(&argv, &argc,
-					    xstrdup("--session"));
-					todo_argv_add(&argv, &argc,
-					    xstrdup(resume));
-				}
-				if ((extension = todo_pi_extension()) != NULL) {
-					todo_argv_add(&argv, &argc,
-					    xstrdup("-e"));
-					todo_argv_add(&argv, &argc, extension);
-				}
-				if (context != NULL) {
-					todo_argv_add(&argv, &argc,
-					    xstrdup("--append-system-prompt"));
-					todo_argv_add(&argv, &argc,
-					    xstrdup(context));
-				}
-				break;
-			}
 			/* The extension is written on that machine, so a small
 			 * sh writes it there before pi reads it. */
-			if ((extension = todo_pi_extension_text()) != NULL) {
+			if (remote &&
+			    (extension = todo_pi_extension_text()) != NULL) {
 				todo_argv_add(&argv, &argc, xstrdup("sh"));
 				todo_argv_add(&argv, &argc, xstrdup("-c"));
 				todo_argv_add(&argv, &argc, xstrdup(
@@ -1890,6 +1875,11 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			if (resume != NULL) {
 				todo_argv_add(&argv, &argc, xstrdup("--session"));
 				todo_argv_add(&argv, &argc, xstrdup(resume));
+			}
+			if (!remote &&
+			    (extension = todo_pi_extension()) != NULL) {
+				todo_argv_add(&argv, &argc, xstrdup("-e"));
+				todo_argv_add(&argv, &argc, extension);
 			}
 			if (context != NULL) {
 				todo_argv_add(&argv, &argc,

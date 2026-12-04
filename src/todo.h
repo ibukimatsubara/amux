@@ -660,11 +660,8 @@ struct session *todo_ensure_session(int64_t, const char *,
 
 void	todo_project_update(struct json_node *);
 
-/* Split HOST:DIR at its first ':'; both parts must be non-empty. */
 int	todo_project_ssh_split(const char *, char **, char **);
 
-/* Point a project at another machine, or at this one again when host and
- * dir are NULL; amux-todo is told behind the caller. */
 void	todo_project_ssh_set(struct todo_project *, const char *, const char *);
 
 void	todo_usage_update(struct json_node *);
