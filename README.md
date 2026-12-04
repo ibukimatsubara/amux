@@ -227,6 +227,9 @@ New conversations and shells on that project's cards then open with
 - Cards show the state (working, waiting for you, replied) of Claude Code and
   Pi running there. Codex, agy and dsh-tui start there, but their cards show
   no state.
+- Conversations there are not recorded on this machine: once closed, they do
+  not appear under the card's past conversations, and a TODO added with `A`
+  keeps its placeholder name.
 
 ## Settings and data
 
