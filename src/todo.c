@@ -3081,7 +3081,8 @@ todo_window_closed(__unused const char *name, struct event_payload *ep,
 	if ((w = event_payload_get_window(ep, "window")) == NULL ||
 	    !todo_window_card(w, &card) || card.kind != TODO_CARD_TODO ||
 	    options_get_only(w->options, "@card_agent") == NULL ||
-	    options_get_only(w->options, "@ai_state") != NULL)
+	    options_get_only(w->options, "@ai_state") != NULL ||
+	    options_get_only(w->options, "@card_ssh") != NULL)
 		return;
 	todo_send("{\"op\":\"discard_waiting\",\"id\":%lld}\n",
 	    (long long)card.id);

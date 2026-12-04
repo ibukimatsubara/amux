@@ -2318,7 +2318,7 @@ todo_settings_ssh_prompt(struct client *c, u_int index)
 	else
 		input = xstrdup("");
 	status_prompt_set(c, NULL, tr(MSG_SET_SSH_PROMPT), input,
-	    todo_settings_ssh_callback, free, project_id, 0,
+	    todo_settings_ssh_callback, free, project_id, PROMPT_NOFORMAT,
 	    PROMPT_TYPE_COMMAND);
 	free(input);
 	free(list);

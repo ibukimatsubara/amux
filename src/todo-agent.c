@@ -1462,7 +1462,10 @@ todo_card_context(struct session *s, struct todo_card *card)
 		return (NULL);
 	if ((p = todo_find_project(project_id)) == NULL || p->dir == NULL)
 		return (NULL);
-	dir = todo_short_dir(p->dir);
+	if (p->ssh_host != NULL)
+		dir = xstrdup(p->ssh_dir);
+	else
+		dir = todo_short_dir(p->dir);
 	out = NULL;
 	if (card->kind == TODO_CARD_TODO) {
 		title = todo_todo_title(project_id, card->id);
@@ -1984,6 +1987,9 @@ todo_spawn_card_common(struct session *s, struct client *c,
 	    wl->window->active->id);
 	options_set_string(wl->window->options, "@card_project", 0, "%lld",
 	    (long long)project_id);
+	if (remote)
+		options_set_string(wl->window->options, "@card_ssh", 0, "%s",
+		    p->ssh_host);
 	if (shell)
 		options_set_string(wl->window->options, "@card_shell", 0, "1");
 	else {
