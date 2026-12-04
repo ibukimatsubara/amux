@@ -194,6 +194,34 @@ wait_for '[ -s "$DIR/shell-cwd" ]' "the shell does not run commands"
 keys C-]
 wait_for 'board' "C-] does not go back to the board"
 
+# A TODO from A whose conversation ran there stays when it closes: amux
+# cannot see there whether a message was sent.
+keys A
+wait_for '[ "$($INNER list-windows -t proj -F "#{@card_agent}" | grep -c pi)" = 2 ]' \
+    "A did not start a conversation"
+keys C-d
+wait_for '[ "$($INNER list-windows -t proj -F "#{@card_agent}" | grep -c pi)" = 1 ]' \
+    "the conversation from A did not close"
+sleep 0.5
+$INNER todo list --json | grep -q "指示待ち" ||
+	fail "the TODO from A was removed when its conversation there closed"
+keys C-]
+wait_for 'board' "C-] does not go back to the board"
+
+# The prompt shows the saved machine as it is, not as a format.
+$INNER project ssh proj "fakehost:/srv/%Y-#{session_name}" ||
+	fail "project ssh failed"
+keys ,
+wait_for 'screen | grep -q "既定のエージェント"' "the settings screen did not open"
+keys j l Enter
+wait_for 'screen | grep -q "ホスト:フォルダ"' "Enter on a project does not ask again"
+keys Enter
+sleep 0.5
+[ "$(project_ssh)" = "fakehost /srv/%Y-#{session_name}" ] ||
+	fail "opening and keeping the machine saved $(project_ssh)"
+keys Escape
+wait_for 'board' "Escape does not go back to the board"
+
 # An empty answer runs the project here again.
 keys ,
 wait_for 'screen | grep -q "既定のエージェント"' "the settings screen did not open"

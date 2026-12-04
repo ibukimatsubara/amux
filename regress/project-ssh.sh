@@ -173,8 +173,11 @@ import sys
 args = open(sys.argv[2], "rb").read().decode().split("\0")[:-1]
 if args[-1] != sys.argv[1]:
     sys.exit("the message is %r, not %r" % (args[-1], sys.argv[1]))
+context = args[args.index("--append-system-prompt") + 1]
+if "~/my work" not in context:
+    sys.exit("the context names %r, not the folder there" % context)
 EOF
-		fail "$sh: the message did not reach Claude Code as it was"
+		fail "$sh: the message or the folder did not reach Claude Code as they were"
 done
 
 # The hooks report the state through the terminal, so the card follows it.
