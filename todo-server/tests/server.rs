@@ -1343,7 +1343,8 @@ fn fake_agent(env: &Env, name: &str, answer: &str) -> String {
     format!("{}:/bin:/usr/bin", bin.display())
 }
 
-// The server runs the agent's one-shot call, so the stand-in is on its PATH.
+// A server started from the same shell as the agents: the stand-in is on its
+// PATH too.
 fn start_with_path(env: &Env, path: &str) -> Server {
     start_with_vars(env, path, &[])
 }
