@@ -223,13 +223,20 @@ New conversations and shells on that project's cards then open with
 - The board and the GitHub import still run here, from the project folder on
   this machine, so keep the repository in both places.
 - Install the agents on that machine, and make sure `ssh host` logs in
-  (a password prompt shows in the card's pane).
+  (a password prompt shows in the card's pane). If ssh cannot connect, the
+  card's window closes at once; run `ssh host` in a terminal to see why.
+- The login shell there must be a POSIX shell (sh, bash, zsh and so on) or
+  fish.
 - Cards show the state (working, waiting for you, replied) of Claude Code and
   Pi running there. Codex, agy and dsh-tui start there, but their cards show
   no state.
 - Conversations there are not recorded on this machine: once closed, they do
   not appear under the card's past conversations, and a TODO added with `A`
   keeps its placeholder name.
+- Pi's amux extension is written to `~/.local/state/amux/pi-extension.ts` on
+  that machine before Pi starts.
+- Changing the machine leaves open windows where they are. A conversation
+  started on the previous machine cannot be resumed on the new one.
 
 ## Settings and data
 
