@@ -61,6 +61,12 @@ struct Todo {
     updated_at: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Ssh {
+    host: String,
+    dir: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 struct Project {
     id: i64,
@@ -68,6 +74,7 @@ struct Project {
     dir: String,
     position: i64,
     archived: bool,
+    ssh: Option<Ssh>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -269,6 +276,7 @@ enum Request {
     ListProjects,
     SetProjectOrder { project_ids: Vec<i64> },
     ArchiveProject { project_id: i64 },
+    SetProjectSsh { project_id: i64, ssh: Option<Ssh> },
     SetCardState {
         project_id: i64,
         kind: CardKind,
@@ -814,7 +822,9 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
             name TEXT NOT NULL,
             dir TEXT NOT NULL UNIQUE,
             position INTEGER NOT NULL DEFAULT 0,
-            archived INTEGER NOT NULL DEFAULT 0
+            archived INTEGER NOT NULL DEFAULT 0,
+            ssh_host TEXT,
+            ssh_dir TEXT
         );
         CREATE TABLE IF NOT EXISTS card_states (
             project_id INTEGER NOT NULL,
@@ -976,6 +986,8 @@ fn add_project_columns(conn: &Connection) -> rusqlite::Result<()> {
     for (column, definition) in [
         ("position", "position INTEGER NOT NULL DEFAULT 0"),
         ("archived", "archived INTEGER NOT NULL DEFAULT 0"),
+        ("ssh_host", "ssh_host TEXT"),
+        ("ssh_dir", "ssh_dir TEXT"),
     ] {
         if !columns.iter().any(|c| c == column) {
             conn.execute_batch(&format!("ALTER TABLE projects ADD COLUMN {definition}"))?;
@@ -1002,15 +1014,22 @@ fn add_conversation_columns(conn: &Connection) -> rusqlite::Result<()> {
 fn load_projects(conn: &Connection) -> rusqlite::Result<(BTreeMap<i64, Project>, i64)> {
     let mut projects = BTreeMap::new();
     let mut max_project_id = 0;
-    let mut stmt =
-        conn.prepare("SELECT id, name, dir, position, archived FROM projects ORDER BY id")?;
+    let mut stmt = conn.prepare(
+        "SELECT id, name, dir, position, archived, ssh_host, ssh_dir
+         FROM projects ORDER BY id",
+    )?;
     let rows = stmt.query_map([], |row| {
+        let ssh = match (row.get::<_, Option<String>>(5)?, row.get::<_, Option<String>>(6)?) {
+            (Some(host), Some(dir)) => Some(Ssh { host, dir }),
+            _ => None,
+        };
         Ok(Project {
             id: row.get(0)?,
             name: row.get(1)?,
             dir: row.get(2)?,
             position: row.get(3)?,
             archived: row.get(4)?,
+            ssh,
         })
     })?;
     for row in rows {
@@ -1271,20 +1290,29 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
                 }
             }
             Change::Project(project) => {
+                let (ssh_host, ssh_dir) = match &project.ssh {
+                    Some(ssh) => (Some(&ssh.host), Some(&ssh.dir)),
+                    None => (None, None),
+                };
                 tx.execute(
-                    "INSERT INTO projects (id, name, dir, position, archived)
-                     VALUES (?1, ?2, ?3, ?4, ?5)
+                    "INSERT INTO projects
+                        (id, name, dir, position, archived, ssh_host, ssh_dir)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                      ON CONFLICT(id) DO UPDATE SET
                         name = excluded.name,
                         dir = excluded.dir,
                         position = excluded.position,
-                        archived = excluded.archived",
+                        archived = excluded.archived,
+                        ssh_host = excluded.ssh_host,
+                        ssh_dir = excluded.ssh_dir",
                     params![
                         project.id,
                         &project.name,
                         &project.dir,
                         project.position,
-                        project.archived
+                        project.archived,
+                        ssh_host,
+                        ssh_dir
                     ],
                 )?;
             }
@@ -1875,6 +1903,7 @@ fn handle_connection(
                                 dir,
                                 position: last,
                                 archived: false,
+                                ssh: None,
                             };
                             guard.next_project_id += 1;
                             guard.projects.insert(project.id, project.clone());
@@ -1932,6 +1961,32 @@ fn handle_connection(
                                 let project = project.clone();
                                 changed(&mut guard, &save_tx, &project);
                             }
+                            true
+                        }
+                        None => false,
+                    }
+                };
+                if found {
+                    reply(&mut writer, &json!({"ok": true}))?;
+                } else {
+                    let error = format!("project {project_id} not found");
+                    reply(
+                        &mut writer,
+                        &ErrorResponse {
+                            ok: false,
+                            error: &error,
+                        },
+                    )?;
+                }
+            }
+            Request::SetProjectSsh { project_id, ssh } => {
+                let found = {
+                    let mut guard = state.lock().unwrap();
+                    match guard.projects.get_mut(&project_id) {
+                        Some(project) => {
+                            project.ssh = ssh;
+                            let project = project.clone();
+                            changed(&mut guard, &save_tx, &project);
                             true
                         }
                         None => false,
