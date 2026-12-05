@@ -263,6 +263,7 @@ enum Request {
         prompt: String,
         #[serde(default)]
         title: String,
+        env: BTreeMap<String, String>,
     },
     DiscardWaiting { id: i64 },
     AddProject { dir: String },
@@ -622,7 +623,8 @@ fn usage() -> ! {
 
 // The UserPromptSubmit hook of a card's conversation: the first prompt of a
 // TODO asks the server to name it. Nothing is printed because the agent adds a
-// hook's output to the prompt.
+// hook's output to the prompt. The hook sends its own environment for the
+// naming call (see agent_title).
 fn name_todo(id: i64, agent: &str) -> i32 {
     let hook: NameTodoHook = match serde_json::from_reader(io::stdin().lock()) {
         Ok(hook) => hook,
@@ -631,9 +633,12 @@ fn name_todo(id: i64, agent: &str) -> i32 {
             return 1;
         }
     };
+    let env: BTreeMap<String, String> = env::vars_os()
+        .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
+        .collect();
     run_client(
         json!({"op": "name_waiting", "id": id, "agent": agent,
-            "prompt": hook.prompt, "title": hook.title}),
+            "prompt": hook.prompt, "title": hook.title, "env": env}),
         false,
     )
 }
@@ -1376,6 +1381,7 @@ fn handle_connection(
                 agent,
                 prompt,
                 title,
+                env,
             } => {
                 let spawn = {
                     let mut guard = state.lock().unwrap();
@@ -1393,7 +1399,7 @@ fn handle_connection(
                     let state = Arc::clone(&state);
                     let save_tx = save_tx.clone();
                     thread::spawn(move || {
-                        name_waiting(state, save_tx, id, agent, prompt, title)
+                        name_waiting(state, save_tx, id, agent, prompt, title, env)
                     });
                 }
             }
@@ -2287,7 +2293,11 @@ fn first_title_line(text: &str) -> String {
         .collect()
 }
 
-fn agent_title(agent: &str, prompt: &str) -> Option<String> {
+// Run the one-shot naming call in the environment of the conversation that
+// asked for the name, not the environment the server started in: a server
+// started inside an agent's session inherits variables like ANTHROPIC_BASE_URL
+// that stop working when the session ends.
+fn agent_title(agent: &str, prompt: &str, env: &BTreeMap<String, String>) -> Option<String> {
     let mut command = match agent {
         "claude" => {
             let mut command = Command::new("claude");
@@ -2320,6 +2330,8 @@ fn agent_title(agent: &str, prompt: &str) -> Option<String> {
         _ => return None,
     };
     let mut child = command
+        .env_clear()
+        .envs(env)
         .env_remove("AMUX_PANE")
         .env_remove("AMUX_BIN")
         .stdin(Stdio::piped())
@@ -2371,9 +2383,10 @@ fn name_waiting(
     agent: String,
     prompt: String,
     title: String,
+    env: BTreeMap<String, String>,
 ) {
     let title = if title.is_empty() {
-        agent_title(&agent, &prompt)
+        agent_title(&agent, &prompt, &env)
     } else {
         Some(first_title_line(&title))
     };
