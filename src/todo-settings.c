@@ -262,6 +262,12 @@ struct todo_settings_stamp {
 
 static struct todo_settings_stamp todo_settings_seen;
 
+/*
+ * Set when settings.json was read in the second it was last changed, so a
+ * write later in that second at the same size would leave the same stamp.
+ */
+static int			 todo_settings_racy;
+
 static struct event		 todo_settings_watch;
 
 /* The theme names the theme row cycles, held onto between Enters. */
@@ -1037,8 +1043,13 @@ todo_reload_settings(struct client *c)
 	struct json_node	*root = NULL, *object;
 	char			*input;
 	int			 missing, broken;
+	time_t			 now;
 
+	now = time(NULL);
 	todo_settings_get_stamp(&todo_settings_seen);
+	todo_settings_racy = todo_settings_seen.exists &&
+	    todo_settings_seen.mtime >= now &&
+	    todo_settings_seen.mtime <= now + 1;
 	if ((input = todo_settings_read(&missing)) != NULL) {
 		/* Extended, for the strings of the snippets array. */
 		root = json_parse_extended(input, NULL);
@@ -1606,7 +1617,8 @@ todo_settings_watch_callback(__unused int fd, __unused short events,
 		return;
 	}
 	todo_settings_get_stamp(&now);
-	if (now.exists != seen->exists || now.dev != seen->dev ||
+	if (todo_settings_racy ||
+	    now.exists != seen->exists || now.dev != seen->dev ||
 	    now.ino != seen->ino || now.size != seen->size ||
 	    now.mtime != seen->mtime || now.ctime != seen->ctime) {
 		todo_reload_settings(NULL);
