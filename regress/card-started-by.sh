@@ -159,10 +159,14 @@ GW=$(printf 'grok task\n' | AMUX_BY="Grok Bot" $AMUX session start \
     --json | json id) || fail "session start with AMUX_BY failed"
 wait_for 'shows_by task-grok "Grok Bot"' \
     "the card started with AMUX_BY=Grok Bot does not show by Grok Bot"
-printf 'override\n' | AMUX_BY="Grok Bot" $AMUX session start \
+OW=$(printf 'override\n' | AMUX_BY="Grok Bot" $AMUX session start \
     --project proj --about "todo:$(todo_id task-grok)" --by Muse \
-    --message-stdin >/dev/null || fail "session start --by with AMUX_BY failed"
+    --message-stdin --json | json id) ||
+	fail "session start --by with AMUX_BY failed"
 wait_for 'shows_by task-grok Muse' "--by does not win over AMUX_BY"
+$AMUX kill-window -t "$OW" || exit 1
+wait_for 'shows_by task-grok "Grok Bot"' \
+    "closing the newest conversation did not show who started the one before"
 
 CW=$(printf 'child task\n' | AMUX_PANE=$($AMUX display -p -t "$MW" '#{pane_id}') \
     $AMUX session start --project proj --about "todo:$(todo_id task-child)" \
