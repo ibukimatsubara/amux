@@ -1,10 +1,12 @@
 #!/bin/sh
 
 # Issue #86: amux starts on the home, the "0 ホーム" tab at the left end of the
-# project row, every time it starts. The home has the columns TODO（プロジェク
-# トなし）, TODO, Issue and レビュー. The last three gather the cards of every
-# project whose conversation is waiting (確認待ち) or replied (返答済み), not
-# working and not done, with the project name on their first line. The right
+# project row, every time it starts. The home has the same columns as a
+# project's board: TODO, 実装, レビュー and 承認済み. Each gathers the cards of
+# that column of every project whose conversation is waiting (確認待ち) or
+# replied (返答済み), not working and not done; TODO also holds the TODOs of no
+# project, mixed in. A gathered card is drawn as on its project's board, with
+# its marks and states, under a line with the project name. The right
 # side shows the selected card's conversation and Enter goes into it. [ and ]
 # go round the home and the projects.
 # A TODO of no project is made with a on the home or with "amux todo add"
@@ -117,16 +119,13 @@ def xs(line, needle):
         i = line.find(needle, i + 1)
     return out
 lines = open(sys.argv[1], encoding="utf-8").read().split("\n")
-first = "TODO（プロジェクトなし）"
-heads = [i for i, l in enumerate(lines)
-         if first in l and "Issue" in l and "レビュー" in l]
+names = ["TODO", "実装", "レビュー", "承認済み"]
+heads = [i for i, l in enumerate(lines) if all(n in l for n in names)]
 if not heads:
     print("none")
     sys.exit()
 h = lines[heads[0]]
-x0 = xs(h, first)[0]
-starts = [x0, [x for x in xs(h, "TODO") if x > x0 + 4][0],
-          xs(h, "Issue")[0], xs(h, "レビュー")[0]]
+starts = [xs(h, n)[0] for n in names]
 end = starts[3] + (starts[1] - starts[0])
 for i, l in enumerate(lines):
     if i <= heads[0]:
@@ -231,48 +230,50 @@ wait_for '[ "$($INNER list-sessions -F x | wc -l)" -eq 4 ]' \
 	"the session plain amux made was not closed"
 wait_for 'screen | grep -q " 0 ホーム .* 1 alpha .* 2 beta "' \
 	"the project row does not start with 0 ホーム"
-wait_for 'screen | grep -q "TODO（プロジェクトなし）"' "no home columns"
+wait_for 'screen | grep -q "承認済み"' "no home columns"
 screen | grep -q " home " || fail "the status line does not say home"
-screen | grep -q "実装" && fail "the home shows the 実装 column"
-screen | grep -q "承認済み" && fail "the home shows the 承認済み column"
+screen | grep -q "プロジェクトなし" && fail "the home has its own TODO column"
 
-# Only waiting and replied conversations come home, with the project name.
+# Only waiting and replied conversations come home, in the column they have
+# on their project's board, drawn as there under the project name.
 not_on_home "fix login"
 not_on_home "Add login"
 ai "$TODO1" waiting
-in_column "fix login" 1
-in_column "? alpha" 1
+in_column "fix login" 0
+in_column "?確認待ち" 0
+in_column "alpha" 0
 ai "$ISSUE3" replied
-in_column "Add login" 2
-in_column "alpha #3" 2
+in_column "Add login" 1
+in_column "#3" 1
+in_column "✓返答済み" 1
 ai "$PR10" waiting
-in_column "Fix crash" 3
-in_column "alpha #10" 3
+in_column "Fix crash" 2
+in_column "#10" 2
+in_column "レビュー待ち" 2
 ai "$PR11" waiting
-sleep 0.3
-not_on_home "Ship it"
+in_column "Ship it" 3
+in_column "マージ待ち" 3
 not_on_home "idle todo"
 ai "$TODO1" working
 not_on_home "fix login"
 ai "$TODO1" replied
-in_column "fix login" 1
+in_column "fix login" 0
 amux-todo set 1 done >/dev/null || fail "set done failed"
 not_on_home "fix login"
 amux-todo set 1 todo >/dev/null || fail "set todo failed"
-in_column "fix login" 1
+in_column "fix login" 0
 
 # An action on a gathered PR goes to the PR's project, not to the home.
-keys l l l
+keys l l
 keys m
 wait_for 'screen | grep -q "Approve"' "m on alpha #10 does not offer approve"
 keys j j j Enter
 wait_for 'grep -q "\"approve\"" "$DIR/requests"' "Approve was not sent"
 grep '"approve"' "$DIR/requests" | grep -q '"project":"1","number":10,' ||
 	fail "Approve did not go to alpha #10: $(cat "$DIR/requests")"
-keys h h h
+keys h h
 
 # The right side shows the selected card's conversation; Enter goes into it.
-keys l
 wait_for 'screen | grep -q "claude in alpha"' \
 	"the right side does not show the TODO's conversation"
 
@@ -281,7 +282,7 @@ wait_for 'screen | grep -q "claude in alpha"' \
 ai "home:$TODO1" working
 not_on_home "fix login"
 ai "$TODO1" waiting
-in_column "fix login" 1
+in_column "fix login" 0
 wait_for 'screen | grep -q "claude in alpha"' \
 	"the right side does not show the TODO's conversation again"
 keys Enter
@@ -294,13 +295,14 @@ wait_for 'grep -qx ping "$HOME/claude-input" 2>/dev/null' \
 	"the keys did not reach the conversation"
 keys C-]
 wait_for 'screen | grep -q " home "' "C-] did not come back to the home"
-keys h
-wait_for '! screen | grep -q "claude in alpha"' \
-	"the right side kept the conversation of a card not selected"
+keys l
+wait_for '[ -n "$(card_window home issue 3)" ]' \
+	"the right side does not show the selected Issue's conversation"
 [ -z "$(card_window home todo 1)" ] ||
 	fail "the home kept the conversation of a card not selected"
 [ -n "$(card_window alpha todo 1)" ] ||
 	fail "the conversation left its project"
+keys h
 
 # A new conversation on a replied card is not replied yet: the card leaves
 # the home until the new conversation waits or replies.
@@ -316,7 +318,7 @@ keys "["
 wait_for '[ "$(client_session)" = home ]' "[ did not go to the home"
 not_on_home "fix login"
 ai "$(newest_window alpha todo 1)" replied
-in_column "fix login" 1
+in_column "fix login" 0
 
 # Two terminals on the home showing different cards settle down.
 $OUTER new-session -d -s outer2 -x 200 -y 40 "$INNER attach -t home" ||
@@ -381,11 +383,13 @@ $INNER todo show "$CALL" --json | grep -q '"title":"call mom"' ||
 	fail "todo show does not show a TODO of no project"
 
 # Its conversation runs on the home; m moves it and its conversation.
+# The TODO column has fix login, then call mom and buy milk.
 MILK=$(amux-todo list 0 | python3 -c '
 import json, sys
 print([t["id"] for t in json.load(sys.stdin)["todos"]
        if t["title"] == "buy milk"][0])')
-keys j
+keys k k k
+keys j j
 keys Enter
 wait_for '[ -n "$(card_window home todo $MILK)" ]' \
 	"Enter did not open buy milk's conversation on the home"
@@ -417,9 +421,8 @@ wait_for '[ -n "$(card_window alpha todo $MILK)" ]' \
 	"buy milk's conversation did not move to alpha"
 
 # A move made elsewhere (another amux, a script) takes the conversation too.
-keys k
-keys k
-keys k
+keys k k k
+keys j
 keys Enter
 wait_for '[ -n "$(card_window home todo $CALL)" ]' \
 	"Enter did not open call mom's conversation on the home"
@@ -454,8 +457,8 @@ keys C-]
 # and the menu's snippet starts a new conversation in the card's project.
 printf '{"language": "ja", "snippets": ["スニペットを送る"]}\n' >"$HOME/.config/amux/settings.json"
 $INNER reload-settings || fail "reload-settings failed"
-keys l
-in_column "fix login" 1
+keys k k k
+in_column "fix login" 0
 keys Enter
 wait_for 'screen | grep -q " shell "' \
 	"Enter with snippets did not go into fix login's conversation"
@@ -478,7 +481,6 @@ wait_for '[ "$(newest_window alpha todo 1)" != "$OLD" ]' \
 	fail "the new conversation is not in alpha"
 printf '{"language": "ja"}\n' >"$HOME/.config/amux/settings.json"
 $INNER reload-settings || fail "reload-settings failed"
-keys h
 
 # A gathered card's title wraps onto as many lines as card_title_lines says.
 amux-todo add 1 "a long title that goes on past the column WRAPPED" \
@@ -491,11 +493,11 @@ echo hi | $INNER session start --project alpha --about todo:$LONG \
 	--message-stdin >/dev/null || fail "session start todo:$LONG failed"
 wait_for '[ -n "$(card_window alpha todo $LONG)" ]' "no conversation for the long title"
 ai "$(card_window alpha todo $LONG)" waiting
-in_column "a long title" 1
+in_column "a long title" 0
 [ "$(column_of WRAPPED)" = none ] || fail "one title line showed WRAPPED"
 printf '{"language": "ja", "card_title_lines": 2}\n' >"$HOME/.config/amux/settings.json"
 $INNER reload-settings || fail "reload-settings failed"
-in_column WRAPPED 1
+in_column WRAPPED 0
 printf '{"language": "ja"}\n' >"$HOME/.config/amux/settings.json"
 $INNER reload-settings || fail "reload-settings failed"
 
@@ -511,7 +513,7 @@ wait_for '[ "$($INNER list-sessions -F x | wc -l)" -eq 4 ]' \
 
 # Closing a project closes the conversation the home was showing, also when
 # no client is on the home.
-keys l
+keys k k k
 wait_for 'screen | grep -q "claude in alpha"' \
 	"the right side does not show fix login's conversation"
 keys "]"
@@ -519,7 +521,7 @@ wait_for '[ "$(client_session)" = alpha ]' "] did not go to alpha"
 keys "]"
 wait_for '[ "$(client_session)" = beta ]' "] did not go to beta"
 $INNER kill-session -t alpha || exit 1
-wait_for '[ -z "$(card_window home todo 1)" ]' \
+wait_for '[ -z "$(card_window home todo 1)$(card_window home todo $LONG)" ]' \
 	"the home kept a conversation of a closed project"
 
 exit 0
