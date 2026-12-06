@@ -247,6 +247,29 @@ static int			 todo_save_flags;
 
 struct event		 todo_save_timer;
 
+/* Set while settings.json cannot be read; the settings in use are older. */
+int				 todo_settings_broken;
+
+/* How settings.json looked when it was last read, to see it change. */
+struct todo_settings_stamp {
+	int	exists;
+	dev_t	dev;
+	ino_t	ino;
+	off_t	size;
+	time_t	mtime;
+	time_t	ctime;
+};
+
+static struct todo_settings_stamp todo_settings_seen;
+
+/*
+ * Set when settings.json was read in the second it was last changed, so a
+ * write later in that second at the same size would leave the same stamp.
+ */
+static int			 todo_settings_racy;
+
+static struct event		 todo_settings_watch;
+
 /* The theme names the theme row cycles, held onto between Enters. */
 static char			**todo_theme_list;
 
@@ -289,7 +312,7 @@ static void	todo_settings_defaults(void);
 static void	todo_settings_parse(struct json_node *);
 static void	todo_settings_add_snippet(char *, int, enum todo_agent, char *,
 		    char *);
-static char	*todo_settings_read(void);
+static char	*todo_settings_read(int *);
 static int
 todo_theme_builtin(const char *name);
 static void	todo_theme_defaults(void);
@@ -714,7 +737,7 @@ todo_snippet_label(const char *text)
 }
 
 static char *
-todo_settings_read(void)
+todo_settings_read(int *missing)
 {
 	const char	*home = find_home();
 	FILE		*f;
@@ -722,13 +745,17 @@ todo_settings_read(void)
 	long		 size;
 	size_t		 n;
 
+	*missing = 1;
 	if (home == NULL)
 		return (NULL);
 	xasprintf(&path, "%s/.config/amux/settings.json", home);
 	f = fopen(path, "rb");
 	free(path);
-	if (f == NULL)
+	if (f == NULL) {
+		*missing = (errno == ENOENT);
 		return (NULL);
+	}
+	*missing = 0;
 
 	if (fseek(f, 0, SEEK_END) != 0) {
 		fclose(f);
@@ -748,6 +775,29 @@ todo_settings_read(void)
 	fclose(f);
 	input[n] = '\0';
 	return (input);
+}
+
+/* Note how settings.json looks now; a missing file has a zero stamp. */
+static void
+todo_settings_get_stamp(struct todo_settings_stamp *stamp)
+{
+	const char	*home = find_home();
+	struct stat	 sb;
+	char		*path;
+
+	memset(stamp, 0, sizeof *stamp);
+	if (home == NULL)
+		return;
+	xasprintf(&path, "%s/.config/amux/settings.json", home);
+	if (stat(path, &sb) == 0) {
+		stamp->exists = 1;
+		stamp->dev = sb.st_dev;
+		stamp->ino = sb.st_ino;
+		stamp->size = sb.st_size;
+		stamp->mtime = sb.st_mtime;
+		stamp->ctime = sb.st_ctime;
+	}
+	free(path);
 }
 
 /* The colour a theme role is set to, as a tmux style colour string. */
@@ -984,26 +1034,51 @@ todo_theme_names_free(void)
 
 /*
  * Reload settings.json, removing the previous TODO keys and binding new ones.
- * A problem with the theme is shown to c, when there is one.
+ * A file that cannot be read as a JSON object changes nothing and sets
+ * todo_settings_broken for the header. A problem with the theme is shown to c,
+ * when there is one.
  */
 void
 todo_reload_settings(struct client *c)
 {
-	struct json_node	*root;
+	static int		 loaded;
+	struct json_node	*root = NULL, *object;
 	char			*input;
+	int			 missing, broken;
+	time_t			 now;
+
+	now = time(NULL);
+	todo_settings_get_stamp(&todo_settings_seen);
+	todo_settings_racy = todo_settings_seen.exists &&
+	    todo_settings_seen.mtime >= now &&
+	    todo_settings_seen.mtime <= now + 1;
+	if ((input = todo_settings_read(&missing)) != NULL) {
+		/* Extended, for the strings of the snippets array. */
+		root = json_parse_extended(input, NULL);
+		free(input);
+	}
+	/*
+	 * A file that is there but not an object keeps what is in use, or the
+	 * defaults when nothing has been loaded yet.
+	 */
+	broken = !missing &&
+	    (root == NULL || json_get_object(root, &object) != 0);
+	if (broken && root != NULL) {
+		json_destroy_node(root);
+		root = NULL;
+	}
+	todo_settings_broken = broken;
+	if (broken && loaded)
+		return;
+	loaded = 1;
 
 	todo_theme_names_free();
 	todo_unbind_keys();
 	todo_settings_defaults();
 	todo_theme_defaults();
-	if ((input = todo_settings_read()) != NULL) {
-		/* Extended, for the strings of the snippets array. */
-		root = json_parse_extended(input, NULL);
-		if (root != NULL) {
-			todo_settings_parse(root);
-			json_destroy_node(root);
-		}
-		free(input);
+	if (root != NULL) {
+		todo_settings_parse(root);
+		json_destroy_node(root);
 	}
 	todo_theme_load(c);
 	todo_bind_keys();
@@ -1538,6 +1613,41 @@ todo_redraw_clients(void)
 		if (c->session != NULL)
 			server_redraw_client(c);
 	}
+}
+
+/* Read settings.json again when it has changed since it was last read. */
+static void
+todo_settings_watch_callback(__unused int fd, __unused short events,
+    __unused void *data)
+{
+	struct todo_settings_stamp	 now, *seen = &todo_settings_seen;
+	struct timeval			 tv = { 1, 0 };
+
+	/* A change still to be saved would be lost; look after the save. */
+	if (evtimer_pending(&todo_save_timer, NULL)) {
+		evtimer_add(&todo_settings_watch, &tv);
+		return;
+	}
+	todo_settings_get_stamp(&now);
+	if (todo_settings_racy ||
+	    now.exists != seen->exists || now.dev != seen->dev ||
+	    now.ino != seen->ino || now.size != seen->size ||
+	    now.mtime != seen->mtime || now.ctime != seen->ctime) {
+		todo_reload_settings(NULL);
+		recalculate_sizes();
+		todo_redraw_clients();
+	}
+	evtimer_add(&todo_settings_watch, &tv);
+}
+
+/* Look at settings.json once a second from now on. */
+void
+todo_settings_watch_start(void)
+{
+	struct timeval	tv = { 1, 0 };
+
+	evtimer_set(&todo_settings_watch, todo_settings_watch_callback, NULL);
+	evtimer_add(&todo_settings_watch, &tv);
 }
 
 /*

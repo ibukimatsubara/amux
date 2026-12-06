@@ -238,6 +238,7 @@ enum todo_message {
 	MSG_DUE_TODAY,
 	MSG_DUE_IN,
 	MSG_DUE_LATE,
+	MSG_SETTINGS_BROKEN,
 	MSG_COUNT
 };
 
@@ -559,6 +560,8 @@ enum todo_settings_category {
 };
 
 extern struct event		 todo_save_timer;
+
+extern int			 todo_settings_broken;
 
 extern char			**todo_pending_projects;
 
