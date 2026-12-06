@@ -49,8 +49,10 @@ static const struct api_command api_commands[] = {
 	  "is read from stdin.", "Session", todo_api_session_start,
 	  { { "--project", API_STRING, 1, "The project (name or id)." },
 	    { "--about", API_STRING, 1, "The card: issue:N, pr:N or todo:ID." },
-	    { "--by", API_STRING, 0, "Who starts it, like my-bot; the card "
-	        "shows \"by my-bot\", or \"by CLI\" without it." },
+	    { "--by", API_STRING, 0, "Who starts it, like my-bot; without it "
+	        "AMUX_BY, the card of the window that ran it (#N), the MCP "
+	        "client's name, then CLI decides, and the card shows "
+	        "\"by NAME\"." },
 	    { "--message-stdin", API_FLAG, 1, "The first message." } } },
 	{ "session send", "session send ID --message-stdin",
 	  "Type a message into a conversation; it is read from stdin.",
@@ -823,10 +825,10 @@ api_mcp_call(const char *id, struct json_node *params, const char *socket)
 int
 api_mcp(const char *socket)
 {
-	struct json_node	*root, *node;
+	struct json_node	*root, *node, *client;
 	struct evbuffer		*result;
-	const char		*method, *version;
-	char			*line = NULL, *id;
+	const char		*method, *version, *name;
+	char			*line = NULL, *id, *decoded;
 	size_t			 size = 0;
 	ssize_t			 len;
 
@@ -850,6 +852,14 @@ api_mcp(const char *socket)
 		node = json_find(root, "params");
 		result = evbuffer_new();
 		if (strcmp(method, "initialize") == 0) {
+			if (node != NULL && (client = json_find(node,
+			    "clientInfo")) != NULL && json_find_string(client,
+			    "name", &name, NULL) == 0) {
+				decoded = json_decode_string(name);
+				if (*decoded != '\0')
+					setenv("AMUX_MCP_CLIENT", decoded, 1);
+				free(decoded);
+			}
 			if (node == NULL || json_find_string(node,
 			    "protocolVersion", &version, NULL) != 0)
 				version = "2025-06-18";

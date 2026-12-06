@@ -54,6 +54,9 @@ static void	todo_add_state(struct evbuffer *,
 static void	todo_add_spinner(struct evbuffer *);
 static void	todo_add_ai_state(struct evbuffer *, const char *);
 static void	todo_add_people(struct evbuffer *, char **, u_int);
+static const char *todo_card_started_by(struct session *, struct todo_card *,
+		    const struct github_card *);
+static void	todo_add_started_by(struct evbuffer *, const char *);
 static void
 todo_add_conflict(struct evbuffer *line, struct github_card *card);
 static void
@@ -377,6 +380,85 @@ todo_add_people(struct evbuffer *line, char **people, u_int count)
 		evbuffer_add_printf(line, " +%u", count - 1);
 }
 
+static enum todo_colour_role
+todo_started_by_role(const char *by)
+{
+	static const enum todo_colour_role roles[] = {
+		TODO_ROLE_ACCENT,
+		TODO_ROLE_ACTIVE,
+		TODO_ROLE_OK,
+		TODO_ROLE_IDLE
+	};
+	const u_char	*cp;
+	u_int		 hash = 0;
+
+	for (cp = (const u_char *)by; *cp != '\0'; cp++)
+		hash = hash * 31 + *cp;
+	return (roles[hash % nitems(roles)]);
+}
+
+static void
+todo_add_started_by(struct evbuffer *line, const char *by)
+{
+	if (by == NULL || *by == '\0')
+		return;
+	if (EVBUFFER_LENGTH(line) != 0)
+		evbuffer_add(line, " ", 1);
+	todo_add_fg(line, TODO_ROLE_TEXT);
+	evbuffer_add(line, "by ", 3);
+	todo_add_fg(line, todo_started_by_role(by));
+	todo_add_escaped(line, by);
+	todo_add_fg(line, TODO_ROLE_TEXT);
+}
+
+/* Who started the card's newest conversation, or NULL when no one is named. */
+static const char *
+todo_card_started_by(struct session *s, struct todo_card *card,
+    const struct github_card *gc)
+{
+	struct todo_project		*p;
+	struct todo_conversation	*tc, *newest = NULL;
+	struct winlink			**wlp;
+	struct options			*oo;
+	const char			*id, *by;
+	int64_t				 project_id;
+	u_int				 n, i;
+
+	if (s == NULL || !todo_project_id(s, &project_id) ||
+	    (p = todo_find_project(project_id)) == NULL)
+		return (NULL);
+	n = todo_card_windows(s, card, gc, &wlp);
+	for (i = 0; i < n; i++) {
+		oo = wlp[i]->window->options;
+		if (options_get_only(oo, "@conversation") == NULL)
+			continue;
+		id = options_get_string(oo, "@conversation");
+		TAILQ_FOREACH(tc, &p->conversations, entry) {
+			if (strcmp(tc->session_id, id) == 0)
+				break;
+		}
+		if (tc == NULL && options_get_only(oo, "@started_by") != NULL) {
+			by = options_get_string(oo, "@started_by");
+			if (*by != '\0') {
+				free(wlp);
+				return (by);
+			}
+		}
+		break;
+	}
+	free(wlp);
+	TAILQ_FOREACH(tc, &p->conversations, entry) {
+		if (tc->kind != card->kind || tc->number != card->id)
+			continue;
+		if (newest == NULL || tc->created_at > newest->created_at)
+			newest = tc;
+	}
+	if (newest == NULL || newest->started_by == NULL ||
+	    *newest->started_by == '\0')
+		return (NULL);
+	return (newest->started_by);
+}
+
 /* The width a due date takes at the right end, or 0 when it does not fit. */
 static u_int
 todo_card_due_width(const char *due, u_int width, u_int keep)
@@ -680,7 +762,8 @@ todo_card_line_count(struct client *c, struct session *s, u_int column,
 	if (schedule_todo_failure(project_id, t->id) != NULL)
 		lines += 2;
 	else if (schedule_todo_state(project_id, t->id) != NULL ||
-	    todo_card_ai_state(s, &card, NULL) != NULL)
+	    todo_card_ai_state(s, &card, NULL) != NULL ||
+	    todo_card_started_by(s, &card, NULL) != NULL)
 		lines += 1;
 	return (lines + todo_card_heading(c, s, column, row));
 }
@@ -763,6 +846,8 @@ todo_add_todo_line(struct evbuffer *line, struct todo *todo,
 				evbuffer_add(line, " ", 1);
 			todo_add_ai_state(line, ai);
 		}
+		todo_add_started_by(line,
+		    todo_card_started_by(s, &card, NULL));
 		return;
 	}
 	if (row == lines + 1 && s != NULL && todo_project_id(s, &project_id)) {
@@ -891,6 +976,7 @@ todo_add_github_line(struct evbuffer *line, struct github_card *card,
 				todo_add_fg(line, TODO_ROLE_TEXT);
 			}
 		}
+		todo_add_started_by(line, todo_card_started_by(s, &tc, card));
 		return;
 	}
 

@@ -1686,6 +1686,7 @@ todo_free_conversations(struct todo_project *p)
 		TAILQ_REMOVE(&p->conversations, tc, entry);
 		free(tc->session_id);
 		free(tc->title);
+		free(tc->started_by);
 		free(tc);
 	}
 }
@@ -1697,6 +1698,7 @@ todo_conversations_update(int64_t project_id, struct json_node *array)
 	struct todo_conversation	*tc;
 	struct json_node		*node;
 	const char			*kind, *session_id, *title, *agent;
+	const char			*started_by;
 	enum todo_agent			 a;
 	int64_t				 number, created_at;
 	u_int				 i;
@@ -1732,6 +1734,8 @@ todo_conversations_update(int64_t project_id, struct json_node *array)
 		tc->session_id = json_decode_string(session_id);
 		if (json_find_string(node, "title", &title, NULL) == 0)
 			tc->title = json_decode_string(title);
+		if (json_find_string(node, "started_by", &started_by, NULL) == 0)
+			tc->started_by = json_decode_string(started_by);
 		tc->created_at = created_at;
 		TAILQ_INSERT_TAIL(&p->conversations, tc, entry);
 	}

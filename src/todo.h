@@ -349,6 +349,7 @@ struct todo_conversation {
 	enum todo_agent		 agent;
 	char			*session_id;
 	char			*title;		/* NULL until the first prompt */
+	char			*started_by;	/* NULL when no one was named */
 	time_t			 created_at;
 
 	TAILQ_ENTRY(todo_conversation) entry;
@@ -740,7 +741,7 @@ void	todo_enter_card(struct client *, struct session *, struct winlink *);
 struct winlink *todo_spawn_card_common(struct session *,
 		    struct client *, struct cmdq_item *, struct todo_card *, int,
 		    enum todo_agent, const char *, const char *, const char *,
-		    const char *, int);
+		    const char *, int, const char *);
 
 struct winlink *todo_spawn_card(struct session *, struct client *,
 		    struct cmdq_item *, struct todo_card *, int);

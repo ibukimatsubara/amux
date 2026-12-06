@@ -322,6 +322,9 @@ todo_dialog_entry_text(struct todo_dialog_entry *e, u_int width)
 	ago = todo_ago(e->at);
 	if (oo != NULL && options_get_only(oo, "@started_by") != NULL)
 		by = options_get_string(oo, "@started_by");
+	if ((by == NULL || *by == '\0') && e->conv != NULL &&
+	    e->conv->started_by != NULL && *e->conv->started_by != '\0')
+		by = e->conv->started_by;
 	xasprintf(&tail, "%s%s%s%s", by != NULL ? "  by " : "",
 	    by != NULL ? by : "", *state != '\0' ? "  " : "", state);
 	used = utf8_cstrwidth(ago) + 2 + utf8_cstrwidth(tail);
@@ -441,7 +444,7 @@ todo_dialog_conversation(struct client *c, struct cmdq_item *item,
 		}
 	}
 	wl = todo_spawn_card_common(sp, c, item, card, 0, row->agent,
-	    NULL, NULL, NULL, row->session_id, sp != c->session);
+	    NULL, NULL, NULL, row->session_id, sp != c->session, NULL);
 	if (wl != NULL)
 		todo_enter_card(c, sp, wl);
 }
@@ -454,11 +457,11 @@ todo_dialog_snippet(struct client *c, struct cmdq_item *item,
 	if (row->agent_set) {
 		todo_spawn_card_common(sp, c, item, card, 0, row->agent,
 		    row->text, row->model, row->effort, NULL,
-		    sp != c->session);
+		    sp != c->session, NULL);
 	} else {
 		todo_spawn_card_common(sp, c, item, card, 0,
 		    todo_settings.agent, row->text, todo_settings.model,
-		    todo_settings.effort, NULL, sp != c->session);
+		    todo_settings.effort, NULL, sp != c->session, NULL);
 	}
 }
 

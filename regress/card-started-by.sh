@@ -191,6 +191,8 @@ wait_for 'shows_by task-board CLI' "a conversation started from the CLI does not
 prompt_hook "$MW" "muse task"
 prompt_hook "$GW" "grok task"
 sleep 2
+# The outer server shares amux-todo too; it goes first.
+$OUTER kill-server
 $AMUX kill-server
 wait_for '! todo_running' "amux-todo did not stop with the amux server"
 $AMUX new-session -d -s main -x 170 -y 40 "exec sleep 100" || exit 1
