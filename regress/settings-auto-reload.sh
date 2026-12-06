@@ -116,4 +116,12 @@ warned || fail "no warning for an array"
 rm "$CONF/settings.json"
 wait_for '! warned' "the warning stayed after the file was removed"
 bound F8 && fail "F8 stayed after the file was removed"
+
+# A file written in place again in the second it was read, at the same size,
+# is still read.
+printf '{"keys":{"add":"F5"}}\n' >"$CONF/settings.json"
+$TMUX reload-settings || fail "reload-settings failed"
+bound F5 || fail "F5 written in place was not read"
+printf '{"keys":{"add":"F6"}}\n' >"$CONF/settings.json"
+wait_for 'bound F6' "F6 written in place in the same second was not read"
 exit 0
