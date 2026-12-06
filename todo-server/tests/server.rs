@@ -1298,9 +1298,21 @@ fn cli_takes_project_id_0_for_no_project() {
 // The first prompt of the conversation that A opened, as the agent's hook
 // hands it to amux-todo.
 fn name_todo_hook(env: &Env, path: &str, id: u64, agent: &str, prompt: &str) {
+    name_todo_hook_with(env, path, &[], id, agent, prompt);
+}
+
+fn name_todo_hook_with(
+    env: &Env,
+    path: &str,
+    vars: &[(&str, &str)],
+    id: u64,
+    agent: &str,
+    prompt: &str,
+) {
     let mut child = env
         .command()
         .env("PATH", path)
+        .envs(vars.iter().copied())
         .args(["name-todo", &id.to_string(), agent])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -1331,9 +1343,20 @@ fn fake_agent(env: &Env, name: &str, answer: &str) -> String {
     format!("{}:/bin:/usr/bin", bin.display())
 }
 
-// The server runs the agent's one-shot call, so the stand-in is on its PATH.
+// A server started from the same shell as the agents: the stand-in is on its
+// PATH too.
 fn start_with_path(env: &Env, path: &str) -> Server {
-    let child = env.command().env("PATH", path).arg("serve").spawn().unwrap();
+    start_with_vars(env, path, &[])
+}
+
+fn start_with_vars(env: &Env, path: &str, vars: &[(&str, &str)]) -> Server {
+    let child = env
+        .command()
+        .env("PATH", path)
+        .envs(vars.iter().copied())
+        .arg("serve")
+        .spawn()
+        .unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while UnixStream::connect(env.socket()).is_err() {
         assert!(Instant::now() < deadline, "server did not listen");
@@ -1384,6 +1407,36 @@ fn the_agent_names_a_waiting_todo_from_its_first_prompt() {
 
     name_todo_hook(&env, &path, id, "claude", "一覧の列幅がずれているので直してほしい\n詳しくは…");
     wait_title(&mut c, 1, id, "列幅を直す");
+}
+
+// A server started inside an agent's session keeps that session's
+// ANTHROPIC_BASE_URL, which stops answering once the session ends.
+#[test]
+fn the_naming_call_runs_in_the_environment_of_the_conversation() {
+    let env = Env::new("quickenv");
+    let bin = env.home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let file = bin.join("claude");
+    std::fs::write(
+        &file,
+        "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$ANTHROPIC_BASE_URL\"\n",
+    )
+    .unwrap();
+    Command::new("chmod").arg("+x").arg(&file).status().unwrap();
+    let path = format!("{}:/bin:/usr/bin", bin.display());
+    let server = start_with_vars(&env, &path, &[("ANTHROPIC_BASE_URL", "http://127.0.0.1:1")]);
+    let mut c = server.connect();
+    let id = add_quick(&mut c, 1);
+
+    name_todo_hook_with(
+        &env,
+        &path,
+        &[("ANTHROPIC_BASE_URL", "http://127.0.0.1:2")],
+        id,
+        "claude",
+        "頼む",
+    );
+    wait_title(&mut c, 1, id, "http://127.0.0.1:2");
 }
 
 fn recording_agent(env: &Env, name: &str) -> (String, std::path::PathBuf) {
@@ -1673,4 +1726,143 @@ fn a_removed_waiting_todo_is_no_longer_deferred() {
     c.call(json!({"op": "discard_waiting", "id": id}));
     let l = c.call(json!({"op": "list_deferred"}));
     assert_eq!(l["cards"], json!([]), "a TODO made later with the same id must not start deferred: {l}");
+}
+
+#[test]
+fn a_conversation_keeps_the_agent_it_runs_in() {
+    let env = Env::new("convagent");
+    {
+        let mut server = env.start();
+        let mut c = server.connect();
+        prompt_hook(&env, &["1", "todo", "4"], S1, "Claude の依頼");
+        prompt_hook(&env, &["1", "todo", "4", "codex"], S2, "Codex の依頼");
+        prompt_hook(&env, &["1", "issue", "3", "pi"], S3, "Pi の依頼");
+        prompt_hook(&env, &["1", "pr", "7", "dsh-tui"], S4, "dsh-tui の依頼");
+        let l = c.call(json!({"op": "list_conversations", "project_id": 1}));
+        let list = l["conversations"].as_array().unwrap();
+        let agent = |id: &str| list.iter().find(|v| v["session_id"] == id).unwrap()["agent"].clone();
+        assert_eq!(agent(S1), "claude", "no agent given is Claude Code: {l}");
+        assert_eq!(agent(S2), "codex", "{l}");
+        assert_eq!(agent(S3), "pi", "{l}");
+        assert_eq!(agent(S4), "dsh-tui", "{l}");
+        thread::sleep(Duration::from_millis(300));
+        server.kill();
+    }
+    let server = env.start();
+    let l = server.connect().call(json!({"op": "list_conversations", "project_id": 1}));
+    let list = l["conversations"].as_array().unwrap();
+    let codex = list.iter().find(|v| v["session_id"] == S2).unwrap();
+    assert_eq!(codex["agent"], "codex", "the agent survives a restart: {l}");
+}
+
+#[test]
+fn conversations_saved_before_agents_were_kept_are_claude_code() {
+    let env = Env::new("convold");
+    std::fs::create_dir_all(env.db().parent().unwrap()).unwrap();
+    {
+        let conn = rusqlite::Connection::open(env.db()).unwrap();
+        conn.execute_batch(&format!(
+            "CREATE TABLE conversations (
+                session_id TEXT PRIMARY KEY,
+                project_id INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                number INTEGER NOT NULL,
+                title TEXT,
+                created_at INTEGER NOT NULL
+            );
+            INSERT INTO conversations VALUES ('{S1}', 1, 'todo', 4, '古い会話', 1);"
+        ))
+        .unwrap();
+    }
+    let server = env.start();
+    let mut c = server.connect();
+    let l = c.call(json!({"op": "list_conversations", "project_id": 1}));
+    assert_eq!(l["conversations"][0]["agent"], "claude", "{l}");
+    prompt_hook(&env, &["1", "todo", "4", "codex"], S2, "新しい会話");
+    let l = c.call(json!({"op": "list_conversations", "project_id": 1}));
+    assert_eq!(l["conversations"].as_array().unwrap().len(), 2, "{l}");
+}
+
+#[test]
+fn due_date_is_set_cleared_and_survives_restart() {
+    let env = Env::new("due");
+    let id;
+    {
+        let mut server = env.start();
+        let mut c = server.connect();
+        let a = c.call(json!({"op": "add", "project_id": 1, "title": "task"}));
+        assert_eq!(a["todo"]["due"], Value::Null, "{a}");
+        id = a["todo"]["id"].as_u64().unwrap();
+
+        let s = c.call(json!({"op": "set_due", "id": id, "due": "2026-12-05"}));
+        assert_eq!(s["ok"], true, "{s}");
+        assert_eq!(s["todo"]["due"], "2026-12-05", "{s}");
+
+        for bad in ["2026-02-30", "12/05", "2026-1-5", ""] {
+            let r = c.call(json!({"op": "set_due", "id": id, "due": bad}));
+            assert_eq!(r["ok"], false, "{bad} is refused: {r}");
+        }
+        let leap = c.call(json!({"op": "set_due", "id": id, "due": "2028-02-29"}));
+        assert_eq!(leap["ok"], true, "leap day is a date: {leap}");
+        c.call(json!({"op": "set_due", "id": id, "due": "2026-12-05"}));
+        let missing = c.call(json!({"op": "set_due", "id": 999999, "due": "2028-02-29"}));
+        assert_eq!(missing["ok"], false, "missing todo: {missing}");
+        thread::sleep(Duration::from_millis(300));
+        server.kill();
+    }
+    let server = env.start();
+    let mut c = server.connect();
+    let l = c.call(json!({"op": "list", "project_id": 1}));
+    assert_eq!(l["todos"][0]["due"], "2026-12-05", "{l}");
+
+    let added = c.call(json!({"op": "add", "project_id": 1, "title": "with due", "due": "2027-03-01"}));
+    assert_eq!(added["todo"]["due"], "2027-03-01", "add takes a due date: {added}");
+    let bad = c.call(json!({"op": "add", "project_id": 1, "title": "bad due", "due": "2027-13-01"}));
+    assert_eq!(bad["ok"], false, "add refuses a bad due date: {bad}");
+
+    let cleared = c.call(json!({"op": "set_due", "id": id, "due": null}));
+    assert_eq!(cleared["ok"], true, "{cleared}");
+    assert_eq!(cleared["todo"]["due"], Value::Null, "{cleared}");
+}
+
+#[test]
+fn todos_table_without_due_column_gets_it() {
+    let env = Env::new("dueold");
+    std::fs::create_dir_all(env.db().parent().unwrap()).unwrap();
+    {
+        let conn = rusqlite::Connection::open(env.db()).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE todos (
+                id INTEGER PRIMARY KEY,
+                project_id INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                status TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            INSERT INTO todos VALUES (1, 1, 'old', 'todo', 1, 1);",
+        )
+        .unwrap();
+    }
+    let server = env.start();
+    let mut c = server.connect();
+    let l = c.call(json!({"op": "list", "project_id": 1}));
+    assert_eq!(l["todos"][0]["title"], "old", "{l}");
+    assert_eq!(l["todos"][0]["due"], Value::Null, "{l}");
+    let s = c.call(json!({"op": "set_due", "id": 1, "due": "2027-01-10"}));
+    assert_eq!(s["todo"]["due"], "2027-01-10", "{s}");
+}
+
+#[test]
+fn subscriber_sees_the_due_date_change() {
+    let env = Env::new("duesub");
+    let server = env.start();
+    let mut c = server.connect();
+    let a = c.call(json!({"op": "add", "project_id": 1, "title": "task"}));
+    let mut sub = server.connect();
+    sub.send(&json!({"op": "subscribe"}));
+    sub.recv_todos();
+    c.call(json!({"op": "set_due", "id": a["todo"]["id"], "due": "2026-12-05"}));
+    let v = sub.recv_todos();
+    assert_eq!(v["todos"][0]["due"], "2026-12-05", "{v}");
 }

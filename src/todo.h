@@ -134,6 +134,9 @@ enum todo_message {
 	MSG_SET_COUNT,
 	MSG_SET_TITLE_LINES,
 	MSG_SET_LINES,
+	MSG_SET_CARD_ICONS,
+	MSG_SET_CARD_ICONS_NERD,
+	MSG_SET_CARD_ICONS_NONE,
 	MSG_SET_SCHEDULE_AGENT,
 	MSG_SET_SCHEDULE_MODEL,
 	MSG_SET_SCHEDULE_PROMPT,
@@ -143,6 +146,7 @@ enum todo_message {
 	MSG_SET_SNIPPETS_EMPTY,
 	MSG_SET_SNIPPETS_KEYS,
 	MSG_SET_SNIPPETS_USE,
+	MSG_SET_SNIPPET_AGENT_DEFAULT,
 	MSG_SET_AGENT_DIALOG,
 	MSG_SET_MODEL_DIALOG,
 	MSG_SET_MODEL_DEFAULT,
@@ -221,12 +225,30 @@ enum todo_message {
 	MSG_SCHEDULE_WEEKLY,
 	MSG_SCHEDULE_MONTHLY,
 	MSG_SCHEDULE_HOOK,
+	MSG_DIALOG_SET_DUE,
+	MSG_DUE_PROMPT,
+	MSG_DUE_INVALID,
+	MSG_SET_DATE,
+	MSG_DATE_MD,
+	MSG_DATE_RELATIVE,
+	MSG_DATE_ISO,
+	MSG_DUE_TODAY,
+	MSG_DUE_IN,
+	MSG_DUE_LATE,
 	MSG_COUNT
 };
 
 const char *tr(enum todo_message);
 
 const char *todo_display_title(const char *);
+
+int	todo_date_valid(const char *);
+
+char	*todo_date_display(const char *);
+
+int	todo_date_days(const char *, int *);
+
+int	todo_date_input(const char *, char **);
 
 struct todo_card {
 	enum todo_card_kind	 kind;
@@ -274,11 +296,19 @@ extern const char *todo_action_defaults[TODO_ACTION_COUNT][TODO_KEYS_MAX];
 #define TODO_OPEN_WINDOWS_RESUME \
 	"amux の再起動で中断されました。続きから作業を進めてください。"
 
+/* How a due date is shown on the cards. */
+enum todo_date_format {
+	TODO_DATE_MD,
+	TODO_DATE_RELATIVE,
+	TODO_DATE_ISO
+};
+
 /* TODO item. */
 struct todo {
 	int64_t			 id;
 	char			*title;
 	enum todo_status	 status;
+	char			*due;		/* YYYY-MM-DD, or NULL */
 	time_t			 updated_at;	/* when the status was last set */
 	int			 hidden;		/* a done TODO off the board */
 
@@ -298,10 +328,25 @@ struct todo_card_state {
 
 TAILQ_HEAD(todo_card_states, todo_card_state);
 
-/* A Claude Code conversation of a card, kept in amux-todo. */
+/* The agents a card can open; "agent" in settings.json picks Enter's. */
+enum todo_agent {
+	TODO_AGENT_CLAUDE,
+	TODO_AGENT_CODEX,
+	TODO_AGENT_PI,
+	TODO_AGENT_DSH_TUI,
+	TODO_AGENT_AGY,
+	TODO_AGENT_COUNT
+};
+
+extern const char *todo_agent_names[TODO_AGENT_COUNT];
+
+extern const char *todo_agent_display_names[TODO_AGENT_COUNT];
+
+/* A conversation of a card, kept in amux-todo. */
 struct todo_conversation {
 	enum todo_card_kind	 kind;
 	int64_t			 number;
+	enum todo_agent		 agent;
 	char			*session_id;
 	char			*title;		/* NULL until the first prompt */
 	time_t			 created_at;
@@ -346,20 +391,6 @@ struct todo_project {
 RB_HEAD(todo_projects, todo_project);
 
 RB_PROTOTYPE(todo_projects, todo_project, entry, todo_project_cmp);
-
-/* The agents a card can open; "agent" in settings.json picks Enter's. */
-enum todo_agent {
-	TODO_AGENT_CLAUDE,
-	TODO_AGENT_CODEX,
-	TODO_AGENT_PI,
-	TODO_AGENT_DSH_TUI,
-	TODO_AGENT_AGY,
-	TODO_AGENT_COUNT
-};
-
-extern const char *todo_agent_names[TODO_AGENT_COUNT];
-
-extern const char *todo_agent_display_names[TODO_AGENT_COUNT];
 
 /* One model an agent can be started with. */
 struct todo_model {
@@ -425,11 +456,28 @@ u_int		schedule_agy_models(const struct todo_model **);
 
 u_int		schedule_codex_efforts(const char *, const char ***);
 
+/* What Enter can send to a card's conversation, and the agent it starts. */
+struct todo_snippet {
+	char		*text;
+	int		 agent_set;
+	enum todo_agent	 agent;
+	char		*model;
+	char		*effort;
+};
+
+/* Whether a card's number starts with the kind's Nerd Font icon. */
+enum todo_card_icons {
+	TODO_CARD_ICONS_NERD,
+	TODO_CARD_ICONS_NONE
+};
+
 /* TODO settings from settings.json. */
 struct todo_settings {
 	key_code	keys[TODO_ACTION_COUNT][TODO_KEYS_MAX];
 	u_int		width_percent;
 	u_int		title_lines;
+	enum todo_date_format date_format;
+	enum todo_card_icons card_icons;
 	enum todo_agent	agent;
 	char		*model;	/* the agent's model, NULL for its own */
 	char		*effort;	/* the agent's effort, NULL for its own */
@@ -437,8 +485,10 @@ struct todo_settings {
 	enum todo_language language;
 	u_int		done_hours;	/* 0: never hide by time */
 	u_int		done_limit;	/* 0: show every done TODO */
-	char		**snippets;	/* what Enter can send to a card */
+	struct todo_snippet *snippets;	/* what Enter can send to a card */
 	u_int		nsnippets;
+	char		**webhooks;	/* where a state change is POSTed */
+	u_int		nwebhooks;
 	struct todo_model *claude_models;	/* what claude_command adds */
 	u_int		nclaude_models;
 	char		*claude_command;	/* NULL is claude */
@@ -708,10 +758,13 @@ void	todo_snippet_dialog(struct client *);
 
 struct window_pane *todo_api_card_pane(struct window *);
 
-void	todo_api_add_session(struct evbuffer *, struct winlink *,
-	    struct window_pane *);
+void	todo_webhook_send(struct evbuffer *);
 
-void	todo_api_notify_review_decision(int64_t, int64_t, const char *);
+void	todo_webhook_ai_state(struct session *, struct window *,
+	    const char *, const char *);
+
+void	todo_webhook_card_state(int64_t, int64_t, const char *, const char *,
+	    const char *);
 
 void	todo_pane_paste(struct window_pane *, const char *);
 

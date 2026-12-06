@@ -1237,6 +1237,7 @@ struct menu_item {
 };
 struct menu {
 	const char		*title;
+	char			*link;
 	struct menu_item	*items;
 	u_int			 count;
 	u_int			 width;
@@ -1679,6 +1680,7 @@ struct environ_entry {
 
 	int		 flags;
 #define ENVIRON_HIDDEN 0x1
+#define ENVIRON_AUTO 0x2
 
 	RB_ENTRY(environ_entry) entry;
 };
@@ -1771,6 +1773,7 @@ struct mouse_event {
 
 	int		statusat;
 	u_int		statuslines;
+	u_int		statustop;
 	int		sideat;
 	u_int		sidewidth;
 
@@ -2396,6 +2399,7 @@ struct client {
 	struct event		 exit_timer;
 	u_int			 click_button;
 	struct mouse_event	 click_event;
+	char			*mouse_link_press;
 
 	struct status_line	 status;
 	struct side_status_line	 side_status;
@@ -2468,6 +2472,7 @@ struct client {
 #define CLIENT_TODO_DIALOG 0x80000000000ULL
 #define CLIENT_ARGUMENTS 0x100000000000ULL
 #define CLIENT_TODO_FULL 0x200000000000ULL
+#define CLIENT_NOUPDATEENV 0x400000000000ULL
 #define CLIENT_ALLREDRAWFLAGS		\
 	(CLIENT_REDRAWWINDOW|		\
 	 CLIENT_REDRAWSTATUS|		\
@@ -2697,6 +2702,7 @@ struct spawn_context {
 #define SPAWN_SPLIT 0x400
 #define SPAWN_MODAL 0x800
 #define SPAWN_FLOATOVERZOOM 0x1000
+#define SPAWN_SESSIONENV 0x2000
 };
 
 /* Paste buffer. */
@@ -2878,8 +2884,10 @@ void		 format_defaults_paste_buffer(struct format_tree *,
 		     struct paste_buffer *);
 void		 format_lost_client(struct client *);
 char		*format_grid_word(struct grid *, u_int, u_int);
+char		*format_grid_link(struct grid *, u_int, u_int);
 char		*format_grid_hyperlink(struct grid *, u_int, u_int,
 		     struct screen *);
+char		*format_mouse_link(struct mouse_event *);
 char		*format_grid_line(struct grid *, u_int);
 
 /* events-payload.c */
@@ -3074,6 +3082,8 @@ void	environ_clear(struct environ *, const char *);
 void	environ_put(struct environ *, const char *, int);
 void	environ_unset(struct environ *, const char *);
 void	environ_update(struct options *, struct environ *, struct environ *);
+void	environ_update_ssh(struct options *, struct environ *, struct environ *,
+	    struct environ *);
 void	environ_push(struct environ *);
 void printflike(2, 3) environ_log(struct environ *, const char *, ...);
 struct environ *environ_for_session(struct session *, int);
@@ -3480,7 +3490,6 @@ int	 server_is_exiting(void);
 void	 server_add_accept(int);
 void printflike(1, 2) server_add_message(const char *, ...);
 int	 server_create_socket(uint64_t, char **);
-void	 server_decide_notify(struct evbuffer *);
 
 /* server-client.c */
 extern struct clients dead_clients;
@@ -4221,6 +4230,7 @@ char		*window_copy_get_line(struct window_pane *, u_int);
 int		 window_copy_get_current_offset(struct window_pane *, u_int *,
 		     u_int *);
 char		*window_copy_get_hyperlink(struct window_pane *, u_int, u_int);
+char		*window_copy_get_link(struct window_pane *, u_int, u_int);
 void		 window_copy_set_line_numbers(struct window_pane *, int);
 
 /* window-customize.c */
@@ -4491,6 +4501,7 @@ struct github_card {
 	char		*failed;
 	char		*head;
 	int64_t		 comments;
+	char		*due;
 };
 void		 github_start(void);
 void		 github_stop(void);
@@ -4572,6 +4583,8 @@ char		*todo_read_file(const char *);
 int		 todo_write_file(const char *, const char *);
 void		 todo_add_project(const char *);
 void		 todo_add(int64_t, const char *);
+void		 todo_add_due(int64_t, const char *, const char *);
+void		 todo_set_due(int64_t, const char *);
 void		 todo_cards_changed(int64_t, int);
 void		 todo_ai_state_changed(struct session *, struct window *,
 		     const char *);
@@ -4614,6 +4627,7 @@ void		 todo_api_project_add(struct cmdq_item *, struct api_call *);
 void		 todo_api_todo_list(struct cmdq_item *, struct api_call *);
 void		 todo_api_todo_show(struct cmdq_item *, struct api_call *);
 void		 todo_api_todo_add(struct cmdq_item *, struct api_call *);
+void		 todo_api_todo_due(struct cmdq_item *, struct api_call *);
 void		 todo_api_issue_list(struct cmdq_item *, struct api_call *);
 void		 todo_api_issue_show(struct cmdq_item *, struct api_call *);
 void		 todo_api_pr_list(struct cmdq_item *, struct api_call *);

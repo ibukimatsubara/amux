@@ -28,7 +28,7 @@ HOME=$DIR/home
 AMUX_GITHUB_SOCKET=$DIR/github.sock
 export TMUX_TMPDIR HOME AMUX_GITHUB_SOCKET
 mkdir -p "$HOME/.config/amux" "$HOME/proj" "$DIR/bin"
-printf '{"language":"ja"}\n' >"$HOME/.config/amux/settings.json"
+printf '{"language":"ja","card_icons":"none"}\n' >"$HOME/.config/amux/settings.json"
 PROJ=$(cd "$HOME/proj" && pwd -P)
 SOCKET=$DIR/amux-$(id -u)/todo.sock
 INNER="$TEST_TMUX -Ldlg-inner -f/dev/null"

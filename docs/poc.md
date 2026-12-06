@@ -5,35 +5,35 @@ amux の看板（TODO・Issue・PR）と Claude Code を使うまでの手順で
 ## ビルドと配置
 
 必要なツールと版、ビルドと配置の手順は [build.md](build.md) にまとめています。
-`amux`・`amux-todo`・`amux-github`・`amux-decide` の4つを、`PATH` の通った同じフォルダに置きます。
-`amux-decide` は判断キューです。構成・DB・受け渡しは [decide-server.png](decide-server.png)（元の図は [decide-server.excalidraw](decide-server.excalidraw)）にまとめています。
+`amux`・`amux-todo`・`amux-github` の3つを、`PATH` の通った同じフォルダに置きます。
 
 看板を使うには、ほかに次のものが要ります。
 
 - `gh`（GitHub にログイン済み。`gh auth status` で確かめる）
 - `claude`（Claude Code。TODO から開くときに使う）
+- `curl`（webhook を送るとき。`build.md` の手順で入る）
 
-### 外のエージェントへ知らせる（webhook）
+### 状態変化を webhook で知らせる
 
-`~/.config/amux/settings.json` の `decide.hooks` に URL を並べると、次のときに `amux-decide` がその URL へ JSON を POST します。
-常駐の AI エージェントやチャットのボットが、状態を読みに行かなくても判断待ちに気づけるようにするためのものです。
-送るのは1回だけで、失敗しても送り直しません。
-URL は `http://` だけに対応します（`https://` には送れません）。
+`~/.config/amux/settings.json` の `webhooks` に URL を並べると、カードの状態が変わったときに JSON を POST します。
+常駐のエージェントやチャットが、amux を読みに行かなくても確認待ちや修正待ちに気づけます。
 
 ```json
-{"decide": {"hooks": ["http://<ボットの受け口>"]}}
+{"webhooks": ["https://hooks.slack.com/services/...", "http://127.0.0.1:9000/amux"]}
 ```
 
-| `event` | 送るとき | ほかの中身 |
-| --- | --- | --- |
-| `decision` | `amux-decide ask` で判断のカードが出たとき | カード全体と、答えを返す `url` |
-| `session_needs_confirmation` | カードの会話が確認待ちになったとき | `session`（API の会話一覧と同じ形。`ai.session_id` で会話を操作できる） |
-| `session_done` | カードの会話が返答済みになったとき | `session`（同上） |
-| `review_decision` | PR が `!判断待ち` になったとき（レビューが人の判断を求めたとき、またはスケジュールの修正回数が上限に達したとき） | `project`（`id`・`name`）と `about`（`kind`・`number`・`title`） |
+送るのは、状態が変わったときの1回だけです。再送はしません。
 
-`decision` 以外の3つには、知らせた amux server のソケット（`server_socket`）も付けます。amux server を複数動かすと会話の id が重なるためです。
-スケジュールが始めた会話の確認待ち・返答済みは送りません。結果は `review_decision` で分かるためです。
-amux を起動した時点ですでに判断待ちの PR と、判断待ちの状態で新しく現れた PR も送りません。
+| `to` | 送るとき |
+| --- | --- |
+| `waiting` | カードの会話が確認待ちになったとき |
+| `replied` | カードの会話が返答済みになったとき |
+| `review_waiting` | PR がレビュー待ちになったとき |
+| `fix_waiting` | PR が修正待ち（Waiting for fixes）になったとき |
+
+JSON は `event`（`state_changed`）・`server_socket`・`at`・`project`・`target`・`from`・`to` を持ちます。
+`target` は、会話なら `{"type":"session","id":"@12","about":{"kind":"todo","id":"5","title":"..."}}`、PR なら `{"type":"card","kind":"pr","number":10,"title":"..."}` です。
+URL ごとに独立して送るので、1つが失敗しても、ほかの URL と amux は止まりません。
 
 ## 使い方
 
@@ -41,6 +41,7 @@ amux を起動した時点ですでに判断待ちの PR と、判断待ちの�
 amux                              # amux-todo と amux-github も一緒に起動する
 amux project add ~/Code/myrepo   # プロジェクトを登録すると、そのフォルダのセッションができる
 amux todo add "牛乳を買う"         # プロジェクトなしの TODO を足す（--project で指定もできる）
+amux todo due 12 2026-12-24       # TODO に期日を付ける（--clear で外す、add の --due でも付く）
 ```
 
 `amux` は、起動するたびにホームを開いて始まります。
@@ -60,7 +61,7 @@ amux todo add "牛乳を買う"         # プロジェクトなしの TODO を�
 ホームで `a` を押すと、プロジェクトなしの TODO を足します。その会話はホームのフォルダ（`~`）で始まります。
 プロジェクトなしの TODO は、`m` のダイアログの `プロジェクトへ移す` でプロジェクトへ移せます。開いている会話も一緒に移ります。
 
-画面は上から、ヘッダー行（`amux v0.1.0`）、プロジェクト行、TODO 欄（左 2/3）と、選んだカードのウィンドウ（右 1/3）、ステータス行です。
+画面は上から、ヘッダー行（`amux v0.2.0` のように、`amux -V` と同じバージョン）、プロジェクト行、TODO 欄（左 2/3）と、選んだカードのウィンドウ（右 1/3）、ステータス行です。
 ステータス行の先頭には、キーが届いている先を `board`（TODO 欄）・`home`（ホーム）か `shell`（右のウィンドウ）の札で出し、続けてそこで使えるキーを出します。
 キーが届いている区画は、テーマの強調の色の線で囲みます。TODO 欄では選んでいる列の左右と上下の線、右のウィンドウに入っているときは TODO 欄との区切り線と右の欄の見出しです。
 
@@ -81,14 +82,16 @@ amux todo add "牛乳を買う"         # プロジェクトなしの TODO を�
 
 スニペット（よく送る指示の定型文）を設定画面で登録していると、会話のないカードでは `Enter` の、どのカードでも操作画面（`m`）の選ぶダイアログが開きます。
 `Enter` のダイアログは、先頭の `新規チャット` と続くスニペットの行です。`新規チャット` は、ダイアログを開いている間に会話ができていても、新しい会話を始めます。会話のあるカードの `Enter` は、その会話に入ります（シェルのウィンドウには入りません）。
-スニペットを選ぶと、その文字列を最初の依頼にして `agent` のエージェントで新しい会話を始めます。
+スニペットを選ぶと、その文字列を最初の依頼にして新しい会話を始めます。エージェントは、スニペットに選んだもの（選んでいなければ `agent` のエージェント）です。
+設定画面のスニペットでは、各スニペットの下の `エージェント` の行で、会話を始めるエージェントを選べます（選択肢はスケジュールと同じ）。エージェントを選ぶと `モデル` と `effort` の行が出て、同じくスケジュールと同じ一覧から選べます。`既定` のままのスニペットは `agent` のエージェントで始めます。
+settings.json では、エージェントを選んだスニペットは `{"text": "レビューして", "agent": "codex", "model": "…", "effort": "high"}` の形、選んでいないものは文字列のまま書きます。
 スニペットを送ったあとも、キーは看板に残ります。
 スニペットが1件も無いときは、会話の無いカードの `Enter` はダイアログを出さず、シェルがあればそこに入り、窓が無ければ新しい会話を始めます。
 
 `m` を押すと、画面全体の中央に、看板に重ねてダイアログが開きます。色は看板と同じテーマの色です。
 枠の見出しはカードの名前（Issue・PR は `#番号 タイトル`）で、その下にカードの列と状態、`新しい会話を始める`、登録してあるスニペット、`シェルを開く` が並びます。
 `新しい会話を始める` は settings.json の `agent` のエージェントで始めます。
-続く `会話` には、そのカードの会話を新しい順に並べます。Claude Code の会話は最初の依頼を受けた時点から amux-todo が覚え、終わった会話も並んで、選ぶと `claude --resume` で続きから再開します。依頼を送らずに終えた会話は残りません。Codex・Pi・dsh-tui・Antigravity CLI（`agy`）の会話は、開いている間だけ並びます。
+続く `会話` には、そのカードの会話を新しい順に並べます。Claude Code の会話は最初の依頼を受けた時点から amux-todo が覚え、終わった会話も並んで、選ぶと `claude --resume` で続きから再開します。依頼を送らずに終えた会話は残りません。Codex・Pi・dsh-tui の会話も最初の依頼から覚え、選ぶと `codex resume`・`pi --session`・`dsh-tui --resume` で続きから再開します。Antigravity CLI（`agy`）の会話は、開いている間だけ並びます。
 会話の名前は最初に送った依頼の1行目で、開いている会話には 作業中・確認待ち・返答済み を出します。
 `amux session start`（MCP の `session_start`）で始めた会話には、開いている間、誰が始めたかを `--by` の名前で `by my-bot` のように出し、`--by` が無ければ `by CLI` と出します。看板から始めた会話には出しません。
 新しい5件のあとに `すべての会話（N件）…` があり、選ぶとすべての会話を並べ直して開きます。PR のカードは、紐づく Issue の会話も並べます。
@@ -118,7 +121,7 @@ Claude Code の中では `Ctrl+]`・`Ctrl+q`・`Alt+q` で TODO 欄へ戻りま�
 
 | 分類 | 右の行で変えられるもの |
 |---|---|
-| 表示 | テーマ（`terminal` と `themes/` のファイルを順に回す）、TODO 欄の幅（50・60・67・75・85% を回す）、既定のエージェント（Claude Code・Codex・Pi・dsh-tui・Antigravity CLI を回す）とその下のモデル・effort（Enter でスケジュールと同じ一覧から選ぶ。Claude Code では `claude_models` のモデルも出る。`既定` はエージェント側の設定どおり。カードから会話を始めるときに使い、エージェントを変えると `既定` に戻る。`agent_model`・`agent_effort`）、完了した TODO を隠すまでの時間（1・6・12・24・48時間・隠さない を回す、`todo_done_hours`）、出す完了の数（5・10・20・50件・すべて を回す、`todo_done_limit`）、カードのタイトルの行数（1・2・3行を回す。既定は1行で、長いタイトルはその行数まで折り返し、収まらない分は最後の行で切る）。`settings.json` に保存する |
+| 表示 | テーマ（`terminal` と `themes/` のファイルを順に回す）、TODO 欄の幅（50・60・67・75・85% を回す）、既定のエージェント（Claude Code・Codex・Pi・dsh-tui・Antigravity CLI を回す）とその下のモデル・effort（Enter でスケジュールと同じ一覧から選ぶ。Claude Code では `claude_models` のモデルも出る。`既定` はエージェント側の設定どおり。カードから会話を始めるときに使い、エージェントを変えると `既定` に戻る。`agent_model`・`agent_effort`）、完了した TODO を隠すまでの時間（1・6・12・24・48時間・隠さない を回す、`todo_done_hours`）、出す完了の数（5・10・20・50件・すべて を回す、`todo_done_limit`）、カードのタイトルの行数（1・2・3行を回す。既定は1行で、長いタイトルはその行数まで折り返し、収まらない分は最後の行で切る）、カードのアイコン（Nerd Font・なし を回す、`card_icons`。Nerd Font ではカードの番号の `#` の代わりに、PR は青のプルリクエスト、Issue は緑の Issue のアイコンを出す。PR に紐づく Issue の番号も Issue のアイコンにする。なし では今までどおり `#` を出す。端末のフォントが Nerd Font でないときは なし にする）。`settings.json` に保存する |
 | プロジェクト | プロジェクト行の並び順（`J` で下へ、`K` で上へ）。`d` で一覧から外し、その会話を閉じる（フォルダは消さない）。`amux project add` で同じフォルダを足すと戻る |
 | スケジュール | `schedules.json` のスケジュールの名前・きっかけと、ON にしているプロジェクト。スケジュールは `projects` に入っているプロジェクトでだけ動き、全体の ON・OFF はない。各スケジュールの下の行は今いるプロジェクトの ON・OFF で、`Enter` でそのプロジェクトを `projects` に足す・外す。その下のエージェント・モデル・effort の行は、`Enter` でエージェント（Claude Code・Codex・Pi・Antigravity CLI・dsh-tui）と、そのエージェントのモデルと effort の段階（いずれも既定を含む）から選ぶ。モデルは名前と説明で並び、effort は Claude Code が low・medium・high・xhigh・max、Codex が `models_cache.json` の段階（モデルが既定なら一覧の全モデルの段階を重複なく）、Pi が off・minimal・low・medium・high・xhigh・max、agy が low・medium・high・xhigh・max です。エージェントを変えるとモデルと effort は既定に戻る。dsh-tui は自分の設定を外からの指定より優先するので、モデルと effort の行は「dsh-tui の設定どおり」と出て `Enter` では変えられない。`e` で選んだスケジュールを、`a` で新しいスケジュールを `$EDITOR` で編集する。名前ときっかけも出す。各スケジュールの最後の依頼文の行は prompt を `⏎` で区切って出し、`Enter` で prompt だけを `$EDITOR` で直して `schedules.json` に保存する。スケジュールとスケジュールの間には右の欄の幅いっぱいの横線が入り、カーソルは止まらない |
 | スニペット | `Enter` で送る定型文（`snippets`）。`a` で足し、`Enter` で選んだ行の文字を直し、`d` で消す。`settings.json` に保存する。改行を含むスニペットは、この一覧と `Enter` の選択肢では改行を `⏎` で出す |

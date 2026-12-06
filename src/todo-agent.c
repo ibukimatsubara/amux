@@ -41,6 +41,8 @@ static char *
 todo_codex_hook_command(const char *state);
 static char *
 todo_codex_name_command(const char *name_todo);
+static char *
+todo_codex_conversation_command(const char *amux_todo);
 static int
 todo_codex_hook_found(struct json_node *event, const char *marker);
 static void
@@ -814,6 +816,30 @@ todo_codex_name_command(const char *name_todo)
 	return (command);
 }
 
+/*
+ * Each prompt records the conversation it is in, so one that /new or
+ * /resume starts in Codex is kept too, and puts its id on the window.
+ */
+static char *
+todo_codex_conversation_command(const char *amux_todo)
+{
+	char	*command;
+
+	xasprintf(&command,
+	    "if [ -n \"${AMUX_PANE-}\" ] && [ -n \"${AMUX_BIN-}\" ] && "
+	    "[ \"${AMUX_CARD_AGENT-}\" = codex ]; then "
+	    "input=$(cat); "
+	    "printf '%%s\\n' \"$input\" | '%s' conversation-title "
+	    "\"$AMUX_CARD_PROJECT\" \"$AMUX_CARD_KIND\" "
+	    "\"$AMUX_CARD_NUMBER\" codex >/dev/null 2>&1; "
+	    "new=$(printf '%%s\\n' \"$input\" | sed -n "
+	    "'s/.*\"session_id\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p'); "
+	    "if [ -n \"$new\" ]; then \"$AMUX_BIN\" set -w -t \"$AMUX_PANE\" "
+	    "@conversation \"$new\" >/dev/null 2>&1; fi; "
+	    "else cat >/dev/null 2>&1; fi; :", amux_todo);
+	return (command);
+}
+
 /* Whether a Codex event already holds the hook for marker. */
 static int
 todo_codex_hook_found(struct json_node *event, const char *marker)
@@ -908,6 +934,12 @@ todo_codex_hooks(struct client *c)
 	event = json_find(hooks, "UserPromptSubmit");
 	if (!todo_codex_hook_found(event, "name-todo")) {
 		command = todo_codex_name_command(name_todo);
+		todo_codex_hook_add(event, command);
+		free(command);
+		changed = 1;
+	}
+	if (!todo_codex_hook_found(event, "conversation-title")) {
+		command = todo_codex_conversation_command(name_todo);
 		todo_codex_hook_add(event, command);
 		free(command);
 		changed = 1;
@@ -1080,6 +1112,25 @@ todo_pi_extension(void)
 	    "\\x1b\\\\`);\n"
 	    "}\n"
 	    "\n"
+	    "function recordConversation(event, ctx) {\n"
+	    "\tif (process.env.AMUX_CARD_AGENT !== \"pi\") return;\n"
+	    "\tconst id = ctx?.sessionManager?.getSessionId();\n"
+	    "\tif (!id) return;\n"
+	    "\tconst command = spawn(\"%s\", [\"conversation-title\",\n"
+	    "\t\tprocess.env.AMUX_CARD_PROJECT, process.env.AMUX_CARD_KIND,\n"
+	    "\t\tprocess.env.AMUX_CARD_NUMBER, \"pi\"]);\n"
+	    "\tcommand.on(\"error\", () => {});\n"
+	    "\tcommand.stdin.end(JSON.stringify({ session_id: id, "
+	    "prompt: event.prompt }));\n"
+	    "\tconst amux = process.env.AMUX_BIN;\n"
+	    "\tconst pane = process.env.AMUX_PANE;\n"
+	    "\tif (!amux || !pane) return;\n"
+	    "\tconst set = spawn(amux, [\"set\", \"-w\", \"-t\", pane,\n"
+	    "\t\t\"@conversation\", id]);\n"
+	    "\tset.on(\"error\", () => {});\n"
+	    "\tset.stdin.end();\n"
+	    "}\n"
+	    "\n"
 	    "async function nameTodo(id, text, ctx) {\n"
 	    "\ttry {\n"
 	    "\t\tconst result = await ctx.modelRegistry.streamSimple(ctx.model, {\n"
@@ -1110,6 +1161,8 @@ todo_pi_extension(void)
 	    "\tlet running = false;\n"
 	    "\tlet named = false;\n"
 	    "\tpi.on(\"before_agent_start\", (event, ctx) => {\n"
+	    "\t\tif (event?.messageType === \"user\")\n"
+	    "\t\t\trecordConversation(event, ctx);\n"
 	    "\t\tconst id = process.env.AMUX_NAME_TODO;\n"
 	    "\t\tif (named || event?.messageType !== \"user\" || !id || "
 	    "!ctx?.model) return;\n"
@@ -1130,15 +1183,16 @@ todo_pi_extension(void)
 	    "\t\trunning = false;\n"
 	    "\t\treport(\"done\");\n"
 	    "\t});\n"
-	    "}\n", escaped);
+	    "}\n", escaped, escaped);
 	free(escaped);
 	(void)todo_write_if_changed(path, extension);
 	free(extension);
 	return (path);
 }
 
-/* The dsh-tui plugin, given as a --patch overlay, that hands amux-todo the
- * title dsh-tui's own model made for the first message. */
+/* The dsh-tui plugin, given as a --patch overlay, that records each
+ * conversation with amux-todo and hands it the title dsh-tui's own model made
+ * for the first message. */
 static char *
 todo_dsh_tui_patch(void)
 {
@@ -1159,7 +1213,7 @@ todo_dsh_tui_patch(void)
 	xasprintf(&contents,
 	    "import { spawn } from \"node:child_process\";\n"
 	    "\n"
-	    "export const name = \"amux-name-todo\";\n"
+	    "export const name = \"amux-card-conversation\";\n"
 	    "\n"
 	    "export function apply(ctx) {\n"
 	    "\tlet first;\n"
@@ -1167,7 +1221,34 @@ todo_dsh_tui_patch(void)
 	    "\tlet named = false;\n"
 	    "\tconst same = (a, b) =>\n"
 	    "\t\t(a?.id == null || b?.id == null) ? a === b : a.id === b.id;\n"
+	    "\tconst text = (content) => {\n"
+	    "\t\tif (typeof content === \"string\") return content;\n"
+	    "\t\tif (!Array.isArray(content)) return \"\";\n"
+	    "\t\treturn content.filter((part) => part?.type === \"text\")\n"
+	    "\t\t\t.map((part) => part.text).join(\"\");\n"
+	    "\t};\n"
+	    "\tconst record = (session, content) => {\n"
+	    "\t\tif (process.env.AMUX_CARD_AGENT !== \"dsh-tui\" ||\n"
+	    "\t\t    session?.id == null) return;\n"
+	    "\t\tconst id = String(session.id);\n"
+	    "\t\tconst command = spawn(\"%s\", [\"conversation-title\",\n"
+	    "\t\t\tprocess.env.AMUX_CARD_PROJECT, process.env.AMUX_CARD_KIND,\n"
+	    "\t\t\tprocess.env.AMUX_CARD_NUMBER, \"dsh-tui\"]);\n"
+	    "\t\tcommand.on(\"error\", () => {});\n"
+	    "\t\tcommand.stdin.end(JSON.stringify({ session_id: id,\n"
+	    "\t\t\tprompt: text(content) }));\n"
+	    "\t\tconst amux = process.env.AMUX_BIN;\n"
+	    "\t\tconst pane = process.env.AMUX_PANE;\n"
+	    "\t\tif (!amux || !pane) return;\n"
+	    "\t\tconst set = spawn(amux, [\"set\", \"-w\", \"-t\", pane,\n"
+	    "\t\t\t\"@conversation\", id]);\n"
+	    "\t\tset.on(\"error\", () => {});\n"
+	    "\t\tset.stdin.end();\n"
+	    "\t};\n"
 	    "\tctx.on(\"session/event\", (session, event) => {\n"
+	    "\t\tif (event?.type === \"user/message\" &&\n"
+	    "\t\t    event.data?.source?.kind === \"user\")\n"
+	    "\t\t\trecord(session, event.data.content);\n"
 	    "\t\tif (named) return;\n"
 	    "\t\tif (event?.type === \"user/message\") {\n"
 	    "\t\t\tif (!seen && event.data?.source?.kind === \"user\") {\n"
@@ -1188,7 +1269,7 @@ todo_dsh_tui_patch(void)
 	    "\t\tcommand.stdin.end(JSON.stringify({ title: "
 	    "event.data.title }));\n"
 	    "\t});\n"
-	    "}\n", escaped);
+	    "}\n", escaped, escaped);
 	free(escaped);
 	if (todo_write_if_changed(plugin, contents) != 0) {
 		free(contents);
@@ -1201,7 +1282,7 @@ todo_dsh_tui_patch(void)
 	free(plugin);
 	xasprintf(&contents,
 	    "- insert:\n"
-	    "    - id: amux-name-todo\n"
+	    "    - id: amux-card-conversation\n"
 	    "      name: \"%s\"\n", escaped);
 	free(escaped);
 	if (todo_write_if_changed(patch, contents) != 0) {
@@ -1348,11 +1429,13 @@ todo_card_context(struct session *s, struct todo_card *card)
 			if (card->kind == TODO_CARD_PR) {
 				xasprintf(&out, tr(MSG_AGENT_CONTEXT_PR), repo,
 				    (long long)card->id, gc.title, repo,
-				    (long long)card->id, dir);
+				    (long long)card->id, dir,
+				    (long long)card->id, repo);
 			} else {
 				xasprintf(&out, tr(MSG_AGENT_CONTEXT_ISSUE), repo,
 				    (long long)card->id, gc.title, repo,
-				    (long long)card->id, dir);
+				    (long long)card->id, dir,
+				    (long long)card->id, repo);
 			}
 		}
 	}
@@ -1503,7 +1586,6 @@ todo_spawn_card_common(struct session *s, struct client *c,
 	struct environ			*env;
 	struct winlink			*wl;
 	int64_t				 project_id = 0;
-	int				 name_todo = 0;
 	char				*amux, *settings, *extension;
 	char				*cause = NULL, **argv = NULL;
 	char				*context = NULL, *escaped, *option;
@@ -1520,12 +1602,20 @@ todo_spawn_card_common(struct session *s, struct client *c,
 		    (long long)card->id);
 		title = todo_todo_title(project_id, card->id);
 		if (title != NULL && strcmp(title, TODO_WAITING_TITLE) == 0) {
-			name_todo = 1;
 			environ_set(env, "AMUX_NAME_TODO", 0, "%lld",
 			    (long long)card->id);
 		}
 	}
 	if (!shell) {
+		environ_set(env, "AMUX_CARD_PROJECT", 0, "%lld",
+		    (long long)project_id);
+		environ_set(env, "AMUX_CARD_KIND", 0, "%s",
+		    todo_card_kind_names[card->kind]);
+		environ_set(env, "AMUX_CARD_NUMBER", 0, "%lld",
+		    (long long)card->id);
+		/* An agent started inside another one's window inherits these. */
+		environ_set(env, "AMUX_CARD_AGENT", 0, "%s",
+		    todo_agent_names[agent]);
 		context = todo_card_context(s, card);
 		switch (agent) {
 		case TODO_AGENT_CLAUDE:
@@ -1551,6 +1641,10 @@ todo_spawn_card_common(struct session *s, struct client *c,
 		case TODO_AGENT_CODEX:
 			todo_codex_hooks(c);
 			todo_argv_add(&argv, &argc, xstrdup("codex"));
+			if (resume != NULL) {
+				todo_argv_add(&argv, &argc, xstrdup("resume"));
+				todo_argv_add(&argv, &argc, xstrdup(resume));
+			}
 			if (context != NULL) {
 				escaped = todo_toml_escape(context);
 				todo_codex_option(&option, escaped);
@@ -1561,6 +1655,10 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			break;
 		case TODO_AGENT_PI:
 			todo_argv_add(&argv, &argc, xstrdup("pi"));
+			if (resume != NULL) {
+				todo_argv_add(&argv, &argc, xstrdup("--session"));
+				todo_argv_add(&argv, &argc, xstrdup(resume));
+			}
 			if ((extension = todo_pi_extension()) != NULL) {
 				todo_argv_add(&argv, &argc, xstrdup("-e"));
 				todo_argv_add(&argv, &argc, extension);
@@ -1573,10 +1671,13 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			break;
 		case TODO_AGENT_DSH_TUI:
 			todo_argv_add(&argv, &argc, xstrdup("dsh-tui"));
-			if (name_todo &&
-			    (extension = todo_dsh_tui_patch()) != NULL) {
+			if ((extension = todo_dsh_tui_patch()) != NULL) {
 				todo_argv_add(&argv, &argc, xstrdup("--patch"));
 				todo_argv_add(&argv, &argc, extension);
+			}
+			if (resume != NULL) {
+				todo_argv_add(&argv, &argc, xstrdup("--resume"));
+				todo_argv_add(&argv, &argc, xstrdup(resume));
 			}
 			if (context != NULL) {
 				environ_set(env, "DSH_TUI_PERSONA", 0,
@@ -1603,6 +1704,9 @@ todo_spawn_card_common(struct session *s, struct client *c,
 		case TODO_AGENT_COUNT:
 			break;
 		}
+		if (resume != NULL && conversation == NULL &&
+		    agent != TODO_AGENT_AGY)
+			conversation = xstrdup(resume);
 		todo_agent_options(&argv, &argc, agent, model, effort);
 		/*
 		 * The other agents take their first message after --, so a
@@ -1654,7 +1758,7 @@ todo_spawn_card_common(struct session *s, struct client *c,
 	if (shell)
 		options_set_string(wl->window->options, "@card_shell", 0, "1");
 	else {
-		if (agent == TODO_AGENT_CLAUDE) {
+		if (conversation != NULL) {
 			options_set_string(wl->window->options, "@conversation",
 			    0, "%s", conversation);
 			free(conversation);

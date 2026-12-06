@@ -2,126 +2,206 @@
 
 ![amux — agent multiplexer](logo/amux-social.png)
 
-amux は、TODO・GitHub の Issue・PR と、それを進める AI エージェントの会話を1つの端末にまとめるターミナルマルチプレクサです。
-[tmux](https://github.com/tmux/tmux) のフォークで、tmux のセッション・ウィンドウの上に看板（カンバン）を載せています。
+amux is a terminal multiplexer that keeps your TODOs, GitHub issues and pull
+requests, and the AI coding agent conversations working on them, in one
+terminal.
+It is a fork of [tmux](https://github.com/tmux/tmux) that adds a kanban board
+on top of tmux sessions and windows.
 
-複数のリポジトリで Claude Code や Codex を並行して動かすと、どの会話がどの作業のものか、どれが返事を待っているかが分からなくなります。
-amux では、カード1枚ごとにエージェントの会話を持たせ、看板でカードを選ぶとその会話が右に出ます。
-会話が「作業中」「確認待ち」「返答済み」のどれかはカードに出るので、手が空いたときに返事を待っているカードから順に見ていけます。
+When you run Claude Code or Codex in parallel across several repositories, it
+gets hard to tell which conversation belongs to which task, and which one is
+waiting for you.
+In amux, each card owns its agent conversations, and selecting a card on the
+board shows its conversation on the right.
+Each card shows whether its conversation is working, waiting for you, or has
+replied, so when you have a moment you can go through the waiting cards first.
 
-![amux の画面: 左に TODO・Issue・PR のカードが並ぶ看板、右に選んだ Issue で作業中の Claude Code](docs/images/board.png)
+![The amux screen: a board of TODO, issue and PR cards on the left, and Claude Code working on the selected issue on the right](docs/images/board.png)
 
-## できること
+## Features
 
-- **看板**: プロジェクト（リポジトリのフォルダ）ごとに、TODO・実装・レビュー・承認済みの列でカードを並べます。TODO は自分で足し、Issue・PR は GitHub から取り込みます。
-- **ホーム**: 全プロジェクトのうち、会話が確認待ちか返答済みのカードと、どのプロジェクトにも入っていない TODO を1画面に集めます。`amux` を起動すると最初にここを開きます。
-- **セッション（会話）**: カードで `Enter` を押すと、そのカード用のエージェントの会話を開きます。1枚のカードに会話とシェルを複数持て、終わった Claude Code の会話は `claude --resume` で続きから再開できます。使えるエージェントは Claude Code・Codex・Pi・dsh-tui・Antigravity CLI（`agy`）です。
-- **スニペット**: よく送る指示を定型文として登録しておくと、会話のないカードでは `Enter` で、どのカードでも操作画面（`m`）で選べて、選んだスニペットを最初の依頼にして新しい会話を始めます。
-- **スケジュール**: 時刻・一定間隔・GitHub のできごと（レビュー待ちの PR、CI の失敗、新しい Issue など）・会話の返答をきっかけに、決めた指示でエージェントを動かします。PR の自動レビュー・指摘の自動修正・Issue の自動実装などのひな形が入っています（最初はすべて OFF）。
-- **TODO・Issue・PR 連携**: GitHub の Issue・PR はプロジェクトの `origin` から60秒おきに取り込みます。PR のカードには CI・競合・レビューの状態が出て、看板から Approve・マージ・クローズができます。
-- **CLI と MCP**: `amux session start` などのコマンドと、組み込みの MCP サーバー（`amux mcp`）で、ほかのエージェントからカードの会話を始めたり、TODO やスケジュールを扱ったりできます。
+- **Board**: For each project (a repository folder), cards are laid out in
+  TODO, In progress, Review and Approved columns.
+  You add TODOs yourself; issues and PRs are imported from GitHub.
+- **Home**: Collects, across all projects, the cards whose conversation is
+  waiting for you or has replied, plus the TODOs that belong to no project.
+  This is the first screen when you start `amux`.
+- **Sessions (conversations)**: Press `Enter` on a card to open that card's
+  agent conversation.
+  A card can hold several conversations and shells, and a finished Claude
+  Code conversation can be resumed with `claude --resume`.
+  Supported agents are Claude Code, Codex, Pi, dsh-tui and Antigravity CLI
+  (`agy`).
+- **Snippets**: Save instructions you send often as snippets.
+  Pick one with `Enter` on a card without a conversation, or from the card
+  menu (`m`) on any card, and amux starts a new conversation with that snippet
+  as the first prompt.
+- **Schedules**: Run agents with a fixed prompt on a time of day, at an
+  interval, on a GitHub event (a PR waiting for review, a failed CI run, a new
+  issue, and so on), or when a conversation replies.
+  Templates are included for automatic PR review, fixing review comments, and
+  implementing issues (all off by default).
+- **TODOs, issues and PRs**: Issues and PRs are imported from each project's
+  `origin` every 60 seconds.
+  PR cards show CI, conflict and review status, and you can approve, merge or
+  close a PR from the board.
+- **Notifications**: When a conversation is waiting or has replied, or a PR
+  is waiting for review or fixes, amux sends an asynchronous POST to every URL
+  listed in `webhooks` in `settings.json`.
+- **CLI and MCP**: Commands such as `amux session start` and the built-in MCP
+  server (`amux mcp`) let other agents start conversations on cards and manage
+  TODOs and schedules.
 
-## インストール
+The screen is in English or Japanese.
+By default amux picks Japanese when `LC_ALL`, `LC_MESSAGES` or `LANG` starts
+with `ja`, and English otherwise.
+You can change it under Display in the settings screen (`,`).
 
-[Releases](https://github.com/ibukimatsubara/amux/releases) で公開している版を、`install.sh` で入れます。
-Release にビルド済みのファイルは付けていません。
-`install.sh` がその版のソースを取ってきて手元でビルドするので、先に下の「必要なもの」を入れておきます。
-Linux と macOS で動かしています。
+## Installation
 
-### 必要なもの
+Install a published release from
+[Releases](https://github.com/ibukimatsubara/amux/releases) with `install.sh`.
+Releases do not include prebuilt binaries: `install.sh` fetches the source of
+that release and builds it on your machine, so install the requirements below
+first.
+amux runs on Linux and macOS.
 
-- C のビルド: C コンパイラ・make・autoconf・automake・pkg-config・bison（または yacc）・libevent 2.x・ncurses
-  - macOS（Homebrew）: `brew install autoconf automake pkg-config bison libevent ncurses utf8proc`
-- Rust（`cargo`）: TODO を持つ `amux-todo`、GitHub を取り込む `amux-github`、判断キューの `amux-decide` のビルドに使います。
-- `gh`: GitHub にログインしておきます（`gh auth status` で確かめられます）。
-- エージェントを1つ以上: `claude`（Claude Code）・`codex`・`pi`・`dsh-tui`・`agy` のどれか。
+### Requirements
 
-### Release の版を入れる
+- To build the C part: a C compiler, make, autoconf, automake, pkg-config,
+  bison (or yacc), libevent 2.x and ncurses
+  - macOS (Homebrew): `brew install autoconf automake pkg-config bison libevent ncurses utf8proc`
+- Rust (`cargo`): builds `amux-todo`, which stores TODOs, and `amux-github`,
+  which imports from GitHub.
+- `gh`: logged in to GitHub (check with `gh auth status`).
+- At least one agent: `claude` (Claude Code), `codex`, `pi`, `dsh-tui` or
+  `agy`.
 
-次のコマンドで、指定した版をビルドして `~/.local/bin` に入れます。
-最後に、入った版を `amux 0.1.0 (tmux next-3.9)` のように表示します。
+### Install a release
+
+This command builds the given release and installs it into `~/.local/bin`.
+At the end it prints the installed version, such as
+`amux 0.1.0 (tmux next-3.9)`.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ibukimatsubara/amux/main/install.sh | sh -s -- latest
 ```
 
-末尾の `latest` で、入れる版を選べます。
+The trailing `latest` selects the release to install.
 
-| 指定 | 入る版 |
+| Argument | Installs |
 |---|---|
-| `latest` | いちばん新しい Release |
-| `stable` | 公開から7日以上たった、いちばん新しい Release。最初の Release から7日たつまでは選べない |
-| `v0.1.0` など | その番号の Release。番号は [Releases](https://github.com/ibukimatsubara/amux/releases) で確かめる |
+| `latest` | The newest release |
+| `stable` | The newest release that is at least 7 days old. Not available until 7 days after the first release |
+| `v0.1.0`, etc. | That release. See the numbers on [Releases](https://github.com/ibukimatsubara/amux/releases) |
 
-入れる場所は `PREFIX`（既定は `~/.local`）で変えられます。
-`~/.local/bin` を `PATH` に入れておきます。
+Set `PREFIX` (default `~/.local`) to install somewhere else.
+Make sure `~/.local/bin` is in your `PATH`.
 
-### 更新する
+### Updating
 
-1. 新しい版の中身を [Releases](https://github.com/ibukimatsubara/amux/releases) か [CHANGELOG.md](CHANGELOG.md) で確かめます。
-2. 入れたときと同じコマンドを、もう一度実行します。`latest`・`stable` なら、その時点で当てはまる版に置き換わります。
-3. 動いている amux のサーバーは古い版のままなので、`amux kill-server` で止めてから `amux` を起動し直します。
+1. Check what changed in the new release on
+   [Releases](https://github.com/ibukimatsubara/amux/releases) or in
+   [CHANGELOG.md](CHANGELOG.md).
+2. Run the same command you installed with again.
+   With `latest` or `stable`, it installs whichever release matches at that
+   time.
+3. A running amux server keeps using the old version, so stop it with
+   `amux kill-server` and start `amux` again.
 
-`amux kill-server` を実行すると、カードで開いている会話とシェルも終了します。
-Claude Code の会話は、カードから `claude --resume` で続きを再開できます。
-TODO・プロジェクト・設定は `~/.local/state/amux/` と `~/.config/amux/` に残るので、更新しても消えません。
+`amux kill-server` also ends the conversations and shells open on your cards.
+Claude Code conversations can be resumed from the card with
+`claude --resume`.
+TODOs, projects and settings are kept in `~/.local/state/amux/` and
+`~/.config/amux/`, so updating does not remove them.
 
-必要なツールの版や、手でビルドする手順は [docs/build.md](docs/build.md) にあります。
+Versions released before per-snippet agent, model and effort cannot read
+snippets that have an agent selected.
+If you add, edit or delete a snippet in such an older version, snippets with
+an agent selected are removed from `settings.json`, text and all.
+To downgrade while keeping both the changes made in the older version and the
+removed snippets:
 
-## 使い方
+1. Before switching to the older version, stop the amux server and make a
+   copy of `~/.config/amux/settings.json`.
+2. Before switching back to the newer version, stop the server again and copy
+   the `settings.json` used by the older version under another name.
+   Leave the original `settings.json` where it is.
+3. After switching back, open the current `settings.json` before starting the
+   server.
+   Keep the current `snippets` array as it is, and add to it only the snippets
+   with settings that were removed, taken from the first copy.
+   A snippet with settings is an object with `text` and `agent`.
+   Do not restore plain string snippets, so that additions, changes and
+   deletions made in the older version are kept.
+
+Replacing the whole file or the whole `snippets` array with the copy loses the
+changes made in the older version.
+
+Tested tool versions and manual build steps are in
+[docs/build.md](docs/build.md) (in Japanese).
+
+## Usage
 
 ```sh
-amux                             # 看板を開く（amux-todo と amux-github も一緒に起動する）
-amux project add ~/Code/myrepo   # フォルダをプロジェクトとして登録する
-amux todo add "牛乳を買う"        # プロジェクトなしの TODO を足す（--project で指定もできる）
+amux                             # open the board (also starts amux-todo and amux-github)
+amux project add ~/Code/myrepo   # register a folder as a project
+amux todo add "Buy milk"         # add a TODO with no project (or pass --project)
+amux todo due 12 2026-12-24      # set a due date on TODO 12 (--clear removes it; add also takes --due)
 ```
 
-初めて起動すると、入っているエージェントの確認と、Claude Code・Codex の履歴にあるフォルダからのプロジェクトの取り込みを案内します。
+On first start, amux checks which agents are installed and offers to import
+projects from the folders in your Claude Code and Codex history.
 
-### 主なキー
+### Main keys
 
-amux には tmux のプレフィックスキーがありません。
-キーは看板か、右に出ているカードの会話のどちらかに届きます。
+amux has no tmux prefix key.
+Keys go either to the board or to the conversation of the card shown on the
+right.
 
-| キー | 操作 |
+| Key | Action |
 |---|---|
-| `j` / `k` | カードの上下。右の欄がそのカードの会話に変わる |
-| `h` / `l`・`Tab` | 列の移動 |
-| `]` / `[` | 次・前のプロジェクトへ移る（ホームは最初のプロジェクトの前） |
-| `P` | フォルダを入れてプロジェクトを登録する |
-| `a` | TODO を足す |
-| `A` | TODO を足し、既定のエージェントで会話をすぐ開く。最初の依頼から TODO の名前を付ける |
-| `Space` | TODO の状態を 未着手 → 作業中 → 完了 と回す |
-| `Enter` | カードの会話に入る。会話が無いときは、スニペットがあれば選ぶダイアログを出し、無ければシェルに入る（シェルも無ければ新しい会話を始める） |
-| `m` | カードの操作ダイアログ（新しい会話・過去の会話・シェル・Approve／マージ／クローズ） |
-| `o` | 選んだ Issue・PR の GitHub のページをブラウザで開く |
-| `r` | 今のプロジェクトの GitHub の状態を読み込み直す |
-| `,` | 設定画面（テーマ・幅・既定のエージェント・プロジェクト・スケジュール・スニペット） |
-| `q` | 画面を閉じる（デタッチ）。会話は動き続け、次に `amux` を起動すると戻る |
+| `j` / `k` | Move between cards. The right pane switches to that card's conversation |
+| `h` / `l`, `Tab` | Move between columns |
+| `]` / `[` | Next / previous project (Home comes before the first project) |
+| `P` | Register a project by entering a folder |
+| `a` | Add a TODO |
+| `A` | Add a TODO and immediately open a conversation with the default agent. The TODO is named from the first prompt |
+| `Space` | Cycle a TODO through Not started → In progress → Done |
+| `Enter` | Enter the card's conversation. Without one, show the snippet picker if you have snippets, otherwise enter a shell (or start a new conversation if there is no shell either) |
+| `m` | Card menu (new conversation, past conversations, shell, approve / merge / close) |
+| `o` | Open the selected issue or PR on GitHub in your browser |
+| `r` | Reload the current project's GitHub state |
+| `,` | Settings (theme, width, default agent, projects, schedules, snippets) |
+| `q` | Close the screen (detach). Conversations keep running, and the next `amux` brings you back |
 
-会話の中から看板へ戻るときは `Ctrl+]`・`Ctrl+q`・`Alt+q` を押します。
-ダイアログ・設定画面を含む詳しい操作は [docs/poc.md](docs/poc.md) にまとめています。
+To go back to the board from a conversation, press `Ctrl+]`, `Ctrl+q` or
+`Alt+q`.
+More detail, including dialogs and the settings screen, is in
+[docs/poc.md](docs/poc.md) (in Japanese).
 
-### エージェントから使う（CLI・MCP）
+### From agents (CLI and MCP)
 
-カード・会話・プロジェクト・スケジュールは、コマンドからも扱えます。
-`--json` を付けると JSON で返します。
+Cards, conversations, projects and schedules can also be managed from the
+command line.
+Add `--json` to get JSON output.
 
 ```sh
-amux help                                   # コマンドの一覧
-amux session list --project myrepo         # カードの会話の一覧
-echo "この Issue を実装して" | amux session start --project myrepo --about issue:12 --message-stdin
-echo "依存を点検する" | amux schedule create --name 依存の点検 --daily 08:00 --project myrepo --prompt-stdin
+amux help                                   # list commands
+amux session list --project myrepo          # list card conversations
+echo "Implement this issue" | amux session start --project myrepo --about issue:12 --message-stdin
+echo "Check dependencies" | amux schedule create --name dep-check --daily 08:00 --project myrepo --prompt-stdin
 ```
 
-同じコマンドを MCP のツールとしても出しています（`session start` は `session_start`）。
+The same commands are also available as MCP tools (`session start` becomes
+`session_start`).
 
 ```sh
 claude mcp add amux -- amux mcp             # Claude Code
-claude mcp add amux -- ssh <host> amux mcp  # 別のマシンの amux を使う
+claude mcp add amux -- ssh <host> amux mcp  # use amux on another machine
 ```
 
-Codex では `~/.codex/config.toml` に次を書きます。
+For Codex, add this to `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.amux]
@@ -129,19 +209,27 @@ command = "amux"
 args = ["mcp"]
 ```
 
-## 設定とデータの置き場所
+## Settings and data
 
-| ファイル | 中身 |
+| File | Contents |
 |---|---|
-| `~/.config/amux/settings.json` | キー・テーマ・TODO 欄の幅・既定のエージェント・スニペット。設定画面で変えるとすぐ保存される。手で直したら `amux reload-settings` で読み直す |
-| `~/.config/amux/schedules.json` | スケジュール。無ければひな形を書き出す |
-| `~/.config/amux/themes/*.json` | 自分で足すテーマ（組み込みのテーマもある） |
-| `~/.local/state/amux/todo.db` | TODO とプロジェクト |
-| `~/.local/state/amux/github.db` | GitHub の写し（消しても取り直せる） |
+| `~/.config/amux/settings.json` | Keys, theme, language, TODO pane width, default agent and snippets. Changes in the settings screen are saved immediately. After editing by hand, run `amux reload-settings` |
+| `~/.config/amux/schedules.json` | Schedules. Written from a template if missing |
+| `~/.config/amux/themes/*.json` | Your own themes (built-in themes are also available) |
+| `~/.local/state/amux/todo.db` | TODOs and projects |
+| `~/.local/state/amux/github.db` | Copy of GitHub data (safe to delete; it is fetched again) |
 
-## ライセンス
+## Contributing
 
-amux で足した部分は MIT です（[LICENSE](LICENSE)）。
-tmux から引き継いだ部分は tmux の ISC ライセンスです（[COPYING](COPYING)）。
-`src/compat/` など、冒頭に別の表示があるファイルはその表示に従います。
-tmux 本体の説明は [README](README) にあります。
+Bug reports, ideas and pull requests are welcome.
+See [CONTRIBUTING.md](.github/CONTRIBUTING.md) before opening one, and
+[SECURITY.md](SECURITY.md) for reporting security problems privately.
+
+## License
+
+The parts added by amux are under the MIT license ([LICENSE](LICENSE)).
+The parts inherited from tmux are under the tmux ISC license
+([COPYING](COPYING)).
+Files with a different notice at the top, such as those in `src/compat/`,
+follow that notice.
+The original tmux README is in [README](README).

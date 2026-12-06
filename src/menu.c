@@ -479,6 +479,7 @@ menu_free(struct menu *menu)
 	}
 	free(menu->items);
 
+	free(menu->link);
 	free((void *)menu->title);
 	free(menu);
 }
@@ -940,6 +941,8 @@ chosen:
 	} else
 		event = NULL;
 	state = cmdq_new_state(&md->fs, event, 0);
+	cmdq_add_format(state, "menu_link", "%s",
+	    menu->link != NULL ? menu->link : "");
 
 	status = cmd_parse_and_append(item->command, NULL, c, state, &error);
 	if (status == CMD_PARSE_ERROR) {

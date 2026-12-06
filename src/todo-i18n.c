@@ -53,7 +53,10 @@ static const char *todo_messages[MSG_COUNT][LANG_COUNT] = {
 	[MSG_DIALOG_MOVE_DEFERRED]	= { "Move to deferred",
 					    "あとで判断へ移動" },
 	[MSG_DIALOG_BACK_LIST]		= { "Back to the list", "通常の一覧へ戻す" },
-	[MSG_KEYS_SHELL]		= { "Ctrl+] back to board",
+	[MSG_KEYS_SHELL]		= { "Ctrl+click opens  "
+					    "Shift+drag copy  Ctrl+] board",
+					    "Ctrl+クリックで開く  "
+					    "Shift+ドラッグ コピー  "
 					    "Ctrl+] 看板へ戻る" },
 	[MSG_KEYS_DIALOG]		= { "j/k select  Enter run  Esc close",
 					    "j/k 選ぶ  Enter 実行  Esc 閉じる" },
@@ -108,6 +111,9 @@ static const char *todo_messages[MSG_COUNT][LANG_COUNT] = {
 	[MSG_SET_TITLE_LINES]		= { "Card title lines",
 					    "カードのタイトルの行数" },
 	[MSG_SET_LINES]			= { "%u", "%u行" },
+	[MSG_SET_CARD_ICONS]		= { "Card icons", "カードのアイコン" },
+	[MSG_SET_CARD_ICONS_NERD]	= { "Nerd Font", "Nerd Font" },
+	[MSG_SET_CARD_ICONS_NONE]	= { "None", "なし" },
 	[MSG_SET_SCHEDULE_AGENT]	= { "    Agent  %s",
 					    "    エージェント  %s" },
 	[MSG_SET_SCHEDULE_MODEL]	= { "    Model  %s", "    モデル  %s" },
@@ -130,6 +136,7 @@ static const char *todo_messages[MSG_COUNT][LANG_COUNT] = {
 					    "看板のカードで、会話のないときは %s、"
 					    "いつでも %s で選べて、スニペットを新しい"
 					    "会話として始められます。" },
+	[MSG_SET_SNIPPET_AGENT_DEFAULT]	= { "Default (%s)", "既定（%s）" },
 	[MSG_SET_AGENT_DIALOG]		= { "Agent", "エージェント" },
 	[MSG_SET_MODEL_DIALOG]		= { "Model", "モデル" },
 	[MSG_SET_MODEL_DEFAULT]		= { "Default", "既定" },
@@ -236,21 +243,29 @@ static const char *todo_messages[MSG_COUNT][LANG_COUNT] = {
 					    "Title: %s\n"
 					    "URL: https://github.com/%s/pull/%lld\n"
 					    "Project folder: %s\n"
+					    "First read the body and comments with "
+					    "`gh pr view %lld -R %s --comments`\n"
 					    "Work on the PR's branch",
 					    "対象: %s の PR #%lld\n"
 					    "タイトル: %s\n"
 					    "URL: https://github.com/%s/pull/%lld\n"
 					    "プロジェクトのフォルダ: %s\n"
+					    "はじめに `gh pr view %lld -R %s --comments` "
+					    "で本文とコメントを読む\n"
 					    "PRのブランチで作業を行う" },
 	[MSG_AGENT_CONTEXT_ISSUE]	= { "For %s, Issue #%lld\n"
 					    "Title: %s\n"
 					    "URL: https://github.com/%s/issues/%lld\n"
 					    "Project folder: %s\n"
+					    "First read the body and comments with "
+					    "`gh issue view %lld -R %s --comments`\n"
 					    "Cut a worktree and implement it",
 					    "対象: %s の Issue #%lld\n"
 					    "タイトル: %s\n"
 					    "URL: https://github.com/%s/issues/%lld\n"
 					    "プロジェクトのフォルダ: %s\n"
+					    "はじめに `gh issue view %lld -R %s --comments` "
+					    "で本文とコメントを読む\n"
 					    "worktreeを切って実装を行う" },
 	[MSG_SCHEDULE_PROMPT_TODO]	= { "About TODO \"%s\"\n\n%s",
 					    "TODO「%s」について\n\n%s" },
@@ -270,7 +285,21 @@ static const char *todo_messages[MSG_COUNT][LANG_COUNT] = {
 					    "毎週 %s %02d:%02d" },
 	[MSG_SCHEDULE_MONTHLY]		= { "Monthly %d %02d:%02d",
 					    "毎月 %d日 %02d:%02d" },
-	[MSG_SCHEDULE_HOOK]		= { "Hook %s", "フック %s" }
+	[MSG_SCHEDULE_HOOK]		= { "Hook %s", "フック %s" },
+	[MSG_DIALOG_SET_DUE]		= { "Set due date", "期日を設定" },
+	[MSG_DUE_PROMPT]		= { "Due (YYYY-MM-DD or M/D, "
+					    "empty clears): ",
+					    "期日 (YYYY-MM-DD か M/D、"
+					    "空で解除): " },
+	[MSG_DUE_INVALID]		= { "Invalid date",
+					    "期日が正しくありません" },
+	[MSG_SET_DATE]			= { "Date", "日付" },
+	[MSG_DATE_MD]			= { "M/D", "月/日" },
+	[MSG_DATE_RELATIVE]		= { "Relative", "相対" },
+	[MSG_DATE_ISO]			= { "YYYY-MM-DD", "YYYY-MM-DD" },
+	[MSG_DUE_TODAY]			= { "today", "今日" },
+	[MSG_DUE_IN]			= { "in %dd", "あと%d日" },
+	[MSG_DUE_LATE]			= { "%dd late", "%d日超過" }
 };
 
 const char *

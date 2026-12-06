@@ -218,6 +218,9 @@ cmd_send_keys_exec(struct cmd *self, struct cmdq_item *item)
 			cmdq_error(item, "no mouse target");
 			return (CMD_RETURN_ERROR);
 		}
+		/* The board's preview shows; it does not take a Ctrl+click. */
+		if (c != NULL && todo_view_only(c) && (m->key & KEYC_CTRL))
+			return (CMD_RETURN_NORMAL);
 		window_pane_key(wp, tc, s, wl, m->key, m);
 		return (CMD_RETURN_NORMAL);
 	}

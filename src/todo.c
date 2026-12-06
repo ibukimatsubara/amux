@@ -12,6 +12,7 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <event.h>
@@ -21,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "tmux.h"
@@ -37,6 +39,11 @@ const char *todo_card_kind_names[] = {
 	"issue",
 	"pr"
 };
+
+static int	todo_date_parse(const char *, int *, int *, int *);
+static void	todo_today(int *, int *, int *);
+static int	todo_days_in_month(int, int);
+static int	todo_days_from_civil(int, int, int);
 
 const char *todo_action_names[TODO_ACTION_COUNT] = {
 	"down",
@@ -279,7 +286,7 @@ static void	todo_open_windows_callback(int, short, void *);
 static void	todo_read_callback(struct bufferevent *, void *);
 static void	todo_error_callback(struct bufferevent *, short, void *);
 static void	todo_retry_callback(int, short, void *);
-static void	todo_send_add(int64_t, const char *, int);
+static void	todo_send_add(int64_t, const char *, const char *, int);
 static void	todo_send_status(int64_t, enum todo_status);
 static void	todo_send_card_state(int64_t, int, int64_t, const char *);
 static void	todo_move(struct client *, int, int);
@@ -380,6 +387,7 @@ todo_clear(void)
 			t = TAILQ_FIRST(&p->todos);
 			TAILQ_REMOVE(&p->todos, t, entry);
 			free(t->title);
+			free(t->due);
 			free(t);
 		}
 		while (!TAILQ_EMPTY(&p->card_states)) {
@@ -1583,7 +1591,7 @@ todo_update(int64_t project_id, struct json_node *todos)
 	struct todo_items	 new_todos;
 	struct todo		*todo, *todo1;
 	struct json_node	*node;
-	const char		*title, *status;
+	const char		*title, *status, *due;
 	int64_t			 id, updated_at = 0;
 	enum todo_status	 st;
 
@@ -1607,6 +1615,9 @@ todo_update(int64_t project_id, struct json_node *todos)
 		todo->id = id;
 		todo->title = json_decode_string(title);
 		todo->status = st;
+		todo->due = NULL;
+		if (json_find_string(node, "due", &due, NULL) == 0)
+			todo->due = json_decode_string(due);
 		todo->updated_at = updated_at;
 		todo->hidden = 0;
 		TAILQ_INSERT_TAIL(&new_todos, todo, entry);
@@ -1615,6 +1626,7 @@ todo_update(int64_t project_id, struct json_node *todos)
 	TAILQ_FOREACH_SAFE(todo, &p->todos, entry, todo1) {
 		TAILQ_REMOVE(&p->todos, todo, entry);
 		free(todo->title);
+		free(todo->due);
 		free(todo);
 	}
 	TAILQ_CONCAT(&p->todos, &new_todos, entry);
@@ -1684,7 +1696,8 @@ todo_conversations_update(int64_t project_id, struct json_node *array)
 	struct todo_project		*p = todo_project_get(project_id);
 	struct todo_conversation	*tc;
 	struct json_node		*node;
-	const char			*kind, *session_id, *title;
+	const char			*kind, *session_id, *title, *agent;
+	enum todo_agent			 a;
 	int64_t				 number, created_at;
 	u_int				 i;
 
@@ -1707,6 +1720,15 @@ todo_conversations_update(int64_t project_id, struct json_node *array)
 		tc = xcalloc(1, sizeof *tc);
 		tc->kind = i;
 		tc->number = number;
+		tc->agent = TODO_AGENT_CLAUDE;
+		if (json_find_string(node, "agent", &agent, NULL) == 0) {
+			for (a = 0; a < TODO_AGENT_COUNT; a++) {
+				if (strcmp(agent, todo_agent_names[a]) == 0) {
+					tc->agent = a;
+					break;
+				}
+			}
+		}
 		tc->session_id = json_decode_string(session_id);
 		if (json_find_string(node, "title", &title, NULL) == 0)
 			tc->title = json_decode_string(title);
@@ -2056,6 +2078,186 @@ todo_retry_callback(__unused int fd, __unused short events, __unused void *data)
 		todo_helper_pid = todo_spawn_helper("amux-todo");
 }
 
+static int
+todo_days_in_month(int year, int month)
+{
+	static const int	days[] = { 31, 28, 31, 30, 31, 30,
+				    31, 31, 30, 31, 30, 31 };
+	int			leap;
+
+	if (month < 1 || month > 12)
+		return (0);
+	if (month != 2)
+		return (days[month - 1]);
+	leap = (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0));
+	return (leap ? 29 : 28);
+}
+
+static int
+todo_date_parse(const char *text, int *yearp, int *monthp, int *dayp)
+{
+	int	i, year, month, day;
+
+	if (text == NULL || strlen(text) != 10 || text[4] != '-' ||
+	    text[7] != '-')
+		return (0);
+	for (i = 0; i < 10; i++) {
+		if (i == 4 || i == 7)
+			continue;
+		if (text[i] < '0' || text[i] > '9')
+			return (0);
+	}
+	year = (text[0] - '0') * 1000 + (text[1] - '0') * 100 +
+	    (text[2] - '0') * 10 + (text[3] - '0');
+	month = (text[5] - '0') * 10 + (text[6] - '0');
+	day = (text[8] - '0') * 10 + (text[9] - '0');
+	if (month < 1 || month > 12 || day < 1 ||
+	    day > todo_days_in_month(year, month))
+		return (0);
+	*yearp = year;
+	*monthp = month;
+	*dayp = day;
+	return (1);
+}
+
+static void
+todo_today(int *yearp, int *monthp, int *dayp)
+{
+	time_t	 now = time(NULL);
+	struct tm *tm = localtime(&now);
+
+	if (tm == NULL) {
+		*yearp = 1970;
+		*monthp = 1;
+		*dayp = 1;
+		return;
+	}
+	*yearp = tm->tm_year + 1900;
+	*monthp = tm->tm_mon + 1;
+	*dayp = tm->tm_mday;
+}
+
+static int
+todo_days_from_civil(int year, int month, int day)
+{
+	int64_t	era, yoe, doy, doe;
+
+	year -= month <= 2;
+	era = (year >= 0 ? year : year - 399) / 400;
+	yoe = year - era * 400;
+	doy = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1;
+	doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+	return ((int)(era * 146097 + doe - 719468));
+}
+
+int
+todo_date_valid(const char *text)
+{
+	int	year, month, day;
+
+	return (todo_date_parse(text, &year, &month, &day));
+}
+
+int
+todo_date_days(const char *due, int *days)
+{
+	int	year, month, day, tyear, tmonth, tday;
+
+	if (!todo_date_parse(due, &year, &month, &day))
+		return (-1);
+	todo_today(&tyear, &tmonth, &tday);
+	*days = todo_days_from_civil(year, month, day) -
+	    todo_days_from_civil(tyear, tmonth, tday);
+	return (0);
+}
+
+char *
+todo_date_display(const char *due)
+{
+	int	year, month, day, tyear, tmonth, tday, days;
+	char	*out;
+
+	if (due == NULL)
+		return (NULL);
+	if (!todo_date_parse(due, &year, &month, &day))
+		return (NULL);
+	switch (todo_settings.date_format) {
+	case TODO_DATE_MD:
+		todo_today(&tyear, &tmonth, &tday);
+		if (year == tyear)
+			xasprintf(&out, "%02d/%02d", month, day);
+		else
+			xasprintf(&out, "%04d/%02d/%02d", year, month, day);
+		return (out);
+	case TODO_DATE_RELATIVE:
+		if (todo_date_days(due, &days) != 0)
+			return (NULL);
+		if (days == 0)
+			return (xstrdup(tr(MSG_DUE_TODAY)));
+		if (days > 0)
+			xasprintf(&out, tr(MSG_DUE_IN), days);
+		else
+			xasprintf(&out, tr(MSG_DUE_LATE), -days);
+		return (out);
+	case TODO_DATE_ISO:
+		return (xstrdup(due));
+	}
+	return (NULL);
+}
+
+/*
+ * The due date a person typed: YYYY-MM-DD, M/D for this year, or empty to
+ * clear it. NULL is a cleared date; -1 is input that is not a date.
+ */
+int
+todo_date_input(const char *input, char **out)
+{
+	char	*copy, *start, *end, *slash, *ep;
+	int	 year, month, day, tmonth, tday, tyear;
+	long	 lmonth, lday;
+
+	*out = NULL;
+	copy = xstrdup(input == NULL ? "" : input);
+	start = copy;
+	while (isspace((u_char)*start))
+		start++;
+	end = start + strlen(start);
+	while (end > start && isspace((u_char)end[-1]))
+		*--end = '\0';
+	if (*start == '\0') {
+		free(copy);
+		return (0);
+	}
+	if ((slash = strchr(start, '/')) != NULL) {
+		errno = 0;
+		lmonth = strtol(start, &ep, 10);
+		if (ep != slash || errno != 0)
+			goto bad;
+		lday = strtol(slash + 1, &ep, 10);
+		if (ep == slash + 1 || *ep != '\0' || errno != 0)
+			goto bad;
+		todo_today(&tyear, &tmonth, &tday);
+		year = tyear;
+		if (lmonth < 1 || lmonth > 12 || lday < 1 || lday > 31)
+			goto bad;
+		month = (int)lmonth;
+		day = (int)lday;
+		if (day > todo_days_in_month(year, month))
+			goto bad;
+		xasprintf(out, "%04d-%02d-%02d", year, month, day);
+		free(copy);
+		return (0);
+	}
+	if (!todo_date_parse(start, &year, &month, &day))
+		goto bad;
+	*out = xstrdup(start);
+	free(copy);
+	return (0);
+bad:
+	free(copy);
+	return (-1);
+}
+
 char *
 todo_json_escape(const char *s)
 {
@@ -2119,20 +2321,65 @@ todo_send(const char *fmt, ...)
 }
 
 static void
-todo_send_add(int64_t project_id, const char *title, int waiting)
+todo_send_add(int64_t project_id, const char *title, const char *due,
+    int waiting)
 {
-	char	*escaped;
+	char	*escaped, *escaped_due, *due_json;
 
 	escaped = todo_json_escape(title);
-	todo_send("{\"op\":\"add\",\"project_id\":%lld,\"title\":\"%s\"%s}\n",
-	    (long long)project_id, escaped, waiting ? ",\"waiting\":true" : "");
+	if (due != NULL) {
+		escaped_due = todo_json_escape(due);
+		xasprintf(&due_json, ",\"due\":\"%s\"", escaped_due);
+		free(escaped_due);
+	} else
+		due_json = NULL;
+	todo_send("{\"op\":\"add\",\"project_id\":%lld,\"title\":\"%s\"%s%s}\n",
+	    (long long)project_id, escaped, due_json == NULL ? "" : due_json,
+	    waiting ? ",\"waiting\":true" : "");
+	free(due_json);
 	free(escaped);
 }
 
 void
 todo_add(int64_t project_id, const char *title)
 {
-	todo_send_add(project_id, title, 0);
+	todo_add_due(project_id, title, NULL);
+}
+
+void
+todo_add_due(int64_t project_id, const char *title, const char *due)
+{
+	todo_send_add(project_id, title, due, 0);
+}
+
+/* Set or clear a TODO's due date at once; amux-todo is told behind. */
+void
+todo_set_due(int64_t id, const char *due)
+{
+	struct todo_project	*p;
+	struct todo		*t;
+	char			*escaped;
+
+	RB_FOREACH(p, todo_projects, &todo_projects) {
+		TAILQ_FOREACH(t, &p->todos, entry) {
+			if (t->id != id)
+				continue;
+			free(t->due);
+			t->due = (due == NULL) ? NULL : xstrdup(due);
+			if (due == NULL) {
+				todo_send("{\"op\":\"set_due\",\"id\":%lld,"
+				    "\"due\":null}\n", (long long)id);
+			} else {
+				escaped = todo_json_escape(due);
+				todo_send("{\"op\":\"set_due\",\"id\":%lld,"
+				    "\"due\":\"%s\"}\n", (long long)id,
+				    escaped);
+				free(escaped);
+			}
+			todo_redraw(p->project_id, 0);
+			return;
+		}
+	}
 }
 
 int64_t
@@ -2744,7 +2991,7 @@ todo_add_callback(struct client *c, void *data, const char *s,
 	struct todo_add_data	*add = data;
 
 	if (s != NULL && *s != '\0' && (~c->flags & CLIENT_DEAD))
-		todo_send_add(add->project_id, s, 0);
+		todo_send_add(add->project_id, s, NULL, 0);
 	return (PROMPT_CLOSE);
 }
 
@@ -2785,7 +3032,7 @@ todo_quick(struct client *c)
 	c->todo_quick_set = 1;
 	c->todo_quick_project = project_id;
 	c->todo_quick_after = todo_todo_last_id(project_id);
-	todo_send_add(project_id, TODO_WAITING_TITLE, 1);
+	todo_send_add(project_id, TODO_WAITING_TITLE, NULL, 1);
 }
 
 /* Open the TODO the add made for a waiting client. */
@@ -3048,6 +3295,7 @@ cmd_todo_exec(struct cmd *self, struct cmdq_item *item)
 
 	action = args_string(args, 0);
 	if (strcmp(action, "list") == 0 || strcmp(action, "show") == 0 ||
+	    strcmp(action, "due") == 0 ||
 	    (strcmp(action, "add") == 0 && args_count(args) > 1))
 		return (api_exec(item, "todo", args));
 	if (c == NULL || c->session == NULL)

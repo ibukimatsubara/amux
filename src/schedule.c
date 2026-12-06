@@ -1078,10 +1078,6 @@ schedule_run_card(int64_t project_id, enum schedule_card_kind kind,
 		fc = schedule_find_fix_count(project_id, number, 1);
 		if (fc->count >= (u_int)schedule_max_fix_runs) {
 			free(text);
-			if (sc->auto_state == NULL ||
-			    strcmp(sc->auto_state, "decision") != 0)
-				todo_api_notify_review_decision(project_id,
-				    number, title);
 			schedule_set_auto(sc, "decision", run_state);
 			schedule_refresh(project_id);
 			return (0);

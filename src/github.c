@@ -48,6 +48,7 @@ struct github_card_item {
 	char			*failed;
 	char			*head;
 	int64_t			 comments;
+	char			*due;
 
 	TAILQ_ENTRY(github_card_item) entry;
 };
@@ -210,6 +211,7 @@ github_card_fill(struct github_card *out, struct github_card_item *c)
 	out->failed = c->failed;
 	out->head = c->head;
 	out->comments = c->comments;
+	out->due = c->due;
 }
 
 int
@@ -369,6 +371,7 @@ github_free_card(struct github_card_item *c)
 	free(c->pending);
 	free(c->failed);
 	free(c->head);
+	free(c->due);
 	free(c);
 }
 
@@ -583,12 +586,15 @@ github_update(int64_t project_id, const char *repo, const char *login,
 			c->head = json_decode_string(value);
 		if (json_find_number(node, "comments", &n, NULL) == 0)
 			c->comments = n;
-		if (c->is_pr && old != NULL &&
-		    c->state != NULL && strcmp(c->state, "decision") == 0 &&
+		if (json_find_string(node, "due", &value, NULL) == 0)
+			c->due = json_decode_string(value);
+		if (old != NULL && c->is_pr && c->state != NULL &&
+		    (strcmp(c->state, "review_waiting") == 0 ||
+		    strcmp(c->state, "fix_waiting") == 0) &&
 		    (old->state == NULL ||
-		    strcmp(old->state, "decision") != 0))
-			todo_api_notify_review_decision(project_id, c->number,
-			    c->title);
+		    strcmp(old->state, c->state) != 0))
+			todo_webhook_card_state(project_id, c->number, c->title,
+			    old->state, c->state);
 		TAILQ_INSERT_TAIL(&cards, c, entry);
 	}
 

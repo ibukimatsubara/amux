@@ -159,11 +159,12 @@ wait_for '[ -f "$HOME/codex-args" ]' "Enter did not open codex from settings.jso
 wait_for 'screen | grep -q "codex  fix the bug"' "the header does not name codex"
 
 # amux adds its hooks to ~/.codex/hooks.json once and keeps the user's own:
-# one for the state of each event, and one that names a TODO made with A.
+# one for the state of each event, one that names a TODO made with A, and one
+# that records the conversation.
 python3 -c '
 import json, sys
 hooks = json.load(open(sys.argv[1]))["hooks"]
-for event, want in (("UserPromptSubmit", 2), ("PermissionRequest", 1), ("Stop", 1)):
+for event, want in (("UserPromptSubmit", 3), ("PermissionRequest", 1), ("Stop", 1)):
     n = sum(1 for g in hooks.get(event, []) for h in g["hooks"]
         if "AMUX_PANE" in h["command"])
     if n != want:
@@ -229,16 +230,14 @@ grep -q 7501 "$ext" || fail "the pi extension does not report its state with OSC
 wait_for 'screen | grep -q "pi  fix the bug"' "the header does not name pi"
 [ -z "$(cat "$HOME/pi-name")" ] || fail "a named TODO has Pi name it"
 
-# dsh-tui reports its state with OSC 7501. A named TODO opens it without
-# amux's plugin.
+# dsh-tui reports its state with OSC 7501. It is always given amux's plugin,
+# which also records its conversation.
 keys C-]
 agent dsh-tui
 keys m
 wait_for 'screen | grep -q "新しい会話を始める"' "m does not show the dialog for dsh-tui"
 keys Enter
 wait_for '[ -f "$HOME/dsh-tui-args" ]' "新しい会話を始める did not start dsh-tui"
-grep -q -- "--patch" "$HOME/dsh-tui-args" &&
-	fail "a named TODO gives dsh-tui a patch: $(cat "$HOME/dsh-tui-args")"
 [ -z "$(cat "$HOME/dsh-tui-name")" ] || fail "a named TODO has dsh-tui name it"
 type_line working
 wait_for '[ "$(state dsh-tui)" = working ]' "dsh-tui's working did not set working"

@@ -56,6 +56,7 @@ struct Todo {
     project_id: i64,
     title: String,
     status: Status,
+    due: Option<String>,
     created_at: u64,
     updated_at: u64,
 }
@@ -222,6 +223,11 @@ struct Conversation {
     session_id: String,
     title: Option<String>,
     created_at: u64,
+    agent: String,
+}
+
+fn default_agent() -> String {
+    "claude".to_string()
 }
 
 // A conversation that was open in an amux server, so a restarted server opens
@@ -243,10 +249,13 @@ enum Request {
         project_id: i64,
         title: String,
         #[serde(default)]
+        due: Option<String>,
+        #[serde(default)]
         waiting: bool,
     },
     List { project_id: i64 },
     SetStatus { id: i64, status: Status },
+    SetDue { id: i64, due: Option<String> },
     SetProject { id: i64, project_id: i64 },
     NameWaiting {
         id: i64,
@@ -254,6 +263,7 @@ enum Request {
         prompt: String,
         #[serde(default)]
         title: String,
+        env: BTreeMap<String, String>,
     },
     DiscardWaiting { id: i64 },
     AddProject { dir: String },
@@ -279,6 +289,8 @@ enum Request {
         kind: ConversationKind,
         number: i64,
         session_id: String,
+        #[serde(default = "default_agent")]
+        agent: String,
         title: Option<String>,
     },
     ListConversations { project_id: i64 },
@@ -574,10 +586,11 @@ fn main() {
             let kind = args.next().unwrap_or_else(|| usage());
             let number = args.next().unwrap_or_else(|| usage());
             let number: i64 = number.parse().unwrap_or_else(|_| usage());
+            let agent = args.next().unwrap_or_else(default_agent);
             if project_id < 0 || number < 1 {
                 usage();
             }
-            conversation_title(project_id, &kind, number)
+            conversation_title(project_id, &kind, number, &agent)
         }
         "conversation-session" => {
             let project_id = args.next().unwrap_or_else(|| usage());
@@ -602,7 +615,7 @@ fn usage() -> ! {
     eprintln!("       amux-todo list <project_id>");
     eprintln!("       amux-todo set <id> <status>");
     eprintln!("       amux-todo name-todo <id> <agent> < hook-input.json");
-    eprintln!("       amux-todo conversation-title <project_id> <kind> <number> < hook-input.json");
+    eprintln!("       amux-todo conversation-title <project_id> <kind> <number> [agent] < hook-input.json");
     eprintln!("       amux-todo conversation-session <project_id> <kind> <number> < hook-input.json");
     eprintln!("       (project_id 0 is no project)");
     process::exit(2);
@@ -610,7 +623,8 @@ fn usage() -> ! {
 
 // The UserPromptSubmit hook of a card's conversation: the first prompt of a
 // TODO asks the server to name it. Nothing is printed because the agent adds a
-// hook's output to the prompt.
+// hook's output to the prompt. The hook sends its own environment for the
+// naming call (see agent_title).
 fn name_todo(id: i64, agent: &str) -> i32 {
     let hook: NameTodoHook = match serde_json::from_reader(io::stdin().lock()) {
         Ok(hook) => hook,
@@ -619,9 +633,12 @@ fn name_todo(id: i64, agent: &str) -> i32 {
             return 1;
         }
     };
+    let env: BTreeMap<String, String> = env::vars_os()
+        .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
+        .collect();
     run_client(
         json!({"op": "name_waiting", "id": id, "agent": agent,
-            "prompt": hook.prompt, "title": hook.title}),
+            "prompt": hook.prompt, "title": hook.title, "env": env}),
         false,
     )
 }
@@ -629,7 +646,7 @@ fn name_todo(id: i64, agent: &str) -> i32 {
 // The UserPromptSubmit hook of Claude Code: the first line of the prompt names
 // the conversation, which is kept from this first prompt on. Claude Code adds
 // the hook's output to the prompt, so nothing is printed.
-fn conversation_title(project_id: i64, kind: &str, number: i64) -> i32 {
+fn conversation_title(project_id: i64, kind: &str, number: i64, agent: &str) -> i32 {
     let hook: PromptHook = match serde_json::from_reader(io::stdin().lock()) {
         Ok(hook) => hook,
         Err(err) => {
@@ -644,7 +661,7 @@ fn conversation_title(project_id: i64, kind: &str, number: i64) -> i32 {
     run_client(
         json!({"op": "add_conversation", "project_id": project_id,
             "kind": kind, "number": number, "session_id": hook.session_id,
-            "title": title}),
+            "agent": agent, "title": title}),
         false,
     )
 }
@@ -793,6 +810,7 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
             project_id INTEGER NOT NULL,
             title TEXT NOT NULL,
             status TEXT NOT NULL,
+            due TEXT,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
         );
@@ -821,6 +839,7 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
             project_id INTEGER NOT NULL,
             kind TEXT NOT NULL,
             number INTEGER NOT NULL,
+            agent TEXT NOT NULL DEFAULT 'claude',
             title TEXT,
             created_at INTEGER NOT NULL
         );
@@ -837,6 +856,8 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
         )",
     )?;
     add_project_columns(&conn)?;
+    add_conversation_columns(&conn)?;
+    add_todo_columns(&conn)?;
     let (todos, next_todo_id) = load(&conn)?;
     let (projects, next_project_id) = load_projects(&conn)?;
     let card_states = load_card_states(&conn)?;
@@ -913,7 +934,7 @@ fn load(conn: &Connection) -> rusqlite::Result<(BTreeMap<i64, Todo>, i64)> {
     let mut todos = BTreeMap::new();
     let mut max_todo_id = 0;
     let mut stmt = conn.prepare(
-        "SELECT id, project_id, title, status, created_at, updated_at
+        "SELECT id, project_id, title, status, due, created_at, updated_at
          FROM todos ORDER BY id",
     )?;
     let rows = stmt.query_map([], |row| {
@@ -923,8 +944,9 @@ fn load(conn: &Connection) -> rusqlite::Result<(BTreeMap<i64, Todo>, i64)> {
             project_id: row.get(1)?,
             title: row.get(2)?,
             status: Status::from_db(&status),
-            created_at: row.get(4)?,
-            updated_at: row.get(5)?,
+            due: row.get(4)?,
+            created_at: row.get(5)?,
+            updated_at: row.get(6)?,
         })
     })?;
     for row in rows {
@@ -934,6 +956,19 @@ fn load(conn: &Connection) -> rusqlite::Result<(BTreeMap<i64, Todo>, i64)> {
     }
 
     Ok((todos, max_todo_id + 1))
+}
+
+// A database made before TODOs had a due date keeps its table, so the column
+// CREATE TABLE IF NOT EXISTS would not add is added here.
+fn add_todo_columns(conn: &Connection) -> rusqlite::Result<()> {
+    let mut stmt = conn.prepare("SELECT name FROM pragma_table_info('todos')")?;
+    let columns: Vec<String> = stmt
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    if !columns.iter().any(|c| c == "due") {
+        conn.execute_batch("ALTER TABLE todos ADD COLUMN due TEXT")?;
+    }
+    Ok(())
 }
 
 // A database made before the projects had an order keeps its table, so the
@@ -949,6 +984,21 @@ fn add_project_columns(conn: &Connection) -> rusqlite::Result<()> {
     ] {
         if !columns.iter().any(|c| c == column) {
             conn.execute_batch(&format!("ALTER TABLE projects ADD COLUMN {definition}"))?;
+        }
+    }
+    Ok(())
+}
+
+// A database made before the conversations knew their agent keeps its table,
+// so the agent column CREATE TABLE IF NOT EXISTS would not add is added here.
+fn add_conversation_columns(conn: &Connection) -> rusqlite::Result<()> {
+    let mut stmt = conn.prepare("SELECT name FROM pragma_table_info('conversations')")?;
+    let columns: Vec<String> = stmt
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (column, definition) in [("agent", "agent TEXT NOT NULL DEFAULT 'claude'")] {
+        if !columns.iter().any(|c| c == column) {
+            conn.execute_batch(&format!("ALTER TABLE conversations ADD COLUMN {definition}"))?;
         }
     }
     Ok(())
@@ -1022,7 +1072,7 @@ fn load_deferred_cards(conn: &Connection) -> rusqlite::Result<BTreeSet<DeferredC
 fn load_conversations(conn: &Connection) -> rusqlite::Result<BTreeMap<String, Conversation>> {
     let mut conversations = BTreeMap::new();
     let mut stmt = conn.prepare(
-        "SELECT session_id, project_id, kind, number, title, created_at FROM conversations",
+        "SELECT session_id, project_id, kind, number, agent, title, created_at FROM conversations",
     )?;
     let rows = stmt.query_map([], |row| {
         let kind: String = row.get(2)?;
@@ -1031,8 +1081,9 @@ fn load_conversations(conn: &Connection) -> rusqlite::Result<BTreeMap<String, Co
             project_id: row.get(1)?,
             kind: ConversationKind::from_db(&kind),
             number: row.get(3)?,
-            title: row.get(4)?,
-            created_at: row.get(5)?,
+            agent: row.get(4)?,
+            title: row.get(5)?,
+            created_at: row.get(6)?,
         })
     })?;
     for row in rows {
@@ -1112,12 +1163,13 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
         match change {
             Change::Todo(todo) => {
                 tx.execute(
-                    "INSERT INTO todos (id, project_id, title, status, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                    "INSERT INTO todos (id, project_id, title, status, due, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                      ON CONFLICT(id) DO UPDATE SET
                         project_id = excluded.project_id,
                         title = excluded.title,
                         status = excluded.status,
+                        due = excluded.due,
                         created_at = excluded.created_at,
                         updated_at = excluded.updated_at",
                     params![
@@ -1125,6 +1177,7 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
                         todo.project_id,
                         &todo.title,
                         todo.status.as_str(),
+                        &todo.due,
                         todo.created_at,
                         todo.updated_at
                     ],
@@ -1177,8 +1230,8 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
             Change::Conversation(conversation) => {
                 tx.execute(
                     "INSERT INTO conversations
-                        (session_id, project_id, kind, number, title, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                        (session_id, project_id, kind, number, agent, title, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                      ON CONFLICT(session_id) DO UPDATE SET
                         title = COALESCE(conversations.title, excluded.title)",
                     params![
@@ -1186,6 +1239,7 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
                         conversation.project_id,
                         conversation.kind.as_str(),
                         conversation.number,
+                        &conversation.agent,
                         &conversation.title,
                         conversation.created_at
                     ],
@@ -1276,6 +1330,7 @@ fn handle_connection(
             Request::Add {
                 project_id,
                 title,
+                due,
                 waiting,
             } => {
                 let result = {
@@ -1284,6 +1339,8 @@ fn handle_connection(
                         Err(format!("project_id {project_id} is out of range"))
                     } else if title.is_empty() {
                         Err("title is empty".to_string())
+                    } else if due.as_deref().is_some_and(|due| !valid_date(due)) {
+                        Err(format!("bad due date: {}", due.unwrap_or_default()))
                     } else {
                         let now = now();
                         let todo = Todo {
@@ -1291,6 +1348,7 @@ fn handle_connection(
                             project_id,
                             title,
                             status: Status::Todo,
+                            due,
                             created_at: now,
                             updated_at: now,
                         };
@@ -1323,6 +1381,7 @@ fn handle_connection(
                 agent,
                 prompt,
                 title,
+                env,
             } => {
                 let spawn = {
                     let mut guard = state.lock().unwrap();
@@ -1340,7 +1399,7 @@ fn handle_connection(
                     let state = Arc::clone(&state);
                     let save_tx = save_tx.clone();
                     thread::spawn(move || {
-                        name_waiting(state, save_tx, id, agent, prompt, title)
+                        name_waiting(state, save_tx, id, agent, prompt, title, env)
                     });
                 }
             }
@@ -1524,6 +1583,40 @@ fn handle_connection(
                     )?,
                 }
             }
+            Request::SetDue { id, due } => {
+                let result = {
+                    let mut guard = state.lock().unwrap();
+                    if id < 1 {
+                        Err(format!("id {id} is out of range"))
+                    } else if due.as_deref().is_some_and(|due| !valid_date(due)) {
+                        Err(format!("bad due date: {}", due.unwrap_or_default()))
+                    } else {
+                        match guard.todos.get_mut(&id) {
+                            Some(todo) => {
+                                todo.due = due;
+                                let todo = todo.clone();
+                                publish(&mut guard, &Change::Todo(todo.clone()));
+                                let _ = save_tx.send(Some(Change::Todo(todo.clone())));
+                                Ok(todo)
+                            }
+                            None => Err(format!("todo {id} not found")),
+                        }
+                    }
+                };
+                match result {
+                    Ok(todo) => reply(
+                        &mut writer,
+                        &TodoResponse { ok: true, todo: &todo },
+                    )?,
+                    Err(error) => reply(
+                        &mut writer,
+                        &ErrorResponse {
+                            ok: false,
+                            error: &error,
+                        },
+                    )?,
+                }
+            }
             Request::SetProject { id, project_id } => {
                 let result = {
                     let mut guard = state.lock().unwrap();
@@ -1614,6 +1707,7 @@ fn handle_connection(
                 kind,
                 number,
                 session_id,
+                agent,
                 title,
             } => {
                 let result = {
@@ -1635,6 +1729,7 @@ fn handle_connection(
                                     kind,
                                     number,
                                     session_id: session_id.clone(),
+                                    agent,
                                     title,
                                     created_at: now(),
                                 };
@@ -2198,7 +2293,11 @@ fn first_title_line(text: &str) -> String {
         .collect()
 }
 
-fn agent_title(agent: &str, prompt: &str) -> Option<String> {
+// Run the one-shot naming call in the environment of the conversation that
+// asked for the name, not the environment the server started in: a server
+// started inside an agent's session inherits variables like ANTHROPIC_BASE_URL
+// that stop working when the session ends.
+fn agent_title(agent: &str, prompt: &str, env: &BTreeMap<String, String>) -> Option<String> {
     let mut command = match agent {
         "claude" => {
             let mut command = Command::new("claude");
@@ -2231,6 +2330,8 @@ fn agent_title(agent: &str, prompt: &str) -> Option<String> {
         _ => return None,
     };
     let mut child = command
+        .env_clear()
+        .envs(env)
         .env_remove("AMUX_PANE")
         .env_remove("AMUX_BIN")
         .stdin(Stdio::piped())
@@ -2282,9 +2383,10 @@ fn name_waiting(
     agent: String,
     prompt: String,
     title: String,
+    env: BTreeMap<String, String>,
 ) {
     let title = if title.is_empty() {
-        agent_title(&agent, &prompt)
+        agent_title(&agent, &prompt, &env)
     } else {
         Some(first_title_line(&title))
     };
@@ -2316,6 +2418,39 @@ fn publish(state: &mut State, change: &Change) {
     state
         .subscribers
         .retain(|subscriber| subscriber.send(Outgoing::Change(change.clone())).is_ok());
+}
+
+fn valid_date(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    if bytes
+        .iter()
+        .enumerate()
+        .any(|(i, c)| i != 4 && i != 7 && !c.is_ascii_digit())
+    {
+        return false;
+    }
+    let year: i32 = text[0..4].parse().unwrap();
+    let month: u32 = text[5..7].parse().unwrap();
+    let day: u32 = text[8..10].parse().unwrap();
+    if month < 1 || month > 12 || day < 1 {
+        return false;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        _ => {
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
+    };
+    day <= days
 }
 
 fn project_name(dir: &str) -> String {

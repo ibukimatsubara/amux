@@ -367,6 +367,13 @@ cmd_display_menu_exec(struct cmd *self, struct cmdq_item *item)
 	menu = menu_create(title);
 	free(title);
 
+	/* Freeze the link so choosing Open later opens the one shown now. */
+	menu->link = format_single_from_target(item, "#{mouse_link}");
+	if (*menu->link == '\0') {
+		free(menu->link);
+		menu->link = NULL;
+	}
+
 	for (i = 0; i != count; /* nothing */) {
 		name = args_string(args, i++);
 		if (*name == '\0') {

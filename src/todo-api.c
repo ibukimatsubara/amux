@@ -11,6 +11,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 
 #include <dirent.h>
 #include <errno.h>
@@ -51,6 +52,13 @@ static int
 todo_api_window_belongs(struct window *w, struct session *s);
 static void
 todo_api_add_screen(struct evbuffer *evb, struct window_pane *wp);
+static void
+todo_api_add_session(struct evbuffer *evb, struct winlink *wl,
+    struct window_pane *wp);
+static void
+todo_webhook_head(struct evbuffer *, int64_t);
+static void
+todo_webhook_tail(struct evbuffer *, const char *, const char *);
 static void printflike(2, 3) todo_api_add_text(struct evbuffer *, const char *,
 		    ...);
 static void
@@ -131,28 +139,149 @@ todo_api_add_project(struct evbuffer *evb, struct todo_project *p, int full)
 	evbuffer_add(evb, "}", 1);
 }
 
+/*
+ * POST a state change to every webhook. Each URL gets its own child that
+ * forks once more and leaves; only the child is reaped, so a URL that hangs
+ * cannot hold up the others or the server.
+ */
 void
-todo_api_notify_review_decision(int64_t project_id, int64_t number,
-    const char *title)
+todo_webhook_send(struct evbuffer *evb)
 {
-	struct evbuffer		*evb;
+	char	*json;
+	size_t	 len;
+	pid_t	 pid, child;
+	u_int	 i;
+
+	if (todo_settings.nwebhooks == 0)
+		return;
+	len = EVBUFFER_LENGTH(evb);
+	json = xmalloc(len + 1);
+	memcpy(json, EVBUFFER_DATA(evb), len);
+	json[len] = '\0';
+	for (i = 0; i < todo_settings.nwebhooks; i++) {
+		switch (pid = fork()) {
+		case -1:
+			continue;
+		case 0:
+			switch (child = fork()) {
+			case -1:
+				break;
+			case 0:
+				closefrom(STDERR_FILENO + 1);
+				execlp("curl", "curl", "-sS", "-m", "5", "-X",
+				    "POST", "-H",
+				    "Content-Type: application/json",
+				    "--data-binary", json, "--url",
+				    todo_settings.webhooks[i], "-o", "/dev/null",
+				    (char *)NULL);
+				break;
+			}
+			_exit(1);
+		}
+		while (waitpid(pid, NULL, 0) == -1 && errno == EINTR)
+			;
+	}
+	free(json);
+}
+
+/* The fields every webhook carries up to the target object. */
+static void
+todo_webhook_head(struct evbuffer *evb, int64_t project_id)
+{
 	struct todo_project	*p;
 
-	if ((evb = evbuffer_new()) == NULL)
-		fatalx("out of memory");
-	evbuffer_add(evb, "{\"event\":\"review_decision\",\"server_socket\":", 43);
+	evbuffer_add(evb, "{\"event\":\"state_changed\","
+	    "\"server_socket\":", 41);
 	api_string(evb, socket_path);
-	evbuffer_add(evb, ",\"project\":", 11);
-	if ((p = todo_find_project(project_id)) != NULL)
+	evbuffer_add_printf(evb, ",\"at\":%lld,\"project\":",
+	    (long long)time(NULL));
+	if ((p = todo_find_project(project_id)) != NULL && p->name != NULL)
 		todo_api_add_project(evb, p, 0);
 	else
 		evbuffer_add(evb, "null", 4);
-	evbuffer_add_printf(evb,
-	    ",\"about\":{\"kind\":\"pr\",\"number\":%lld,\"title\":",
-	    (long long)number);
+	evbuffer_add(evb, ",\"target\":", 10);
+}
+
+/* The old and new state, closing the webhook body. */
+static void
+todo_webhook_tail(struct evbuffer *evb, const char *from, const char *to)
+{
+	evbuffer_add(evb, ",\"from\":", 8);
+	api_string(evb, from);
+	evbuffer_add(evb, ",\"to\":", 6);
+	api_string(evb, to);
+	evbuffer_add(evb, "}", 1);
+}
+
+/* A conversation starting to wait or replying, with the card it belongs to. */
+void
+todo_webhook_ai_state(struct session *s, struct window *w, const char *from,
+    const char *to)
+{
+	struct evbuffer		*evb;
+	struct todo_project	*p;
+	struct todo_card	 card;
+	struct github_card	 gc;
+	const char		*title = NULL, *value;
+	int64_t			 project_id = 0;
+	u_int			 column;
+
+	if (w == NULL || !todo_window_card(w, &card))
+		return;
+	if (options_get_only(w->options, "@card_project") != NULL) {
+		value = options_get_string(w->options, "@card_project");
+		project_id = strtoll(value, NULL, 10);
+	} else if (s != NULL)
+		todo_project_id(s, &project_id);
+	p = todo_find_project(project_id);
+	if (p != NULL && p->name == NULL)
+		p = NULL;
+
+	if (card.kind == TODO_CARD_TODO)
+		title = todo_todo_title(project_id, card.id);
+	else if (p != NULL && github_card_find(p->project_id,
+	    card.kind == TODO_CARD_PR, card.id, &gc))
+		title = gc.title;
+	else if (p != NULL && card.kind == TODO_CARD_ISSUE && s != NULL &&
+	    todo_api_github_find(s, 0, card.id, &gc, &column))
+		title = gc.title;
+
+	if ((evb = evbuffer_new()) == NULL)
+		return;
+	todo_webhook_head(evb, project_id);
+	evbuffer_add_printf(evb, "{\"type\":\"session\",\"id\":\"@%u\","
+	    "\"about\":{\"kind\":\"%s\",", w->id,
+	    todo_card_kind_names[card.kind]);
+	if (card.kind == TODO_CARD_TODO)
+		evbuffer_add_printf(evb, "\"id\":\"%lld\"",
+		    (long long)card.id);
+	else
+		evbuffer_add_printf(evb, "\"number\":%lld",
+		    (long long)card.id);
+	evbuffer_add(evb, ",\"title\":", 9);
 	api_string(evb, title);
 	evbuffer_add(evb, "}}", 2);
-	server_decide_notify(evb);
+	todo_webhook_tail(evb, from, to);
+	todo_webhook_send(evb);
+	evbuffer_free(evb);
+}
+
+/* A PR card entering review_waiting or fix_waiting. */
+void
+todo_webhook_card_state(int64_t project_id, int64_t number, const char *title,
+    const char *from, const char *to)
+{
+	struct evbuffer	*evb;
+
+	if ((evb = evbuffer_new()) == NULL)
+		return;
+	todo_webhook_head(evb, project_id);
+	evbuffer_add_printf(evb, "{\"type\":\"card\",\"kind\":\"pr\","
+	    "\"number\":%lld,\"title\":", (long long)number);
+	api_string(evb, title);
+	evbuffer_add(evb, "}", 1);
+	todo_webhook_tail(evb, from, to);
+	todo_webhook_send(evb);
 	evbuffer_free(evb);
 }
 
@@ -284,7 +413,7 @@ todo_api_card_pane(struct window *w)
 	return (wp);
 }
 
-void
+static void
 todo_api_add_session(struct evbuffer *evb, struct winlink *wl,
     struct window_pane *wp)
 {
@@ -408,6 +537,8 @@ todo_api_add_todo(struct api_call *call, struct todo_project *p,
 		evbuffer_add(evb, "null", 4);
 	evbuffer_add(evb, ",\"title\":", 9);
 	api_string(evb, t->title);
+	evbuffer_add(evb, ",\"due\":", 7);
+	api_string(evb, t->due);
 	evbuffer_add_printf(evb, ",\"board\":{\"column\":\"todo\","
 	    "\"status\":\"%s\"},\"ai\":", status);
 	todo_api_add_ai(evb, wl == NULL ? NULL : wl->window);
@@ -439,6 +570,8 @@ todo_api_add_github(struct api_call *call, struct session *s,
 	todo_api_add_project(evb, p, 0);
 	evbuffer_add(evb, ",\"title\":", 9);
 	api_string(evb, gc->title);
+	evbuffer_add(evb, ",\"due\":", 7);
+	api_string(evb, gc->due);
 	evbuffer_add_printf(evb, ",\"board\":{\"column\":\"%s\",\"status\":",
 	    todo_api_columns[column]);
 	api_string(evb, status);
@@ -679,10 +812,16 @@ todo_api_todo_add(struct cmdq_item *item, struct api_call *call)
 {
 	struct todo_project	*p = NULL;
 	const char		*title = api_get(call, "TITLE");
+	const char		*due = api_get(call, "--due");
 	int64_t			 project_id = 0;
 
 	if (title == NULL || *title == '\0') {
 		api_error(item, call, "invalid_argument", "title is empty");
+		return;
+	}
+	if (due != NULL && !todo_date_valid(due)) {
+		api_error(item, call, "invalid_argument", "bad due date: %s",
+		    due);
 		return;
 	}
 	if (api_get(call, "--project") != NULL &&
@@ -695,10 +834,12 @@ todo_api_todo_add(struct cmdq_item *item, struct api_call *call)
 	}
 	if (p != NULL)
 		project_id = p->project_id;
-	todo_add(project_id, title);
+	todo_add_due(project_id, title, due);
 	if (call->as_json) {
 		evbuffer_add(call->json, "{\"id\":null,\"title\":", 19);
 		api_string(call->json, title);
+		evbuffer_add(call->json, ",\"due\":", 7);
+		api_string(call->json, due);
 		evbuffer_add(call->json, ",\"project\":", 11);
 		if (p != NULL)
 			todo_api_add_project(call->json, p, 1);
@@ -706,6 +847,59 @@ todo_api_todo_add(struct cmdq_item *item, struct api_call *call)
 			evbuffer_add(call->json, "null", 4);
 		evbuffer_add(call->json, "}", 1);
 	}
+}
+
+/* Set or clear a TODO's due date at once; amux-todo is told behind. */
+void
+todo_api_todo_due(struct cmdq_item *item, struct api_call *call)
+{
+	struct todo_project	*p, *found = NULL;
+	struct todo		*t, *todo = NULL;
+	const char		*value = api_get(call, "ID"), *date, *errstr;
+	int64_t			 id;
+
+	id = strtonum(value, 1, LLONG_MAX, &errstr);
+	if (errstr != NULL) {
+		api_error(item, call, "invalid_argument", "bad id: %s", value);
+		return;
+	}
+	date = api_get(call, "DATE");
+	if (date == NULL && api_get(call, "--clear") == NULL) {
+		api_error(item, call, "invalid_argument",
+		    "a date or --clear is needed");
+		return;
+	}
+	if (date != NULL && api_get(call, "--clear") != NULL) {
+		api_error(item, call, "invalid_argument",
+		    "a date and --clear cannot both be given");
+		return;
+	}
+	if (date != NULL && !todo_date_valid(date)) {
+		api_error(item, call, "invalid_argument", "bad due date: %s",
+		    date);
+		return;
+	}
+	RB_FOREACH(p, todo_projects, &todo_projects) {
+		if (p->name == NULL || p->dir == NULL) {
+			if (p->project_id != 0)
+				continue;
+		}
+		TAILQ_FOREACH(t, &p->todos, entry) {
+			if (t->id == id) {
+				found = p;
+				todo = t;
+				break;
+			}
+		}
+		if (todo != NULL)
+			break;
+	}
+	if (todo == NULL) {
+		api_error(item, call, "todo_not_found", "no TODO: %s", value);
+		return;
+	}
+	todo_set_due(id, date);
+	todo_api_add_todo(call, found, todo, 1);
 }
 
 void

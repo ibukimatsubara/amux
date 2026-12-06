@@ -1960,18 +1960,131 @@ redraw_make_pane_prompt(struct window_pane *wp, struct screen *screen)
 	screen_write_stop(&ctx);
 }
 
-/* Draw a pane's prompt over its content. */
+static int
+redraw_get_pane_prompt_position(struct redraw_draw_ctx *dctx,
+    struct window_pane *wp, struct redraw_span *span, u_int *px, u_int *py)
+{
+	struct redraw_scene	*scene = dctx->scene;
+	int			 wx;
+
+	if (span->data.type == REDRAW_SPAN_PANE) {
+		if (span->data.p.wp != wp)
+			return (0);
+		*px = span->data.p.px;
+		*py = span->data.p.py;
+		return (1);
+	}
+	if (span->data.type != REDRAW_SPAN_SCROLLBAR ||
+	    span->data.sb.wp != wp ||
+	    ~span->data.sb.flags & REDRAW_SCROLLBAR_OVERLAY)
+		return (0);
+	wx = scene->ox + span->x;
+	if (wx < wp->xoff || wx >= wp->xoff + (int)wp->sx)
+		return (0);
+	*px = wx - wp->xoff;
+	*py = span->data.sb.y;
+	return (1);
+}
+
+static int
+redraw_next_pane_prompt_span(struct redraw_draw_ctx *dctx,
+    struct window_pane *wp, u_int prompt_y, struct redraw_span **pane,
+    struct redraw_span **sb, struct redraw_span **spanp, u_int *pxp)
+{
+	struct redraw_span	*span;
+	u_int			 px, py;
+
+	while (*pane != NULL || *sb != NULL) {
+		if (*sb == NULL ||
+		    (*pane != NULL && (*pane)->x <= (*sb)->x)) {
+			span = *pane;
+			*pane = TAILQ_NEXT(span, entry);
+		} else {
+			span = *sb;
+			*sb = TAILQ_NEXT(span, entry);
+		}
+		if (!redraw_get_pane_prompt_position(dctx, wp, span, &px, &py))
+			continue;
+		if (py != prompt_y)
+			continue;
+		*spanp = span;
+		*pxp = px;
+		return (1);
+	}
+	return (0);
+}
+
+static void
+redraw_draw_pane_prompt_run(struct redraw_draw_ctx *dctx,
+    struct window_pane *wp, u_int px, u_int width, u_int x, u_int y)
+{
+	struct tty	*tty = &dctx->scene->c->tty;
+	struct screen	 screen;
+
+	redraw_make_pane_prompt(wp, &screen);
+	if (px < screen_size_x(&screen)) {
+		if (width > screen_size_x(&screen) - px)
+			width = screen_size_x(&screen) - px;
+#ifdef ENABLE_IMAGES
+		image_redraw_start(tty, x, y, width, 1);
+#endif
+		tty_draw_line(tty, &screen, px, 0, width, x, y, NULL);
+	}
+	screen_free(&screen);
+}
+
+static void
+redraw_draw_pane_prompt_line(struct redraw_draw_ctx *dctx,
+    struct window_pane *wp, u_int line, u_int y, u_int x, u_int sx)
+{
+	struct redraw_scene	*scene = dctx->scene;
+	struct redraw_span	*pane, *sb, *span;
+	u_int			 prompt_y, px, start = 0, end = 0, start_px = 0;
+	int			 have = 0;
+
+	if (wp->prompt == NULL || wp->sx == 0 || wp->sy == 0)
+		return;
+	if (dctx->flags & REDRAW_PROMPT_TOP)
+		prompt_y = 0;
+	else
+		prompt_y = wp->sy - 1;
+
+	pane = TAILQ_FIRST(&scene->lines[line].spans[REDRAW_SPAN_PANE]);
+	sb = TAILQ_FIRST(&scene->lines[line].spans[REDRAW_SPAN_SCROLLBAR]);
+	while (redraw_next_pane_prompt_span(dctx, wp, prompt_y, &pane, &sb,
+	    &span, &px)) {
+		if (have) {
+			if (span->x != end ||
+			    px != start_px + (end - start)) {
+				if (end > x && start < x + sx) {
+					redraw_draw_pane_prompt_run(dctx, wp,
+					    start_px, end - start,
+					    dctx->side_left + start, y);
+				}
+				have = 0;
+			} else {
+				end += span->width;
+				continue;
+			}
+		}
+		start = span->x;
+		end = start + span->width;
+		start_px = px;
+		have = 1;
+	}
+	if (have && end > x && start < x + sx) {
+		redraw_draw_pane_prompt_run(dctx, wp, start_px, end - start,
+		    dctx->side_left + start, y);
+	}
+}
+
+/* Draw a pane's prompt over its content, clipped to its scene spans. */
 static void
 redraw_draw_pane_prompt(struct redraw_draw_ctx *dctx, struct window_pane *wp)
 {
 	struct redraw_scene	*scene = dctx->scene;
-	struct client		*c = scene->c;
-	struct tty		*tty = &c->tty;
-	struct screen		 screen;
-	int			 ox = scene->ox, oy = scene->oy;
-	int			 sx = scene->sx, sy = scene->sy;
-	int			 line, cy, px, offset, width, wy;
-	u_int			 side_left = dctx->side_left;
+	int			 oy = scene->oy, sy = scene->sy;
+	int			 line, cy, wy;
 
 	if (wp->prompt == NULL || wp->sx == 0 || wp->sy == 0)
 		return;
@@ -1988,25 +2101,7 @@ redraw_draw_pane_prompt(struct redraw_draw_ctx *dctx, struct window_pane *wp)
 	else
 		cy = line;
 
-	if (wp->xoff + (int)wp->sx <= ox || wp->xoff >= ox + sx)
-		return;
-	if (wp->xoff < ox) {
-		offset = ox - wp->xoff;
-		px = 0;
-	} else {
-		offset = 0;
-		px = wp->xoff - ox;
-	}
-	width = wp->sx - offset;
-	if (px + width > sx)
-		width = sx - px;
-
-#ifdef ENABLE_IMAGES
-	image_redraw_start(tty, side_left + px, cy, width, 1);
-#endif
-	redraw_make_pane_prompt(wp, &screen);
-	tty_draw_line(tty, &screen, offset, 0, width, side_left + px, cy, NULL);
-	screen_free(&screen);
+	redraw_draw_pane_prompt_line(dctx, wp, line, cy, 0, scene->sx);
 }
 
 /* Draw scene to client. */
@@ -2279,39 +2374,6 @@ redraw_damage_refresh_status(struct redraw_draw_ctx *dctx,
 	}
 }
 
-/* Draw a pane's prompt over a damaged span. */
-static void
-redraw_damage_draw_pane_prompt(struct redraw_draw_ctx *dctx,
-    struct redraw_span *span, u_int y)
-{
-	struct redraw_scene	*scene = dctx->scene;
-	struct window_pane	*wp = span->data.p.wp;
-	struct tty		*tty = &scene->c->tty;
-	struct screen		 screen;
-	u_int			 px = span->data.p.px, width, prompt_y;
-	u_int			 x = dctx->side_left + span->x;
-
-	if (wp->prompt == NULL || wp->sx == 0 || wp->sy == 0)
-		return;
-	if (dctx->flags & REDRAW_PROMPT_TOP)
-		prompt_y = 0;
-	else
-		prompt_y = wp->sy - 1;
-	if (span->data.p.py != prompt_y)
-		return;
-	redraw_make_pane_prompt(wp, &screen);
-	if (px < screen_size_x(&screen)) {
-		width = span->width;
-		if (width > screen_size_x(&screen) - px)
-			width = screen_size_x(&screen) - px;
-#ifdef ENABLE_IMAGES
-		image_redraw_start(tty, x, y, width, 1);
-#endif
-		tty_draw_line(tty, &screen, px, 0, width, x, y, NULL);
-	}
-	screen_free(&screen);
-}
-
 /* Draw the spans intersecting a damaged rectangle. */
 static void
 redraw_draw_damage_rectangle(struct redraw_draw_ctx *dctx, u_int x, u_int y,
@@ -2321,6 +2383,7 @@ redraw_draw_damage_rectangle(struct redraw_draw_ctx *dctx, u_int x, u_int y,
 	struct redraw_line	*line;
 	struct redraw_spans	*spans;
 	struct redraw_span	*span;
+	struct window_pane	*wp;
 	enum redraw_phase	 phase;
 	u_int			 cy, yy, type;
 
@@ -2394,14 +2457,8 @@ redraw_draw_damage_rectangle(struct redraw_draw_ctx *dctx, u_int x, u_int y,
 			cy = dctx->status_lines + yy;
 		else
 			cy = yy;
-		spans = &line->spans[REDRAW_SPAN_PANE];
-		TAILQ_FOREACH(span, spans, entry) {
-			if (span->x >= x + sx)
-				continue;
-			if (span->x + span->width <= x)
-				continue;
-			redraw_damage_draw_pane_prompt(dctx, span, cy);
-		}
+		TAILQ_FOREACH(wp, &scene->w->panes, entry)
+			redraw_draw_pane_prompt_line(dctx, wp, yy, cy, x, sx);
 		spans = &line->spans[REDRAW_SPAN_STATUS];
 		TAILQ_FOREACH(span, spans, entry) {
 			if (span->x >= x + sx)

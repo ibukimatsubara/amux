@@ -2,7 +2,8 @@
 
 # An agent opened from a card is told, in its system prompt, which Issue, PR or
 # TODO the conversation is for: Claude Code and Pi with --append-system-prompt,
-# Codex with -c developer_instructions=..., dsh-tui with DSH_TUI_PERSONA.
+# Codex with -c developer_instructions=..., dsh-tui with DSH_TUI_PERSONA. An
+# Issue or PR also tells it to read the body and comments with gh first.
 
 PATH=/bin:/usr/bin
 TERM=screen
@@ -259,12 +260,19 @@ wait_for 'screen | grep -q "my todo"' "the TODO is not shown"
 ISSUE_TAIL="プロジェクトのフォルダ: ~/proj
 worktreeを切って実装を行う"
 
+# The line telling the agent to read the body and comments with gh first.
+read_first()
+{
+	printf 'はじめに `gh %s view %s -R o/r --comments` で本文とコメントを読む' "$1" "$2"
+}
+
 # Claude Code on Issue #53, at the bottom: the larger number is on top.
 agent claude
 keys l j j j Enter
 check claude claude "対象: o/r の Issue #53
 タイトル: the dialog
 URL: https://github.com/o/r/issues/53
+$(read_first issue 53)
 $ISSUE_TAIL"
 
 # Codex on Issue #54, after the developer_instructions already in the user's
@@ -278,6 +286,7 @@ keys k Enter
 check codex codex "対象: o/r の Issue #54
 タイトル: the cli
 URL: https://github.com/o/r/issues/54
+$(read_first issue 54)
 $ISSUE_TAIL"
 told codex codex | grep -qF '"keep the user rule\n\n対象: o/r の Issue #54' ||
 	fail "codex lost the developer_instructions of its config"
@@ -289,6 +298,7 @@ keys k Enter
 check pi pi "対象: o/r の Issue #55
 タイトル: the bug
 URL: https://github.com/o/r/issues/55
+$(read_first issue 55)
 $ISSUE_TAIL"
 
 # dsh-tui on Issue #56, after its default first sentence.
@@ -298,6 +308,7 @@ keys k Enter
 check dsh-tui persona "You are a coding agent.
 対象: o/r の Issue #56
 URL: https://github.com/o/r/issues/56
+$(read_first issue 56)
 $ISSUE_TAIL"
 told dsh-tui persona | head -1 | grep -qx "You are a coding agent." ||
 	fail "dsh-tui's persona does not start with its default sentence"
@@ -313,6 +324,7 @@ keys j j j j Enter
 check agy persona "対象: o/r の Issue #52
 タイトル: the antigravity
 URL: https://github.com/o/r/issues/52
+$(read_first issue 52)
 $ISSUE_TAIL"
 grep -q '"mine"' "$HOME/.gemini/config/hooks.json" ||
 	fail "the user's own agy hook was removed"
@@ -326,6 +338,7 @@ check claude claude "対象: o/r の PR #11
 タイトル: fix it
 URL: https://github.com/o/r/pull/11
 プロジェクトのフォルダ: ~/proj
+$(read_first pr 11)
 PRのブランチで作業を行う"
 told claude claude | grep -q worktree && fail "the PR card is told to make a worktree"
 
@@ -335,7 +348,7 @@ rm "$HOME/claude.json"
 keys h h Enter
 check claude claude "対象: TODO「my todo」
 プロジェクトのフォルダ: ~/proj"
-told claude claude | grep -q -e worktree -e ブランチ &&
+told claude claude | grep -q -e worktree -e ブランチ -e 'gh ' &&
 	fail "the TODO card is told more than its title and folder"
 
 exit 0
