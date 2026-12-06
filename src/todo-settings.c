@@ -376,6 +376,8 @@ static void
 todo_schedule_edit(struct client *c, u_int index, int add, int prompt);
 static void
 todo_settings_move_project(struct client *c, int delta);
+static void
+todo_settings_agent_dir_prompt(struct client *, u_int);
 static enum cmd_retval
 todo_close_session_callback(__unused struct cmdq_item *item, void *data);
 static enum prompt_result
@@ -1153,7 +1155,7 @@ todo_settings_rows(u_int category, struct client *c,
 	struct todo_snippet		*sn;
 	const char			*name;
 	char				*label, *value, *menu, *dir, *trigger,
-					 *projects;
+					 *projects, *agent_dir;
 	char				*prompt, *text;
 	u_int				 n = 0, i, count;
 
@@ -1216,8 +1218,18 @@ todo_settings_rows(u_int category, struct client *c,
 		for (i = 0; i < count; i++) {
 			dir = todo_short_dir(list[i]->dir == NULL ? "" :
 			    list[i]->dir);
-			xasprintf(&label, "%u  %s  %s", i + 1, list[i]->name,
-			    dir);
+			if (list[i]->agent_dir != NULL) {
+				agent_dir = todo_short_dir(list[i]->agent_dir);
+				xasprintf(&value, tr(MSG_SET_AGENT_DIR_ROW),
+				    agent_dir);
+				free(agent_dir);
+				xasprintf(&label, "%u  %s  %s  (%s)", i + 1,
+				    list[i]->name, dir, value);
+				free(value);
+			} else {
+				xasprintf(&label, "%u  %s  %s", i + 1,
+				    list[i]->name, dir);
+			}
 			free(dir);
 			todo_settings_add(&rows, &n, TODO_SETTINGS_PROJECT,
 			    label, NULL, i);
@@ -2350,6 +2362,71 @@ todo_settings_remove_callback(struct client *c, void *data, const char *s,
 	return (PROMPT_CLOSE);
 }
 
+static enum prompt_result
+todo_settings_agent_dir_callback(struct client *c, void *data, const char *s,
+    __unused enum prompt_key_result key)
+{
+	int64_t			*project_id = data;
+	struct todo_project	*p;
+	char			*path = NULL, *joined, *escaped;
+
+	if ((c->flags & CLIENT_DEAD) || s == NULL ||
+	    (p = todo_find_project(*project_id)) == NULL || p->dir == NULL)
+		return (PROMPT_CLOSE);
+	if (*s != '\0') {
+		/* A relative folder, like .., is taken from the project's. */
+		if (*s == '/' || *s == '~')
+			path = todo_project_path(c, s);
+		else {
+			xasprintf(&joined, "%s/%s", p->dir, s);
+			path = todo_project_path(c, joined);
+			free(joined);
+		}
+		if (path == NULL) {
+			status_message_set(c, -1, 1, 0, 0,
+			    tr(MSG_SET_AGENT_DIR_BAD), s);
+			return (PROMPT_CLOSE);
+		}
+		/* The project's own folder is the same as no setting. */
+		if (strcmp(path, p->dir) == 0) {
+			free(path);
+			path = NULL;
+		}
+	}
+	/* Used at once; amux-todo saves it and sends it back. */
+	free(p->agent_dir);
+	p->agent_dir = path;
+	escaped = todo_json_escape(path == NULL ? "" : path);
+	todo_send("{\"op\":\"set_project_agent_dir\",\"project_id\":%lld,"
+	    "\"agent_dir\":\"%s\"}\n", (long long)*project_id, escaped);
+	free(escaped);
+	todo_redraw_clients();
+	return (PROMPT_CLOSE);
+}
+
+/* Ask for the folder the conversations of the project at index start in. */
+static void
+todo_settings_agent_dir_prompt(struct client *c, u_int index)
+{
+	struct todo_project	**list;
+	int64_t			 *project_id;
+	char			 *input = NULL;
+	u_int			  n;
+
+	n = todo_ordered_projects(&list);
+	if (index < n) {
+		project_id = xmalloc(sizeof *project_id);
+		*project_id = list[index]->project_id;
+		if (list[index]->agent_dir != NULL)
+			input = todo_short_dir(list[index]->agent_dir);
+		status_prompt_set(c, NULL, tr(MSG_SET_AGENT_DIR_PROMPT), input,
+		    todo_settings_agent_dir_callback, free, project_id,
+		    PROMPT_NOFORMAT, PROMPT_TYPE_COMMAND);
+		free(input);
+	}
+	free(list);
+}
+
 static void
 todo_settings_remove(struct client *c)
 {
@@ -2964,9 +3041,11 @@ todo_settings_change(struct client *c, struct todo_settings_row *row)
 	case TODO_SETTINGS_SCHEDULE_PROMPT:
 		todo_schedule_edit(c, row->index, 0, 1);
 		break;
+	case TODO_SETTINGS_PROJECT:
+		todo_settings_agent_dir_prompt(c, row->index);
+		break;
 	case TODO_SETTINGS_HEADING:
 	case TODO_SETTINGS_SEPARATOR:
-	case TODO_SETTINGS_PROJECT:
 	case TODO_SETTINGS_KEY:
 		break;
 	}

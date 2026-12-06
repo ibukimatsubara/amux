@@ -120,7 +120,7 @@ todo_project_update(struct json_node *project)
 	struct todo_project	*p;
 	struct session		*s;
 	struct todo_switch	*ts, *ts1;
-	const char		*name, *dir;
+	const char		*name, *dir, *agent_dir;
 	char			*name_copy, *dir_copy;
 	int64_t			 id, position;
 	int			 archived;
@@ -143,6 +143,11 @@ todo_project_update(struct json_node *project)
 	p->dir = dir_copy;
 	p->position = position;
 	p->archived = archived;
+	free(p->agent_dir);
+	p->agent_dir = NULL;
+	if (json_find_string(project, "agent_dir", &agent_dir, NULL) == 0 &&
+	    *agent_dir != '\0')
+		p->agent_dir = json_decode_string(agent_dir);
 	if (archived) {
 		if (todo_project_session(id) != NULL)
 			todo_close_session_soon(id);
