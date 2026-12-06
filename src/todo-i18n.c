@@ -299,7 +299,11 @@ static const char *todo_messages[MSG_COUNT][LANG_COUNT] = {
 	[MSG_DATE_ISO]			= { "YYYY-MM-DD", "YYYY-MM-DD" },
 	[MSG_DUE_TODAY]			= { "today", "今日" },
 	[MSG_DUE_IN]			= { "in %dd", "あと%d日" },
-	[MSG_DUE_LATE]			= { "%dd late", "%d日超過" }
+	[MSG_DUE_LATE]			= { "%dd late", "%d日超過" },
+	[MSG_SETTINGS_BROKEN]		= { "settings.json cannot be read; "
+					    "keeping the previous settings",
+					    "settings.json を読み込めません。"
+					    "前の設定のまま動いています" }
 };
 
 const char *
