@@ -1,0 +1,222 @@
+#!/bin/sh
+
+# A board card shows who started its newest conversation (#55): "by Muse" from
+# session start --by, AMUX_BY when --by is not given, "by #N" from an agent in
+# card N's window, the MCP client's name, and "by schedule:NAME" from a
+# schedule. amux-todo keeps it with the conversation, so the card still shows
+# it after amux restarts. A conversation started on the board shows nothing.
+
+PATH=/bin:/usr/bin
+TERM=screen
+LC_ALL=C.UTF-8
+SHELL=/bin/sh
+export PATH TERM LC_ALL SHELL
+
+[ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
+if [ -z "$TEST_AMUX_TODO" ]; then
+	for b in release debug; do
+		f=$(readlink -f ../todo-server/target/$b/amux-todo)
+		[ -x "$f" ] && TEST_AMUX_TODO=$f && break
+	done
+fi
+[ -x "$TEST_AMUX_TODO" ] || {
+	echo "no amux-todo: build it with cargo build in todo-server" >&2
+	exit 1
+}
+PATH=$(dirname "$TEST_AMUX_TODO"):$PATH
+command -v python3 >/dev/null || PATH=$PATH:/usr/local/bin:/opt/homebrew/bin
+
+DIR=$(mktemp -d) || exit 1
+TMUX_TMPDIR=$DIR
+HOME=$DIR/home
+AMUX_GITHUB_SOCKET=$DIR/github.sock
+export TMUX_TMPDIR HOME AMUX_GITHUB_SOCKET
+CONF=$HOME/.config/amux
+mkdir -p "$CONF" "$HOME/proj" "$DIR/bin"
+printf '{"language":"ja","card_icons":"none"}\n' >"$CONF/settings.json"
+SOCKET=$DIR/amux-$(id -u)/todo.sock
+AMUX="$TEST_TMUX -Lstartedby -f/dev/null"
+OUTER="$TEST_TMUX -Lstartedby-outer -f/dev/null"
+
+# A stand-in for Claude Code: it records its arguments and who amux says
+# started it, by its own pid.
+cat >"$DIR/bin/claude" <<EOF
+#!/bin/sh
+printf '%s\n' "\$@" >"$HOME/args-\$\$"
+printf '%s' "\${AMUX_STARTED_BY-}" >"$HOME/by-\$\$"
+stty -echo -icanon min 1
+exec cat >/dev/null
+EOF
+chmod +x "$DIR/bin/claude"
+PATH=$DIR/bin:$PATH
+export PATH
+
+fail()
+{
+	echo "$*" >&2
+	echo "--- screen ---" >&2
+	$OUTER capture-pane -pt outer >&2
+	echo "--- windows ---" >&2
+	$AMUX list-windows -t proj -F '#{window_id} #{@card_kind} #{@card_id} #{@conversation} #{@started_by}' >&2
+	exit 1
+}
+
+cleanup()
+{
+	$OUTER kill-server 2>/dev/null
+	$AMUX kill-server 2>/dev/null
+	rm -rf "$DIR"
+}
+trap cleanup 0 1 15
+
+wait_for()
+{
+	i=0
+	while [ "$i" -lt 100 ]; do
+		eval "$1" && return 0
+		sleep 0.05
+		i=$((i + 1))
+	done
+	fail "timed out: $2"
+}
+
+screen()
+{
+	$OUTER capture-pane -pt outer
+}
+
+todo_running()
+{
+	[ -S "$SOCKET" ] && amux-todo list 1 >/dev/null 2>&1
+}
+
+json()
+{
+	python3 -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1"
+}
+
+todo_id()
+{
+	$AMUX todo list --json | python3 -c '
+import json, sys
+print([t["id"] for t in json.load(sys.stdin)["items"] if t["title"] == sys.argv[1]][0])
+' "$1"
+}
+
+# The row under a card's title: its state and who started it.
+card_status()
+{
+	screen | grep -A1 -E -- "[-○✓] $1 " | tail -1
+}
+
+shows_by()
+{
+	card_status "$1" | grep -q "by $2"
+}
+
+# Claude Code's UserPromptSubmit hook, run in the conversation's window: it
+# records the conversation with amux-todo.
+prompt_hook()
+{
+	w=$1
+	pid=$($AMUX display -p -t "$w" '#{pane_pid}')
+	wait_for '[ -f "$HOME/by-$pid" ]' "Claude Code did not start in $w"
+	printf '{"session_id":"%s","prompt":"%s"}' \
+	    "$($AMUX display -p -t "$w" '#{@conversation}')" "$2" |
+	    AMUX_STARTED_BY=$(cat "$HOME/by-$pid") \
+	    amux-todo conversation-title 1 todo \
+	    "$($AMUX display -p -t "$w" '#{@card_id}')" claude ||
+		fail "recording the conversation in $w failed"
+}
+
+attach()
+{
+	$OUTER kill-server 2>/dev/null
+	$OUTER new-session -d -s outer -x 170 -y 40 "$AMUX attach -t proj" ||
+		exit 1
+	$OUTER set -g status off || exit 1
+	wait_for 'screen | grep -q "TODO .*実装"' "the board is not shown"
+}
+
+$AMUX new-session -d -s main -x 170 -y 40 "exec sleep 100" || exit 1
+$AMUX project add "$HOME/proj" || fail "project add failed"
+wait_for '$AMUX has-session -t proj 2>/dev/null' "no proj session"
+for t in muse grok child mcp board; do
+	amux-todo add 1 "task-$t" >/dev/null || fail "adding task-$t failed"
+done
+wait_for '$AMUX todo list --json | grep -q task-board' "the todos did not arrive"
+MUSE=$(todo_id task-muse)
+attach
+
+MW=$(printf 'muse task\n' | $AMUX session start --project proj \
+    --about "todo:$MUSE" --by Muse --message-stdin --json | json id) ||
+	fail "session start --by Muse failed"
+wait_for 'shows_by task-muse Muse' \
+    "the card started with --by Muse does not show by Muse"
+
+GW=$(printf 'grok task\n' | AMUX_BY="Grok Bot" $AMUX session start \
+    --project proj --about "todo:$(todo_id task-grok)" --message-stdin \
+    --json | json id) || fail "session start with AMUX_BY failed"
+wait_for 'shows_by task-grok "Grok Bot"' \
+    "the card started with AMUX_BY=Grok Bot does not show by Grok Bot"
+printf 'override\n' | AMUX_BY="Grok Bot" $AMUX session start \
+    --project proj --about "todo:$(todo_id task-grok)" --by Muse \
+    --message-stdin >/dev/null || fail "session start --by with AMUX_BY failed"
+wait_for 'shows_by task-grok Muse' "--by does not win over AMUX_BY"
+
+CW=$(printf 'child task\n' | AMUX_PANE=$($AMUX display -p -t "$MW" '#{pane_id}') \
+    $AMUX session start --project proj --about "todo:$(todo_id task-child)" \
+    --message-stdin --json | json id) ||
+	fail "session start from a card's window failed"
+wait_for "shows_by task-child '#$MUSE'" \
+    "a conversation started from card $MUSE's window does not show by #$MUSE"
+
+cat >"$DIR/mcp.in" <<EOF
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test-client","version":"1"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"session_start","arguments":{"project":"proj","about":"todo:$(todo_id task-mcp)","message":"mcp task"}}}
+EOF
+env -u AMUX -u TMUX -u AMUX_PANE $AMUX mcp <"$DIR/mcp.in" >"$DIR/mcp.out" ||
+	fail "amux mcp failed"
+wait_for 'shows_by task-mcp test-client' \
+    "a conversation started over MCP does not show the client's name: $(cat "$DIR/mcp.out")"
+
+printf 'cli task\n' | $AMUX session start --project proj \
+    --about "todo:$(todo_id task-board)" --message-stdin >/dev/null ||
+	fail "session start without a name failed"
+wait_for 'shows_by task-board CLI' "a conversation started from the CLI does not show by CLI"
+
+[ "$(cat "$HOME/by-$($AMUX display -p -t "$MW" '#{pane_pid}')")" = Muse ] ||
+	fail "Claude Code was not told who started it"
+prompt_hook "$MW" "muse task"
+prompt_hook "$GW" "grok task"
+sleep 2
+$AMUX kill-server
+wait_for '! todo_running' "amux-todo did not stop with the amux server"
+$AMUX new-session -d -s main -x 170 -y 40 "exec sleep 100" || exit 1
+wait_for '$AMUX has-session -t proj 2>/dev/null' "no proj session after the restart"
+attach
+wait_for 'shows_by task-muse Muse' "the card forgot by Muse after amux restarted"
+wait_for 'shows_by task-grok "Grok Bot"' \
+    "the card forgot by Grok Bot after amux restarted"
+
+# A conversation started on the board later is the card's newest: it names no
+# one, so the card shows no one.
+sleep 1
+printf '{"session_id":"00000000-0000-4000-8000-0000000000b1","prompt":"board task"}' |
+    amux-todo conversation-title 1 todo "$MUSE" claude ||
+	fail "recording a board conversation failed"
+wait_for '! card_status task-muse | grep -q " by "' \
+    "the card still shows who started an older conversation"
+
+cat >"$CONF/schedules.json" <<'EOF'
+{"schedules": [
+ {"name": "nightly", "projects": ["proj"],
+  "trigger": {"every": "2s"}, "prompt": "p-nightly"}
+]}
+EOF
+$AMUX reload-settings 2>/dev/null
+wait_for '$AMUX list-windows -t proj -F "#{@started_by}" | grep -qx schedule:nightly' \
+    "a schedule's conversation does not say by schedule:nightly"
+
+exit 0
