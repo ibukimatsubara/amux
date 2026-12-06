@@ -1607,7 +1607,7 @@ todo_spawn_card_common(struct session *s, struct client *c,
 		}
 	}
 	if (!shell) {
-		if (by != NULL && *by != '\0')
+		if (by != NULL)
 			environ_set(env, "AMUX_STARTED_BY", 0, "%s", by);
 		environ_set(env, "AMUX_CARD_PROJECT", 0, "%lld",
 		    (long long)project_id);
@@ -1760,7 +1760,7 @@ todo_spawn_card_common(struct session *s, struct client *c,
 	if (shell)
 		options_set_string(wl->window->options, "@card_shell", 0, "1");
 	else {
-		if (by != NULL && *by != '\0')
+		if (by != NULL)
 			options_set_string(wl->window->options, "@started_by", 0,
 			    "%s", by);
 		if (conversation != NULL) {

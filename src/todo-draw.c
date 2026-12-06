@@ -390,17 +390,17 @@ todo_started_by_role(const char *by)
 		TODO_ROLE_IDLE
 	};
 	const u_char	*cp;
-	u_int		 hash = 0;
+	u_int		 sum = 0;
 
 	for (cp = (const u_char *)by; *cp != '\0'; cp++)
-		hash = hash * 31 + *cp;
-	return (roles[hash % nitems(roles)]);
+		sum += *cp;
+	return (roles[sum % nitems(roles)]);
 }
 
 static void
 todo_add_started_by(struct evbuffer *line, const char *by)
 {
-	if (by == NULL || *by == '\0')
+	if (by == NULL)
 		return;
 	if (EVBUFFER_LENGTH(line) != 0)
 		evbuffer_add(line, " ", 1);
@@ -420,41 +420,44 @@ todo_card_started_by(struct session *s, struct todo_card *card,
 	struct todo_conversation	*tc, *newest = NULL;
 	struct winlink			**wlp;
 	struct options			*oo;
-	const char			*id, *by;
+	const char			*id = NULL, *window_by = NULL;
 	int64_t				 project_id;
 	u_int				 n, i;
+	int				 open = 0, recorded = 0;
 
 	if (s == NULL || !todo_project_id(s, &project_id) ||
 	    (p = todo_find_project(project_id)) == NULL)
 		return (NULL);
+	/*
+	 * Until amux-todo keeps the newest window's conversation, that window
+	 * says who started it; a window opened on the board names no one.
+	 */
 	n = todo_card_windows(s, card, gc, &wlp);
 	for (i = 0; i < n; i++) {
 		oo = wlp[i]->window->options;
-		if (options_get_only(oo, "@conversation") == NULL)
+		if (options_get_only(oo, "@card_shell") != NULL)
 			continue;
-		id = options_get_string(oo, "@conversation");
-		TAILQ_FOREACH(tc, &p->conversations, entry) {
-			if (strcmp(tc->session_id, id) == 0)
-				break;
-		}
-		if (tc == NULL && options_get_only(oo, "@started_by") != NULL) {
-			by = options_get_string(oo, "@started_by");
-			if (*by != '\0') {
-				free(wlp);
-				return (by);
-			}
-		}
+		open = 1;
+		if (options_get_only(oo, "@conversation") != NULL)
+			id = options_get_string(oo, "@conversation");
+		if (options_get_only(oo, "@started_by") != NULL)
+			window_by = options_get_string(oo, "@started_by");
 		break;
 	}
 	free(wlp);
+	if (open && id == NULL)
+		return (window_by);
 	TAILQ_FOREACH(tc, &p->conversations, entry) {
 		if (tc->kind != card->kind || tc->number != card->id)
 			continue;
+		if (id != NULL && strcmp(tc->session_id, id) == 0)
+			recorded = 1;
 		if (newest == NULL || tc->created_at > newest->created_at)
 			newest = tc;
 	}
-	if (newest == NULL || newest->started_by == NULL ||
-	    *newest->started_by == '\0')
+	if (open && !recorded)
+		return (window_by);
+	if (newest == NULL || newest->started_by == NULL)
 		return (NULL);
 	return (newest->started_by);
 }

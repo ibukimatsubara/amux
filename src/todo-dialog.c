@@ -282,8 +282,8 @@ todo_dialog_entries(struct session *sp, int64_t project_id,
 }
 
 /*
- * A conversation's row: how long ago, its title, then for an open one who
- * started it and its state. Only the title is cut to fit.
+ * A conversation's row: how long ago, its title, then who started it and its
+ * state. Only the title is cut to fit.
  */
 static char *
 todo_dialog_entry_text(struct todo_dialog_entry *e, u_int width)
@@ -322,8 +322,7 @@ todo_dialog_entry_text(struct todo_dialog_entry *e, u_int width)
 	ago = todo_ago(e->at);
 	if (oo != NULL && options_get_only(oo, "@started_by") != NULL)
 		by = options_get_string(oo, "@started_by");
-	if ((by == NULL || *by == '\0') && e->conv != NULL &&
-	    e->conv->started_by != NULL && *e->conv->started_by != '\0')
+	if (by == NULL && e->conv != NULL && e->conv->started_by != NULL)
 		by = e->conv->started_by;
 	xasprintf(&tail, "%s%s%s%s", by != NULL ? "  by " : "",
 	    by != NULL ? by : "", *state != '\0' ? "  " : "", state);
