@@ -3388,6 +3388,7 @@ todo_start(void)
 	evtimer_set(&todo_open_windows_step, todo_open_windows_step_callback,
 	    NULL);
 	todo_reload_settings(NULL);
+	todo_settings_watch_start();
 	todo_retry_callback(-1, 0, NULL);
 	events_add_sink("client-session-changed", todo_session_changed, NULL);
 	events_add_sink("client-session-changed", todo_start_callback, NULL);

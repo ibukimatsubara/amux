@@ -4578,6 +4578,7 @@ char		*todo_path_search(const char *);
 pid_t		 todo_spawn_helper(const char *);
 void		 todo_stop(void);
 void		 todo_reload_settings(struct client *);
+void		 todo_settings_watch_start(void);
 void		 todo_settings_message(const char *);
 char		*todo_read_file(const char *);
 int		 todo_write_file(const char *, const char *);
