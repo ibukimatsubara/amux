@@ -244,11 +244,11 @@ in_column "?確認待ち" 0
 in_column "alpha" 0
 ai "$ISSUE3" replied
 in_column "Add login" 1
-in_column "#3" 1
+in_column "$(printf '\357\220\233')3" 1
 in_column "✓返答済み" 1
 ai "$PR10" waiting
 in_column "Fix crash" 2
-in_column "#10" 2
+in_column "$(printf '\357\220\207')10" 2
 in_column "レビュー待ち" 2
 ai "$PR11" waiting
 in_column "Ship it" 3

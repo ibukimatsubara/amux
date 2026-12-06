@@ -668,19 +668,14 @@ todo_dialog_open(struct client *c, int all)
 	int64_t				 project_id = 0;
 	u_int				 n = 0, count, shown, i, width, wx;
 	u_int				 nprojects, board_column;
-	int				 home;
 
 	if (!todo_is_board(c->session))
 		return;
 	if (!todo_selected_card(c, &card, &t, &gc, &sp, &project_id))
 		return;
-	home = todo_is_home(c->session);
-	for (i = 0; i < TODO_COLUMNS; i++) {
-		headings[i] = home ? tr(todo_home_headings[i]) :
-		    tr(board_heading_msgs[i]);
-	}
-	board_column = (home && c->todo_column > 0) ?
-	    c->todo_column - 1 : c->todo_column;
+	for (i = 0; i < TODO_COLUMNS; i++)
+		headings[i] = tr(board_heading_msgs[i]);
+	board_column = c->todo_column;
 	if (card.kind == TODO_CARD_TODO) {
 		title = xstrdup(todo_display_title(t->title));
 		if (t->status == TODO_STATUS_DOING)

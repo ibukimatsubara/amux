@@ -339,17 +339,6 @@ todo_selected_card(struct client *c, struct todo_card *card, struct todo **tp,
 		*sp = c->session;
 	if (c->session == NULL)
 		return (0);
-	if (c->todo_column == 0) {
-		if ((t = todo_selected(c)) == NULL)
-			return (0);
-		*tp = t;
-		card->kind = TODO_CARD_TODO;
-		card->id = t->id;
-		if (todo_board_project(c->session, &board_project) &&
-		    project_id != NULL)
-			*project_id = board_project;
-		return (1);
-	}
 	todo_clamp_selection(c);
 	if (todo_is_home(c->session)) {
 		if (!todo_home_card(c->todo_column, c->todo_row, &item))
@@ -371,6 +360,17 @@ todo_selected_card(struct client *c, struct todo_card *card, struct todo **tp,
 				*sp = (s != NULL) ? s : c->session;
 			}
 		}
+		return (1);
+	}
+	if (c->todo_column == 0) {
+		if ((t = todo_selected(c)) == NULL)
+			return (0);
+		*tp = t;
+		card->kind = TODO_CARD_TODO;
+		card->id = t->id;
+		if (todo_board_project(c->session, &board_project) &&
+		    project_id != NULL)
+			*project_id = board_project;
 		return (1);
 	}
 	if (!github_card_at(c->session, c->todo_column, c->todo_row, gc))
@@ -495,8 +495,6 @@ todo_show_card(struct client *c)
 
 	if (s == NULL || !todo_is_board(s) || todo_others_typing(s, c))
 		return;
-	if (todo_is_home(s) && column > 0)
-		column--;
 	found = todo_selected_card(c, &card, &t, &gc, &sp, &project_id);
 	wl = NULL;
 	if (found && sp != NULL) {
