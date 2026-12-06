@@ -403,7 +403,9 @@ fn read_claude() -> Reading {
 
 fn read_agy() -> Reading {
     let dir = env::temp_dir().join(format!("amux-agy-{}", std::process::id()));
-    if fs::create_dir_all(&dir).is_err() {
+    // A folder of its own, so agy reads no project settings from it.
+    let _ = fs::remove_dir_all(&dir);
+    if fs::create_dir(&dir).is_err() {
         return Reading::Failed;
     }
     let mut child = match Command::new("agy")
@@ -459,16 +461,8 @@ fn agy_reading(child: &mut Child) -> Reading {
         let _ = BufReader::new(output).read_to_end(&mut body);
         let _ = tx.send(body);
     });
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let body = loop {
-        let remaining = match deadline.checked_duration_since(Instant::now()) {
-            Some(remaining) => remaining,
-            None => return Reading::Failed,
-        };
-        match rx.recv_timeout(remaining) {
-            Ok(body) => break body,
-            Err(_) => return Reading::Failed,
-        }
+    let Ok(body) = rx.recv_timeout(Duration::from_secs(30)) else {
+        return Reading::Failed;
     };
     if login.load(Ordering::SeqCst) {
         return Reading::Absent;
@@ -698,82 +692,17 @@ fn reset_seconds(value: Option<&Value>) -> i64 {
         .unwrap_or(0)
 }
 
+// Both APIs give UTC times such as 2026-12-13T06:04:25Z or
+// 2026-12-07T00:00:00.000Z; anything else has no reset time.
 fn unix_seconds(text: &str) -> Option<i64> {
-    let bytes = text.as_bytes();
-    if bytes.len() < 20
-        || bytes[4] != b'-'
-        || bytes[7] != b'-'
-        || bytes[10] != b'T'
-        || bytes[13] != b':'
-        || bytes[16] != b':'
-    {
+    if !text.ends_with('Z') {
         return None;
     }
     let number = |start: usize, len: usize| -> Option<i64> {
         text.get(start..start + len)?.parse().ok()
     };
-    let year = number(0, 4)?;
-    let month = number(5, 2)?;
-    let day = number(8, 2)?;
-    let hour = number(11, 2)?;
-    let minute = number(14, 2)?;
-    let second = number(17, 2)?;
-    if !(1..=12).contains(&month)
-        || !(1..=days_in_month(year, month)).contains(&day)
-        || hour > 23
-        || minute > 59
-        || second > 60
-    {
-        return None;
-    }
-    let mut index = 19;
-    if bytes.get(index) == Some(&b'.') {
-        index += 1;
-        let start = index;
-        while bytes.get(index).is_some_and(|byte| byte.is_ascii_digit()) {
-            index += 1;
-        }
-        if index == start {
-            return None;
-        }
-    }
-    let offset = match bytes.get(index)? {
-        b'Z' => {
-            index += 1;
-            0
-        }
-        b'+' | b'-' => {
-            let sign = if bytes[index] == b'-' { -1 } else { 1 };
-            let offset_hour = number(index + 1, 2)?;
-            if bytes.get(index + 3) != Some(&b':') {
-                return None;
-            }
-            let offset_minute = number(index + 4, 2)?;
-            if offset_hour > 23 || offset_minute > 59 {
-                return None;
-            }
-            index += 6;
-            sign * (offset_hour * 3600 + offset_minute * 60)
-        }
-        _ => return None,
-    };
-    if index != bytes.len() {
-        return None;
-    }
-    Some(
-        days_from_civil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second
-            - offset,
-    )
-}
-
-fn days_in_month(year: i64, month: i64) -> i64 {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
-        2 => 28,
-        _ => 0,
-    }
+    let days = days_from_civil(number(0, 4)?, number(5, 2)?, number(8, 2)?);
+    Some(days * 86400 + number(11, 2)? * 3600 + number(14, 2)? * 60 + number(17, 2)?)
 }
 
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
