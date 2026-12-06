@@ -452,6 +452,9 @@ wait_for '[ "$($INNER display -p -t home "#{@card_kind} #{@card_id}")" = "todo $
 wait_for 'screen | grep -q "claude in home"' \
 	"the conversation of 指示待ち does not run in the home folder"
 keys C-]
+sleep 0.3
+[ "$($INNER display -p -t home '#{@card_kind} #{@card_id}')" = "todo $QUICK" ] ||
+	fail "after A the cursor is not on 指示待ち"
 
 # With snippets, Enter on a gathered card with a conversation goes into it,
 # and the menu's snippet starts a new conversation in the card's project.

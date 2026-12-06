@@ -1215,7 +1215,8 @@ todo_keep_selection(int64_t project_id, struct todo_items *old,
 		if (!todo_board_project(c->session, &id) || id != project_id)
 			continue;
 		if (!c->todo_sel_set ||
-		    c->todo_sel_kind != TODO_CARD_TODO)
+		    c->todo_sel_kind != TODO_CARD_TODO ||
+		    c->todo_sel_project != project_id)
 			continue;
 		if (c->todo_touched) {
 			before = todo_item_find(old, c->todo_sel_id);
@@ -1668,6 +1669,9 @@ todo_update(int64_t project_id, struct json_node *todos)
 	    todo_project_session(project_id), p);
 	schedule_todos_changed(project_id);
 	todo_close_project(project_id);
+	/* The home's TODO column is read from its cache, so rebuild it first. */
+	if (project_id == 0)
+		todo_home_sort(0);
 	todo_quick_open(project_id);
 	todo_redraw(project_id, 0);
 }
@@ -3096,6 +3100,7 @@ todo_quick_open(int64_t project_id)
 		c->todo_column = 0;
 		c->todo_sel_kind = TODO_CARD_TODO;
 		c->todo_sel_id = id;
+		c->todo_sel_project = project_id;
 		c->todo_sel_set = 1;
 		todo_sel_follow(c);
 		wl = todo_spawn_card_agent(c->session, c, NULL, &card,
