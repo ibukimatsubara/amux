@@ -5,7 +5,8 @@
 
 /*
  * Subscription usage for the bottom status line, from amux-todo, and the
- * Codex and Claude logos shown on terminals that have Unicode placeholders.
+ * Codex, Claude, Antigravity and OpenCode logos shown on terminals that have
+ * Unicode placeholders.
  */
 
 #include <sys/types.h>
@@ -19,18 +20,23 @@
 #include "tmux.h"
 #include "todo.h"
 
-#define TODO_USAGE_COUNT 2
+#define TODO_USAGE_COUNT 4
 #define TODO_USAGE_CODEX 0
 #define TODO_USAGE_CLAUDE 1
+#define TODO_USAGE_AGY 2
+#define TODO_USAGE_OPENCODE 3
 
 #define TODO_USAGE_CODEX_LOGO 200
 #define TODO_USAGE_CLAUDE_LOGO 201
+#define TODO_USAGE_AGY_LOGO 202
+#define TODO_USAGE_OPENCODE_LOGO 203
 
 #define TODO_USAGE_CHUNK 4096
 
 /*
- * Codex and Claude logos from @lobehub/icons-static-svg 1.102.0 (MIT). Each
- * logo is a trademark of its owner.
+ * Codex, Claude, Antigravity and OpenCode logos from @lobehub/icons-static-svg
+ * 1.102.0 (MIT). The OpenCode logo is drawn in grey. Each logo is a trademark
+ * of its owner.
  */
 static const char todo_usage_codex_png[] =
     "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAG4klEQVR42u2af2yV5RXHP+ftLbCy"
@@ -144,25 +150,108 @@ static const char todo_usage_claude_png[] =
     "2kuD8sQdNM+cvcXqJKZM177DSoBXEm/5YZpnzKZ5xmxc7VhujUSsrib2N1kBe17xwLajLYP5NfAk"
     "1abqHPxCifDitv44aluY/c0jwe2QsZ0TT/QE9hXYTwBzhKeW8vDq7h2DeEvekrfkLXmz5f8AAclf"
     "bFhgWqoAAAAASUVORK5CYII=";
+static const char todo_usage_agy_png[] =
+    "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"
+    "3fip/p/rPwH4FnoHNBqBdwAAAABJRU5ErkJggg==";
+static const char todo_usage_opencode_png[] =
+    "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAQAAAAAYLlVAAAAjElEQVRo3u3YwQ2AIAyF4SLMwDo6"
+    "BUcTJ9FN9KpOwTrsYHAAmygJidH879g09KMHDogQ8nKMVpw7meqPsmMfr1Wnqry09QGH16pN/UFl"
+    "AQAAAAD3vDWHYX/WuQRZP7MBAAAAAAAAAAAAAAAAAAAAAEDB/4DZlj9uAAAAAADUlzAniaUH3cem"
+    "ty9LiJoT0KwNv16AXOUAAAAASUVORK5CYII=";
 
 static const char *todo_usage_names[TODO_USAGE_COUNT] = {
 	"codex",
-	"claude"
+	"claude",
+	"agy",
+	"opencode"
 };
 
 static const char *todo_usage_marks[TODO_USAGE_COUNT] = {
 	"cx",
-	"cc"
+	"cc",
+	"ag",
+	"oc"
 };
 
 static const int todo_usage_logo_ids[TODO_USAGE_COUNT] = {
 	TODO_USAGE_CODEX_LOGO,
-	TODO_USAGE_CLAUDE_LOGO
+	TODO_USAGE_CLAUDE_LOGO,
+	TODO_USAGE_AGY_LOGO,
+	TODO_USAGE_OPENCODE_LOGO
 };
 
 static const char *todo_usage_pngs[TODO_USAGE_COUNT] = {
 	todo_usage_codex_png,
-	todo_usage_claude_png
+	todo_usage_claude_png,
+	todo_usage_agy_png,
+	todo_usage_opencode_png
 };
 
 /* Row 0, columns 0 and 1 of a Kitty Unicode placeholder. */
@@ -482,6 +571,8 @@ todo_usage_terminal(struct client *c)
 	if (todo_usage_logo(c)) {
 		todo_usage_send_image(c, TODO_USAGE_CODEX);
 		todo_usage_send_image(c, TODO_USAGE_CLAUDE);
+		todo_usage_send_image(c, TODO_USAGE_AGY);
+		todo_usage_send_image(c, TODO_USAGE_OPENCODE);
 	}
 	c->flags |= CLIENT_REDRAWSTATUS;
 }

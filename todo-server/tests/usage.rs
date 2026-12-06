@@ -499,6 +499,17 @@ fn usage_names(event: &Value) -> Vec<&str> {
         .collect()
 }
 
+// Claude Code saved usage, so a usage event is sent even when the service
+// under test is left out.
+fn with_claude(env: &Env) {
+    let project = env.home.join("proj");
+    std::fs::create_dir_all(&project).unwrap();
+    env.statusline(&claude_input(
+        &project,
+        json!({"seven_day": {"used_percentage": 40, "resets_at": now() + 86400}}),
+    ));
+}
+
 const AGY_USAGE: &str = r#"{"conversation_id":"","status":"SUCCESS","response":"","command":{"name":"usage","data":{"groups":[
 {"name":"Gemini Models","buckets":[
  {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.9659702777862549,"reset_time":"2026-12-13T06:04:25Z"},
@@ -536,6 +547,7 @@ fn usage_event_has_the_antigravity_windows() {
 fn antigravity_without_a_login_is_left_out() {
     let env = Env::new("agy-login");
     env.fake_agy("login");
+    with_claude(&env);
     let server = env.start();
     let started = Instant::now();
     let event = server.subscribe().recv_usage();
@@ -604,6 +616,7 @@ fn opencode_go_reads_with_an_api_key() {
 #[test]
 fn opencode_go_without_a_subscription_is_left_out() {
     let env = Env::new("go-none");
+    with_claude(&env);
     env.fake_curl(200, GO_USAGE);
     let server = env.start();
     let event = server.subscribe().recv_usage();

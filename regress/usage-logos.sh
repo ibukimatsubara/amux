@@ -179,7 +179,7 @@ for part in re.findall("\x1b\\[[0-9;]*[A-Za-z]|\U0010EEEE[\u0300-\u036f]*|.", te
             fg = None
     elif part.startswith("\U0010EEEE"):
         cells.setdefault(fg, []).append(part[1:])
-for i in images:
+for i in (200, 201):
     check(cells.get(i, [])[-2:] == ["\u0305\u0305", "\u0305\u030d"],
         "image %d is not drawn as row 0, columns 0 and 1: %r" % (i, cells))
 # The status line may be drawn with cx and cc before the terminal names
