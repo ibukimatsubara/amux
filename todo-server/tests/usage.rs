@@ -414,3 +414,214 @@ fn a_codex_that_does_not_answer_is_marked_failed() {
     assert_eq!(service(&event, "codex").unwrap()["failed"], true, "{event}");
     assert!(started.elapsed() < Duration::from_secs(30));
 }
+
+impl Env {
+    // A stand-in for `agy -p /usage --output-format json`, run in a folder of
+    // its own: it prints the reply, or with "login" asks for a sign-in on
+    // stderr and waits like the real CLI.
+    fn fake_agy(&self, reply: &str) {
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import os, sys, time
+assert sys.argv[1:] == ["-p", "/usage", "--output-format", "json"], sys.argv
+with open({log:?}, "a") as f:
+    f.write(os.getcwd() + "\n")
+reply = {reply:?}
+if reply == "login":
+    sys.stderr.write("Authentication required. Open the link to sign in.\n")
+    sys.stderr.flush()
+    time.sleep(100)
+sys.stdout.write(reply)
+"#,
+            log = self.home.join("agy-dirs").display().to_string(),
+            reply = reply,
+        );
+        let path = self.bin.join("agy");
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    // A stand-in for curl: it records its arguments and the headers it read
+    // from stdin, and answers with the given HTTP status and body.
+    fn fake_curl(&self, status: u16, body: &str) {
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, sys
+args = sys.argv[1:]
+headers = sys.stdin.read() if "@-" in args else ""
+with open({log:?}, "w") as f:
+    json.dump({{"args": args, "headers": headers}}, f)
+out = {body:?}
+for i, a in enumerate(args):
+    if a in ("-w", "--write-out"):
+        out += args[i + 1].replace("\\n", "\n").replace("%{{http_code}}", "{status}")
+sys.stdout.write(out)
+"#,
+            log = self.home.join("curl-call").display().to_string(),
+            body = body,
+            status = status,
+        );
+        let path = self.bin.join("curl");
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn curl_call(&self) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(self.home.join("curl-call")).unwrap())
+            .unwrap()
+    }
+
+    // OpenCode keeps its logins in the credential table of its database.
+    fn opencode_login(&self, integration: &str, value: Value) {
+        let path = self.home.join(".local/share/opencode/opencode.db");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let db = rusqlite::Connection::open(path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS credential (id TEXT PRIMARY KEY, integration_id TEXT NOT NULL, \
+             label TEXT, value TEXT NOT NULL, connector_id TEXT, method_id TEXT, active INTEGER, \
+             time_created INTEGER, time_updated INTEGER)",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO credential (id, integration_id, label, value, active) VALUES (?1, ?2, 'Personal', ?3, 1)",
+            rusqlite::params![format!("cred_{integration}"), integration, value.to_string()],
+        )
+        .unwrap();
+    }
+}
+
+fn usage_names(event: &Value) -> Vec<&str> {
+    event["services"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect()
+}
+
+const AGY_USAGE: &str = r#"{"conversation_id":"","status":"SUCCESS","response":"","command":{"name":"usage","data":{"groups":[
+{"name":"Gemini Models","buckets":[
+ {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.9659702777862549,"reset_time":"2026-12-13T06:04:25Z"},
+ {"id":"gemini-5h","window":"5h","remaining_fraction":0.8738809823989868,"reset_time":"2026-12-06T11:04:25Z"}]},
+{"name":"Claude and GPT models","buckets":[
+ {"id":"3p-weekly","window":"weekly","remaining_fraction":0.25,"reset_time":"2026-12-07T00:00:00Z"},
+ {"id":"3p-5h","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}"#;
+
+// Antigravity CLI: of its model groups, the most used one in each of the five
+// hours and the week. A bucket never used has no reset time.
+#[test]
+fn usage_event_has_the_antigravity_windows() {
+    let env = Env::new("agy");
+    env.fake_agy(AGY_USAGE);
+    let server = env.start();
+    let event = server.subscribe().recv_usage();
+    assert_eq!(usage_names(&event), ["agy"], "{event}");
+    let agy = service(&event, "agy").unwrap();
+    assert_eq!(agy["failed"], false, "{event}");
+    assert_eq!(
+        windows(agy),
+        [(300, 13, 1796555065), (10080, 75, 1796601600)],
+        "{event}"
+    );
+    let dir = std::fs::read_to_string(env.home.join("agy-dirs")).unwrap();
+    assert!(
+        !dir.trim_end().starts_with(env.home.to_str().unwrap()),
+        "agy ran in the home folder: {dir}"
+    );
+}
+
+// An Antigravity CLI that is not signed in waits for a sign-in; it is not
+// shown and does not hold up the read.
+#[test]
+fn antigravity_without_a_login_is_left_out() {
+    let env = Env::new("agy-login");
+    env.fake_agy("login");
+    let server = env.start();
+    let started = Instant::now();
+    let event = server.subscribe().recv_usage();
+    assert!(service(&event, "agy").is_none(), "{event}");
+    assert!(started.elapsed() < Duration::from_secs(30));
+}
+
+#[test]
+fn a_failed_antigravity_read_is_marked_failed() {
+    let env = Env::new("agy-fail");
+    env.fake_agy(r#"{"status":"ERROR","command":null}"#);
+    let server = env.start();
+    let event = server.subscribe().recv_usage();
+    let agy = service(&event, "agy").expect("no agy in the usage");
+    assert_eq!(agy["failed"], true, "{event}");
+    assert!(windows(agy).is_empty(), "{event}");
+}
+
+const GO_USAGE: &str = r#"{"usage":{"rolling":{"status":"ok","percent":1,"resetsAt":"2026-12-06T12:39:42.000Z"},"weekly":{"status":"rate-limited","percent":99,"resetsAt":"2026-12-07T00:00:00.000Z"},"monthly":{"status":"ok","percent":90,"resetsAt":"2026-12-20T11:40:14.000Z"}}}"#;
+
+// OpenCode Go: the five hours, the week and the month from the usage API,
+// asked with the OpenCode login. The key goes on stdin, not the command line.
+#[test]
+fn usage_event_has_the_opencode_go_windows() {
+    let env = Env::new("go");
+    env.opencode_login(
+        "opencode",
+        json!({"type": "oauth", "access": "st_secret", "refresh": "rt_x", "expires": 4102444800000i64,
+               "metadata": {"orgID": "org_1", "server": "https://opencode.ai/console"}}),
+    );
+    env.fake_curl(200, GO_USAGE);
+    let server = env.start();
+    let event = server.subscribe().recv_usage();
+    assert_eq!(usage_names(&event), ["opencode"], "{event}");
+    let go = service(&event, "opencode").unwrap();
+    assert_eq!(go["failed"], false, "{event}");
+    assert_eq!(
+        windows(go),
+        [(300, 1, 1796560782), (10080, 100, 1796601600), (43200, 90, 1797766814)],
+        "{event}"
+    );
+    let call = env.curl_call();
+    let args = call["args"].to_string();
+    assert!(args.contains("https://opencode.ai/zen/go/v1/usage"), "{call}");
+    assert!(!args.contains("st_secret"), "the key is on the command line: {call}");
+    let headers = call["headers"].as_str().unwrap();
+    assert!(headers.contains("Authorization: Bearer st_secret"), "{call}");
+    assert!(headers.contains("X-OpenCode-Org-Id: org_1"), "{call}");
+}
+
+// A key for OpenCode Go alone is used as it is.
+#[test]
+fn opencode_go_reads_with_an_api_key() {
+    let env = Env::new("go-key");
+    env.opencode_login("opencode-go", json!({"type": "api", "key": "sk_go"}));
+    env.fake_curl(200, GO_USAGE);
+    let server = env.start();
+    let event = server.subscribe().recv_usage();
+    assert_eq!(service(&event, "opencode").unwrap()["failed"], false, "{event}");
+    let call = env.curl_call();
+    assert!(call["headers"].as_str().unwrap().contains("Authorization: Bearer sk_go"), "{call}");
+}
+
+// Without an OpenCode login, or with one that has no Go subscription, OpenCode
+// Go is not shown; a rejected key is a failed read.
+#[test]
+fn opencode_go_without_a_subscription_is_left_out() {
+    let env = Env::new("go-none");
+    env.fake_curl(200, GO_USAGE);
+    let server = env.start();
+    let event = server.subscribe().recv_usage();
+    assert!(service(&event, "opencode").is_none(), "{event}");
+    drop(server);
+
+    env.opencode_login("opencode-go", json!({"type": "api", "key": "sk_go"}));
+    env.fake_curl(
+        403,
+        r#"{"type":"error","error":{"type":"EntitlementError","message":"OpenCode Go subscription required."}}"#,
+    );
+    let server = env.start();
+    let event = server.subscribe().recv_usage();
+    assert!(service(&event, "opencode").is_none(), "{event}");
+    drop(server);
+
+    env.fake_curl(401, r#"{"type":"error","error":{"type":"AuthError"}}"#);
+    let server = env.start();
+    let event = server.subscribe().recv_usage();
+    assert_eq!(service(&event, "opencode").unwrap()["failed"], true, "{event}");
+}

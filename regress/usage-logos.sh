@@ -161,7 +161,7 @@ if not logos:
     check(not images, "images sent to a terminal without placeholders")
     sys.exit(0)
 
-check(len(images) == 2, "not two logos: %r" % list(images))
+check(sorted(images) == [200, 201, 202, 203], "not the four logos: %r" % list(images))
 for i, data in images.items():
     check(base64.b64decode(data).startswith(b"\x89PNG\r\n\x1a\n"),
         "image %d is not a PNG" % i)
