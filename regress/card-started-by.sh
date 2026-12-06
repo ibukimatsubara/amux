@@ -203,8 +203,16 @@ wait_for 'shows_by task-grok "Grok Bot"' \
     "the card forgot by Grok Bot after amux restarted"
 
 # A conversation started on the board later is the card's newest: it names no
-# one, so the card shows no one.
+# one, so the card shows no one, even before its first prompt is recorded.
 sleep 1
+BW=$($AMUX new-window -d -P -F '#{window_id}' -t proj "exec cat") ||
+	fail "opening a window failed"
+$AMUX set -w -t "$BW" @card_kind todo \; set -w -t "$BW" @card_id "$MUSE" \; \
+    set -w -t "$BW" @card_project 1 \; set -w -t "$BW" @card_agent claude \; \
+    set -w -t "$BW" @conversation 00000000-0000-4000-8000-0000000000b1 ||
+	fail "making the window a card's conversation failed"
+wait_for '! card_status task-muse | grep -q " by "' \
+    "the card shows who started an older conversation before the new one is recorded"
 printf '{"session_id":"00000000-0000-4000-8000-0000000000b1","prompt":"board task"}' |
     amux-todo conversation-title 1 todo "$MUSE" claude ||
 	fail "recording a board conversation failed"
