@@ -208,6 +208,32 @@ printf '%s\n' "developer_instructions = 'raw \\n and \"q\"'" \
 start
 kept_and_card || fail "the literal string there was not kept"
 
+# Another setting's text on several lines may look like a table or like the
+# key; only the setting itself is read.
+cat >"$REMOTE/.codex/config.toml" <<'EOF'
+compact_prompt = """
+  [Summary]
+  developer_instructions = "Not a setting."
+"""
+developer_instructions = "Keep me."
+EOF
+start
+kept_and_card || fail "another setting's text was read as the instructions there"
+
+# Lines ending in CRLF, blanks after a line-ending backslash, and a quoted key
+# are TOML too.
+printf "developer_instructions = '''\r\nline one\r\nline two'''\r\n" \
+    >"$REMOTE/.codex/config.toml"
+start
+kept_and_card || fail "the instructions there with CRLF were not kept"
+printf 'developer_instructions = """\nJoined \\  \t\n    here."""\n' \
+    >"$REMOTE/.codex/config.toml"
+start
+kept_and_card || fail "the line-ending backslash with blanks after it was not kept"
+printf '"developer_instructions" = "Keep me."\n' >"$REMOTE/.codex/config.toml"
+start
+kept_and_card || fail "the instructions under a quoted key there were not kept"
+
 # With none there, the card alone, still not the ones here.
 printf 'model = "x"\n' >"$REMOTE/.codex/config.toml"
 start
