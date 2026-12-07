@@ -66,8 +66,6 @@ enum todo_message {
 	MSG_COL_IMPLEMENT,
 	MSG_COL_REVIEW,
 	MSG_COL_APPROVED,
-	MSG_HOME_NONE,
-	MSG_HOME_ISSUE,
 	MSG_HOME_TAB,
 	MSG_STATE_TODO,
 	MSG_STATE_IMPLEMENTING,
@@ -365,6 +363,7 @@ struct todo_home_candidate {
 	u_int			 column;
 	int64_t			 project_id;
 	struct todo_card	 card;
+	int			 group;
 	int64_t			 when;
 };
 
@@ -616,8 +615,6 @@ struct todo_home_item {
 	int64_t			 project_id;
 	struct todo_card	 card;
 };
-
-extern enum todo_message todo_home_headings[TODO_COLUMNS];
 
 void	todo_home_sort(int64_t);
 
