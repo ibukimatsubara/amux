@@ -497,17 +497,16 @@ fn agy_windows(body: &[u8]) -> Option<Vec<Window>> {
                 else {
                     continue;
                 };
-                let used = ((1.0 - remaining) * 100.0).round() as i64;
                 let resets_at = reset_seconds(bucket.get("reset_time"));
-                if best.is_none_or(|(best_used, _)| used > best_used) {
-                    best = Some((used, resets_at));
+                if best.is_none_or(|(best_remaining, _)| remaining < best_remaining) {
+                    best = Some((remaining, resets_at));
                 }
             }
         }
-        if let Some((used, resets_at)) = best {
+        if let Some((remaining, resets_at)) = best {
             windows.push(Window {
                 minutes,
-                used,
+                used: ((1.0 - remaining) * 100.0).round() as i64,
                 resets_at,
             });
         }
@@ -520,6 +519,14 @@ fn opencode_db_path() -> Option<PathBuf> {
         return Some(PathBuf::from(dir).join("opencode/opencode.db"));
     }
     home().map(|home| home.join(".local/share/opencode/opencode.db"))
+}
+
+fn opencode_has_credential_table(db: &Connection) -> Result<bool, ()> {
+    let mut statement = db
+        .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'credential'")
+        .map_err(|_| ())?;
+    let mut rows = statement.query([]).map_err(|_| ())?;
+    Ok(rows.next().map_err(|_| ())?.is_some())
 }
 
 fn opencode_auth() -> Result<Option<(String, Option<String>)>, ()> {
@@ -536,7 +543,11 @@ fn opencode_auth() -> Result<Option<(String, Option<String>)>, ()> {
     let Ok(mut statement) =
         db.prepare("SELECT integration_id, value FROM credential WHERE active = 1")
     else {
-        return Ok(None);
+        return if opencode_has_credential_table(&db)? {
+            Err(())
+        } else {
+            Ok(None)
+        };
     };
     let Ok(rows) = statement.query_map([], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
@@ -590,6 +601,7 @@ fn read_opencode_go() -> Reading {
     };
     let mut child = match Command::new("curl")
         .args([
+            "--disable",
             "--silent",
             "--show-error",
             "--max-time",

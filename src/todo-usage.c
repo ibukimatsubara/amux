@@ -33,6 +33,15 @@
 
 #define TODO_USAGE_CHUNK 4096
 
+/* The longest mode name ("settings") with its two padding columns. */
+#define TODO_USAGE_MODE_WIDTH 10
+
+enum todo_usage_form {
+	TODO_USAGE_FULL,
+	TODO_USAGE_SHORT,
+	TODO_USAGE_COMPACT
+};
+
 /*
  * Codex, Claude, Antigravity and OpenCode logos from @lobehub/icons-static-svg
  * 1.102.0 (MIT). The OpenCode logo is drawn in grey. Each logo is a trademark
@@ -283,9 +292,12 @@ static int	todo_usage_window_live(const struct todo_usage_window *,
 		    time_t);
 static int	todo_usage_service_shown(const struct todo_usage_service *,
 		    time_t);
+static enum todo_colour_role todo_usage_role(
+		    const struct todo_usage_window *);
 static void	todo_usage_add_value(struct evbuffer *,
 		    const struct todo_usage_window *, time_t, int);
-static char	*todo_usage_build(struct client *, int, time_t);
+static char	*todo_usage_build(struct client *, enum todo_usage_form,
+		    time_t);
 static void	todo_usage_send_image(struct client *, u_int);
 
 void
@@ -399,6 +411,16 @@ todo_usage_service_shown(const struct todo_usage_service *service, time_t now)
 	return (0);
 }
 
+static enum todo_colour_role
+todo_usage_role(const struct todo_usage_window *window)
+{
+	if (window->used >= 95)
+		return (TODO_ROLE_ERROR);
+	if (window->used >= 80)
+		return (TODO_ROLE_ATTENTION);
+	return (TODO_ROLE_TEXT_DIM);
+}
+
 static void
 todo_usage_add_mark(struct evbuffer *buffer, u_int index, int logo)
 {
@@ -446,15 +468,10 @@ static void
 todo_usage_add_value(struct evbuffer *buffer,
     const struct todo_usage_window *window, time_t now, int resets)
 {
-	enum todo_colour_role	role = TODO_ROLE_TEXT_DIM;
-	char			period[32], reset[32];
+	char	period[32], reset[32];
 
-	if (window->used >= 95)
-		role = TODO_ROLE_ERROR;
-	else if (window->used >= 80)
-		role = TODO_ROLE_ATTENTION;
 	todo_usage_period(period, sizeof period, window->minutes);
-	todo_add_fg(buffer, role);
+	todo_add_fg(buffer, todo_usage_role(window));
 	evbuffer_add_printf(buffer, "%s:%lld%%", period,
 	    (long long)window->used);
 	if (!resets || window->resets_at == 0)
@@ -465,14 +482,15 @@ todo_usage_add_value(struct evbuffer *buffer,
 }
 
 static char *
-todo_usage_build(struct client *c, int resets, time_t now)
+todo_usage_build(struct client *c, enum todo_usage_form form, time_t now)
 {
 	struct evbuffer				*buffer;
 	const struct todo_usage_service		*service;
 	const struct todo_usage_window		*window;
+	char					 period[32];
 	char					*out;
 	u_int					 i, j;
-	int					 first = 1, logo;
+	int					 first = 1, logo, n;
 
 	buffer = evbuffer_new();
 	if (buffer == NULL)
@@ -484,18 +502,36 @@ todo_usage_build(struct client *c, int resets, time_t now)
 			continue;
 		if (!first) {
 			todo_add_fg(buffer, TODO_ROLE_TEXT_DIM);
-			evbuffer_add(buffer, " \xc2\xb7 ", 4);
+			if (form == TODO_USAGE_COMPACT)
+				evbuffer_add(buffer, "\xc2\xb7", 2);
+			else
+				evbuffer_add(buffer, " \xc2\xb7 ", 4);
 		}
 		first = 0;
 		todo_usage_add_mark(buffer, i, logo);
+		n = 0;
 		for (j = 0; j < service->nwindows; j++) {
 			window = &service->windows[j];
 			if (!todo_usage_window_live(window, now))
 				continue;
+			if (form == TODO_USAGE_COMPACT) {
+				todo_add_fg(buffer, TODO_ROLE_TEXT_DIM);
+				evbuffer_add(buffer, n++ == 0 ? " " : "/", 1);
+				todo_usage_period(period, sizeof period,
+				    window->minutes);
+				evbuffer_add_printf(buffer, "%s", period);
+				todo_add_fg(buffer, todo_usage_role(window));
+				evbuffer_add_printf(buffer, "%lld",
+				    (long long)window->used);
+				continue;
+			}
 			todo_add_fg(buffer, TODO_ROLE_TEXT_DIM);
 			evbuffer_add(buffer, " ", 1);
-			todo_usage_add_value(buffer, window, now, resets);
+			todo_usage_add_value(buffer, window, now,
+			    form == TODO_USAGE_FULL);
 		}
+		if (form == TODO_USAGE_COMPACT && n > 0)
+			evbuffer_add(buffer, "%", 1);
 	}
 	out = xmemdup(EVBUFFER_DATA(buffer), EVBUFFER_LENGTH(buffer));
 	evbuffer_free(buffer);
@@ -505,32 +541,41 @@ todo_usage_build(struct client *c, int resets, time_t now)
 char *
 todo_usage_status(struct client *c, char **left)
 {
-	char	*long_text, *short_text, *trimmed;
+	char	*text, *trimmed;
 	time_t	 now;
-	u_int	 left_width, width, limit;
+	u_int	 left_width, width, limit, mode;
 
 	if (c == NULL)
 		return (xstrdup(""));
 	now = time(NULL);
 	left_width = format_width(*left);
-	long_text = todo_usage_build(c, 1, now);
-	if (*long_text == '\0')
-		return (long_text);
-	width = format_width(long_text);
+	text = todo_usage_build(c, TODO_USAGE_FULL, now);
+	if (*text == '\0')
+		return (text);
+	width = format_width(text);
 	if (left_width + 1 + width <= c->tty.sx)
-		return (long_text);
-	free(long_text);
-	short_text = todo_usage_build(c, 0, now);
-	width = format_width(short_text);
+		return (text);
+	free(text);
+	text = todo_usage_build(c, TODO_USAGE_SHORT, now);
+	width = format_width(text);
 	if (left_width + 1 + width <= c->tty.sx)
-		return (short_text);
+		return (text);
+	mode = left_width < TODO_USAGE_MODE_WIDTH ?
+	    left_width : TODO_USAGE_MODE_WIDTH;
+	if (width + mode + 1 > c->tty.sx) {
+		free(text);
+		text = todo_usage_build(c, TODO_USAGE_COMPACT, now);
+		width = format_width(text);
+		if (left_width + 1 + width <= c->tty.sx)
+			return (text);
+	}
 	limit = 0;
 	if (width + 1 < c->tty.sx)
 		limit = c->tty.sx - width - 1;
 	trimmed = format_trim_left(*left, limit);
 	free(*left);
 	*left = trimmed;
-	return (short_text);
+	return (text);
 }
 
 static void
