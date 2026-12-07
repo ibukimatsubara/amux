@@ -200,10 +200,14 @@ them for that one conversation, using the model names the settings screen
 lists; they do not change any setting.
 A model the agent does not offer is refused with the reason, and nothing
 starts.
-dsh-tui always runs on the model picked with its own `/model`, so `--model`
-for dsh-tui must name that model (for example `deepseek-v4.1-flash`); amux then
-opens dsh-tui on its DSH backend (`--backend dsh`), even if `/kernel` picked
-another.
+For dsh-tui, `--model` is a route such as `deepseek-official/deepseek-v4-pro`
+(a bare model name takes the provider dsh-tui's `/model` saved). dsh-tui has no
+option to start on a model, so amux starts it on a home of its own
+(`~/.local/state/amux/dsh-tui/`) that links everything in your home except
+`~/.dsh-tui/model.json`, names the route in a patch, and opens the DSH backend
+(`--backend dsh`). Your `/model` choice is not changed. dsh-tui checks the
+model itself: one its provider does not offer fails on the first request
+instead of answering with another model.
 
 The same commands are also available as MCP tools (`session start` becomes
 `session_start`).
