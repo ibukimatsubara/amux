@@ -2040,6 +2040,7 @@ window_ai_state_changed(struct options *oo, struct session *s,
     int window_option)
 {
 	struct session	*target = s;
+	struct options_entry	*o;
 	const char	*value;
 	int64_t		 project_id;
 
@@ -2054,6 +2055,12 @@ window_ai_state_changed(struct options *oo, struct session *s,
 		if (target == NULL)
 			target = s;
 	}
+	/* The agent has taken text sent: a done card may close the window. */
+	if (state != NULL && window_option &&
+	    strcmp(state, "working") == 0 &&
+	    (o = options_get_only(oo, "@card_draft")) != NULL &&
+	    strcmp(options_get_string(oo, "@card_draft"), "sent") == 0)
+		options_remove_or_default(o, NULL, NULL);
 	if (state != NULL && window_option &&
 	    (old_state == NULL || strcmp(old_state, state) != 0)) {
 		options_set_string(oo, "@ai_state_at", 0, "%lld",
@@ -2229,35 +2236,50 @@ window_pane_card_pane(struct window_pane *wp)
 	return (errstr == NULL && pane == wp->id);
 }
 
-/* Remember whether the card's conversation has text typed and not sent. */
-static void
-window_pane_draft(struct window_pane *wp, int set)
+/*
+ * Mark a card's conversation: typed text not sent, sent text not yet taken
+ * by the agent, or NULL for neither.
+ */
+void
+window_pane_card_draft(struct window_pane *wp, const char *value)
 {
 	struct options		*oo = wp->window->options;
 	struct options_entry	*o;
 
 	if (!window_pane_card_pane(wp))
 		return;
-	if (set) {
-		if (options_get_only(oo, "@card_draft") == NULL)
-			options_set_string(oo, "@card_draft", 0, "1");
+	if (value != NULL) {
+		options_set_string(oo, "@card_draft", 0, "%s", value);
 		return;
 	}
 	if ((o = options_get_only(oo, "@card_draft")) != NULL)
 		options_remove_or_default(o, NULL, NULL);
 }
 
-/* Update the mark for a key: Enter and C-c clear it, typed text sets it. */
+/* Update the mark for a key: Enter sends typed text, C-c drops it. */
 static void
 window_pane_draft_key(struct window_pane *wp, key_code key)
 {
-	key_code	k = key & KEYC_MASK_KEY;
+	struct options	*oo = wp->window->options;
+	const char	*value;
+	key_code	 k = key & KEYC_MASK_KEY;
 
-	if (key == '\r' || key == ('c'|KEYC_CTRL))
-		window_pane_draft(wp, 0);
+	/* Keys answering a question are not text in the input. */
+	if (options_get_only(oo, "@ai_state") != NULL) {
+		value = options_get_string(oo, "@ai_state");
+		if (strcmp(value, "waiting") == 0)
+			return;
+	}
+	if (key == '\r') {
+		if (options_get_only(oo, "@card_draft") != NULL &&
+		    strcmp(options_get_string(oo, "@card_draft"),
+		    "typed") == 0)
+			window_pane_card_draft(wp, "sent");
+	} else if (key == ('c'|KEYC_CTRL))
+		window_pane_card_draft(wp, NULL);
 	else if ((key & (KEYC_CTRL|KEYC_META)) == 0 &&
 	    ((k >= 0x20 && k <= 0x7e) || KEYC_IS_UNICODE(key)))
-		window_pane_draft(wp, 1);
+		window_pane_card_draft(wp, "typed");
 }
 
 void
@@ -2274,7 +2296,8 @@ window_pane_paste(struct window_pane *wp, key_code key, char *buf, size_t len)
 
 	log_debug("%s: %.*s", __func__, (int)len, buf);
 	bufferevent_write(wp->event, buf, len);
-	window_pane_draft(wp, 1);
+	if (len != 0)
+		window_pane_card_draft(wp, "typed");
 
 	if (options_get_number(wp->options, "synchronize-panes"))
 		window_pane_copy_paste(wp, buf, len);

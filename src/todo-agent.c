@@ -710,19 +710,19 @@ todo_close_finished(struct session *s)
 	struct window		**gone = NULL;
 	enum todo_card_work	  work;
 	const char		 *state, *value;
+	int64_t			  project_id;
 	u_int			  n = 0, i;
 
-	if (s == NULL || !todo_is_board(s))
+	if (s == NULL || !todo_board_project(s, &project_id))
 		return;
 	RB_FOREACH(wl, winlinks, &s->windows) {
 		if (!todo_window_card(wl->window, &card))
 			continue;
-		if (todo_is_home(s) &&
-		    options_get_only(wl->window->options,
+		if (options_get_only(wl->window->options,
 		    "@card_project") != NULL) {
 			value = options_get_string(wl->window->options,
 			    "@card_project");
-			if (strtoll(value, NULL, 10) != 0)
+			if (strtoll(value, NULL, 10) != project_id)
 				continue;
 		}
 		work = todo_card_work(s, &card);
@@ -751,6 +751,12 @@ todo_close_finished(struct session *s)
 				break;
 		}
 		if (c != NULL)
+			continue;
+		for (i = 0; i < n; i++) {
+			if (gone[i] == wl->window)
+				break;
+		}
+		if (i != n)
 			continue;
 		gone = xreallocarray(gone, n + 1, sizeof *gone);
 		gone[n++] = wl->window;
@@ -2184,6 +2190,9 @@ todo_spawn_card_common(struct session *s, struct client *c,
 		/* The pane needs its top row, as if set-option had been run. */
 		options_push_changes("pane-border-status");
 	}
+	/* A request sent at open keeps the window until the agent works. */
+	if (!shell && prompt != NULL && *prompt != '\0')
+		window_pane_card_draft(wl->window->active, "sent");
 	/* The new conversation may be the card's newest AI state. */
 	if (todo_project_id(s, &project_id)) {
 		if ((p = todo_find_project(project_id)) != NULL)

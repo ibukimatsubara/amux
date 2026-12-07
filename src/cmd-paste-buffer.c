@@ -125,6 +125,8 @@ cmd_paste_buffer_exec(struct cmd *self, struct cmdq_item *item)
 			else
 				cmd_paste_buffer_paste(wp, bufdata, len);
 		}
+		if (bufsize != 0)
+			window_pane_card_draft(wp, "typed");
 
 		if (bracket && (wp->screen->mode & MODE_BRACKETPASTE))
 			bufferevent_write(wp->event, "\033[201~", 6);
