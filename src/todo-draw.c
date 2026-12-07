@@ -380,30 +380,36 @@ todo_add_people(struct evbuffer *line, char **people, u_int count)
 static enum todo_colour_role
 todo_started_by_role(const char *by)
 {
-	static const enum todo_colour_role roles[] = {
-		TODO_ROLE_ACCENT,
-		TODO_ROLE_ACTIVE,
-		TODO_ROLE_OK,
-		TODO_ROLE_IDLE
-	};
-	const u_char	*cp;
-	u_int		 sum = 0;
+	const char	*cp;
 
-	for (cp = (const u_char *)by; *cp != '\0'; cp++)
-		sum += *cp;
-	return (roles[sum % nitems(roles)]);
+	if (strcmp(by, "CLI") == 0)
+		return (TODO_ROLE_TEXT_DIM);
+	if (strncmp(by, "schedule:", 9) == 0)
+		return (TODO_ROLE_BY_SCHEDULE);
+	if (*by == '#') {
+		for (cp = by + 1; *cp >= '0' && *cp <= '9'; cp++)
+			;
+		if (cp != by + 1 && *cp == '\0')
+			return (TODO_ROLE_BY_CARD);
+	}
+	return (TODO_ROLE_BY_AGENT);
 }
 
 static void
 todo_add_started_by(struct evbuffer *line, const char *by)
 {
+	const char	*colour;
+
 	if (by == NULL)
 		return;
 	if (EVBUFFER_LENGTH(line) != 0)
 		evbuffer_add(line, " ", 1);
 	todo_add_fg(line, TODO_ROLE_TEXT);
 	evbuffer_add(line, "by ", 3);
-	todo_add_fg(line, todo_started_by_role(by));
+	if ((colour = todo_started_by_custom(by)) != NULL)
+		evbuffer_add_printf(line, "#[fg=%s]", colour);
+	else
+		todo_add_fg(line, todo_started_by_role(by));
 	todo_add_escaped(line, by);
 	todo_add_fg(line, TODO_ROLE_TEXT);
 }

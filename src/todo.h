@@ -483,6 +483,12 @@ enum todo_card_icons {
 	TODO_CARD_ICONS_NONE
 };
 
+/* A colour settings.json gives to one name that starts a conversation. */
+struct todo_started_colour {
+	char		*name;
+	char		*colour;
+};
+
 /* TODO settings from settings.json. */
 struct todo_settings {
 	key_code	keys[TODO_ACTION_COUNT][TODO_KEYS_MAX];
@@ -501,6 +507,8 @@ struct todo_settings {
 	u_int		nsnippets;
 	char		**webhooks;	/* where a state change is POSTed */
 	u_int		nwebhooks;
+	struct todo_started_colour *started_by_colours;	/* by name */
+	u_int		nstarted_by_colours;
 	struct todo_model *claude_models;	/* what claude_command adds */
 	u_int		nclaude_models;
 	char		*claude_command;	/* NULL is claude */
@@ -530,6 +538,9 @@ enum todo_colour_role {
 	TODO_ROLE_ERROR,
 	TODO_ROLE_OK,
 	TODO_ROLE_IDLE,
+	TODO_ROLE_BY_AGENT,
+	TODO_ROLE_BY_CARD,
+	TODO_ROLE_BY_SCHEDULE,
 	TODO_ROLE_COUNT
 };
 
@@ -702,6 +713,8 @@ void	todo_first_picker(void);
 void	todo_connect(void);
 
 const char *todo_colour(enum todo_colour_role);
+
+const char *todo_started_by_custom(const char *);
 
 void	todo_make_dir(const char *);
 

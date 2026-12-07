@@ -40,48 +40,52 @@ static const char *todo_role_names[TODO_ROLE_COUNT] = {
 	"attention",
 	"error",
 	"ok",
-	"idle"
+	"idle",
+	"by_agent",
+	"by_card",
+	"by_schedule"
 };
 
 /* Built-in themes: text, text_dim, separator, selection_bg, accent, active,
- * attention, error, ok, idle. terminal uses only the terminal's own colours. */
+ * attention, error, ok, idle, by_agent, by_card, by_schedule. terminal uses
+ * only the terminal's own colours. */
 static const struct {
 	const char	*name;
 	const char	*colours[TODO_ROLE_COUNT];
 } todo_themes[] = {
 	{ "github-dark", { "#e6edf3", "#7d8590", "#30363d", "#1f2a3a",
 	    "#2f81f7", "#58a6ff", "#d29922", "#f85149", "#3fb950",
-	    "#7d8590" } },
+	    "#7d8590", "#d2a8ff", "#f778ba", "#ffa657" } },
 	{ "tokyo-night", { "#c0caf5", "#565f89", "#292e42", "#283457",
 	    "#7aa2f7", "#7dcfff", "#e0af68", "#f7768e", "#9ece6a",
-	    "#565f89" } },
+	    "#565f89", "#bb9af7", "#ff007c", "#ff9e64" } },
 	{ "catppuccin-mocha", { "#cdd6f4", "#6c7086", "#313244", "#45475a",
 	    "#cba6f7", "#89b4fa", "#f9e2af", "#f38ba8", "#a6e3a1",
-	    "#6c7086" } },
+	    "#6c7086", "#cba6f7", "#f5c2e7", "#fab387" } },
 	{ "nord", { "#eceff4", "#7b88a1", "#434c5e", "#3b4252",
 	    "#88c0d0", "#81a1c1", "#ebcb8b", "#bf616a", "#a3be8c",
-	    "#7b88a1" } },
+	    "#7b88a1", "#b48ead", "#8fbcbb", "#d08770" } },
 	{ "gruvbox-dark", { "#ebdbb2", "#928374", "#3c3836", "#504945",
 	    "#fe8019", "#83a598", "#fabd2f", "#fb4934", "#b8bb26",
-	    "#928374" } },
+	    "#928374", "#d3869b", "#8ec07c", "#d65d0e" } },
 	{ "dracula", { "#f8f8f2", "#6272a4", "#44475a", "#44475a",
 	    "#bd93f9", "#8be9fd", "#f1fa8c", "#ff5555", "#50fa7b",
-	    "#6272a4" } },
+	    "#6272a4", "#bd93f9", "#ff79c6", "#ffb86c" } },
 	{ "charcoal", { "#c4c4c4", "#6b6b6b", "#2a2a2a", "#2e2e2e",
 	    "#e0e0e0", "#6cb6ff", "#e5c07b", "#ff6b6b", "#7ee787",
-	    "#6b6b6b" } },
+	    "#6b6b6b", "#c792ea", "#ff8fbc", "#ffa657" } },
 	{ "solarized-dark", { "#93a1a1", "#586e75", "#0a4352", "#073642",
 	    "#268bd2", "#2aa198", "#b58900", "#dc322f", "#859900",
-	    "#586e75" } },
+	    "#586e75", "#6c71c4", "#d33682", "#cb4b16" } },
 	{ "rose-pine", { "#e0def4", "#6e6a86", "#26233a", "#2a2738",
 	    "#ebbcba", "#c4a7e7", "#f6c177", "#eb6f92", "#9ccfd8",
-	    "#6e6a86" } },
+	    "#6e6a86", "#ebbcba", "#31748f", "#f6c177" } },
 	{ "kanagawa", { "#dcd7ba", "#727169", "#2a2a37", "#2d4f67",
 	    "#7e9cd8", "#7fb4ca", "#e6c384", "#ff5d62", "#98bb6c",
-	    "#727169" } },
+	    "#727169", "#957fb8", "#d27e99", "#ffa066" } },
 	{ "terminal", { "default", "colour8", "colour8", "colour8",
 	    "colour6", "colour4", "colour3", "colour1", "colour2",
-	    "colour8" } }
+	    "colour8", "colour5", "colour6", "colour11" } }
 };
 
 #define TODO_THEME_DEFAULT "github-dark"
@@ -490,6 +494,13 @@ todo_settings_defaults(void)
 	free(todo_settings.webhooks);
 	todo_settings.webhooks = NULL;
 	todo_settings.nwebhooks = 0;
+	for (i = 0; i < todo_settings.nstarted_by_colours; i++) {
+		free(todo_settings.started_by_colours[i].name);
+		free(todo_settings.started_by_colours[i].colour);
+	}
+	free(todo_settings.started_by_colours);
+	todo_settings.started_by_colours = NULL;
+	todo_settings.nstarted_by_colours = 0;
 	free(todo_settings.claude_command);
 	todo_settings.claude_command = NULL;
 	for (i = 0; i < todo_settings.nclaude_models; i++) {
@@ -505,13 +516,15 @@ todo_settings_defaults(void)
 static void
 todo_settings_parse(struct json_node *root)
 {
-	struct json_node	*keys, *snippets, *webhooks, *member, *models, *node;
+	struct json_node	*keys, *snippets, *webhooks, *colours, *member;
+	struct json_node	*models, *node;
 	struct todo_model	*entry;
+	struct todo_started_colour *started;
 	enum todo_agent		 agent;
 	const char		*value, *id, *shown;
 	key_code		 key;
 	char			*copy, *cp, *text, *decoded, *name, *desc, *url;
-	char			*model, *effort;
+	char			*model, *effort, *colour;
 	int64_t			 width, number, title_lines;
 	int			 agent_set;
 	u_int			 i, j;
@@ -650,6 +663,27 @@ todo_settings_parse(struct json_node *root)
 			    todo_settings.nwebhooks + 1,
 			    sizeof *todo_settings.webhooks);
 			todo_settings.webhooks[todo_settings.nwebhooks++] = url;
+		}
+	}
+	if (json_find_object(root, "started_by_colors", &colours, NULL) == 0) {
+		for (member = json_object_first(colours); member != NULL;
+		    member = json_object_next(member)) {
+			if (json_get_string(member, &value) != 0)
+				continue;
+			colour = json_decode_string(value);
+			if (colour_fromstring(colour) == -1) {
+				free(colour);
+				continue;
+			}
+			name = json_decode_string(json_get_key(member));
+			todo_settings.started_by_colours = xreallocarray(
+			    todo_settings.started_by_colours,
+			    todo_settings.nstarted_by_colours + 1,
+			    sizeof *todo_settings.started_by_colours);
+			started = &todo_settings.started_by_colours[
+			    todo_settings.nstarted_by_colours++];
+			started->name = name;
+			started->colour = colour;
 		}
 	}
 	if (json_find_string(root, "claude_command", &value, NULL) == 0) {
@@ -815,6 +849,19 @@ todo_colour(enum todo_colour_role role)
 	    strcmp(colour, todo_role_colour[TODO_ROLE_SELECTION_BG]) == 0)
 		colour = todo_colour(TODO_ROLE_TEXT);
 	return (colour);
+}
+
+/* The colour settings.json gives a name, or NULL when it gives none. */
+const char *
+todo_started_by_custom(const char *name)
+{
+	u_int	i;
+
+	for (i = 0; i < todo_settings.nstarted_by_colours; i++) {
+		if (strcmp(todo_settings.started_by_colours[i].name, name) == 0)
+			return (todo_settings.started_by_colours[i].colour);
+	}
+	return (NULL);
 }
 
 /* Set every role from a built-in theme; 0 if there is none by that name. */
