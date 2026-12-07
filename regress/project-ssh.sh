@@ -53,6 +53,10 @@ SHELL=$(cat "$dir/remote-shell")
 HOME=$dir/remote
 export SHELL HOME
 unset XDG_CONFIG_HOME
+if [ -f "$dir/remote-cdpath" ]; then
+	CDPATH=$(cat "$dir/remote-cdpath")
+	export CDPATH
+fi
 cd "$HOME" || exit 1
 exec "$SHELL" -c "$command"
 EOF
@@ -215,6 +219,16 @@ for step in "clear 4a2f0c1e-6b7d-4e8a-9c3b-1d2e3f405162" \
 done
 [ "$before" != "$id" ] || fail "the window started with the resumed id"
 
+# Only the agent's own pane speaks for the conversation: what another pane in
+# the window prints does not change the one a restart resumes.
+other=$($AMUX split-window -d -P -F '#{pane_id}' -t "$w" \
+    "printf '\\033]7501;conversation=not-this-one\\033\\\\'; exec cat") ||
+	fail "split-window failed"
+sleep 0.5
+[ "$($AMUX show -wv -t "$w" @conversation)" = "$id" ] ||
+	fail "another pane made the window resume $($AMUX show -wv -t "$w" @conversation)"
+$AMUX kill-pane -t "$other"
+
 # A relative folder starting with - is a folder there, not an option of cd.
 mkdir -p "$REMOTE/-dash"
 $AMUX project ssh proj "fakehost:-dash" || fail "project ssh failed"
@@ -224,6 +238,18 @@ printf 'x' | $AMUX session start --project proj --about todo:$TODO_ID \
 wait_for '[ -f "$DIR/claude-cwd" ]' "Claude Code did not start in -dash there"
 [ "$(cat "$DIR/claude-cwd")" = "$REMOTE/-dash" ] ||
 	fail "Claude Code ran in $(cat "$DIR/claude-cwd"), not -dash there"
+
+# A relative folder is the one under the home there, even with CDPATH set.
+mkdir -p "$REMOTE/elsewhere/my work"
+printf '%s\n' "$REMOTE/elsewhere" >"$DIR/remote-cdpath"
+$AMUX project ssh proj "fakehost:~/my work" || fail "project ssh failed"
+rm -f "$DIR"/claude-*
+printf 'x' | $AMUX session start --project proj --about todo:$TODO_ID \
+    --message-stdin --json >/dev/null || fail "session start failed"
+wait_for '[ -f "$DIR/claude-cwd" ]' "Claude Code did not start with CDPATH there"
+[ "$(cat "$DIR/claude-cwd")" = "$REMOTE/my work" ] ||
+	fail "with CDPATH there, Claude Code ran in $(cat "$DIR/claude-cwd")"
+rm -f "$DIR/remote-cdpath"
 
 # A machine that looks like an ssh option is still only a machine name, as an
 # agent may set it through MCP.
