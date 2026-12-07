@@ -31,7 +31,7 @@ cat <<EOF >$TMP
 new -- /bin/sh $SCRIPT
 EOF
 
-(cd /; env -i TERM=ansi TEST=test1 PATH=1 SHELL=/bin/sh \
+(cd /; env -i TERM=ansi TEST=test1 PATH=1 SHELL=/bin/sh HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" \
 	$TMUX -f$TMP start) || exit 1
 sleep 1
 (cat <<EOF|cmp -s - $OUT) || exit 1
@@ -42,7 +42,7 @@ SHELL=/bin/sh
 TEST=test1
 EOF
 
-(cd /; env -i TERM=ansi TEST=test2 PATH=2 SHELL=/bin/sh \
+(cd /; env -i TERM=ansi TEST=test2 PATH=2 SHELL=/bin/sh HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" \
 	$TMUX -f$TMP new -d -- /bin/sh $SCRIPT) || exit 1
 sleep 1
 (cat <<EOF|cmp -s - $OUT) || exit 1
@@ -53,7 +53,7 @@ SHELL=/bin/sh
 TEST=test2
 EOF
 
-(cd /; env -i TERM=ansi TEST=test3 PATH=3 SHELL=/bin/sh \
+(cd /; env -i TERM=ansi TEST=test3 PATH=3 SHELL=/bin/sh HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR" \
 	$TMUX -f/dev/null new -d source $TMP) || exit 1
 sleep 1
 (cat <<EOF|cmp -s - $OUT) || exit 1

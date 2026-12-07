@@ -14,8 +14,8 @@ export PATH TERM LC_ALL
 DIR=$(test_tmpdir) || exit 1
 TMUX_TMPDIR=$DIR
 export TMUX_TMPDIR
-INNER="$TEST_TMUX -LtestI$$ -f/dev/null"
-OUTER="$TEST_TMUX -LtestO$$ -f/dev/null"
+INNER="$TEST_TMUX -LtestI$$ -f./upstream.conf"
+OUTER="$TEST_TMUX -LtestO$$ -f./upstream.conf"
 
 fail()
 {

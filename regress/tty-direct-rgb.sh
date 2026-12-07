@@ -71,7 +71,7 @@ collision_input.write_bytes(b''.join(
 
 
 for index, (name, features, overrides, rgb, direct) in enumerate(cases):
-    server = [tmux, '-S', directory + '/socket-%d' % index, '-f/dev/null']
+    server = [tmux, '-S', directory + '/socket-%d' % index, "-f" + os.path.abspath("upstream.conf")]
     pid = fd = None
     output = bytearray()
 

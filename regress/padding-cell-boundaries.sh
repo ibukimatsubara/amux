@@ -21,6 +21,7 @@ import tempfile
 from pathlib import Path
 
 binary = sys.argv[1]
+upstream = os.path.abspath('upstream.conf')
 width = 24
 
 # Positions and colour ranges are zero based. Expected lines are independent
@@ -196,8 +197,8 @@ with tempfile.TemporaryDirectory(prefix='tmux-padding-', dir='/tmp') as director
 
     for mode in ('redraw', 'live-full', 'live-split'):
         suffix = str(os.getpid()) + '-' + mode
-        inner = [binary, '-Lpadding-inner-' + suffix, '-f', str(config)]
-        outer = [binary, '-Lpadding-outer-' + suffix, '-f', str(config)]
+        inner = [binary, '-Lpadding-inner-' + suffix, '-f', upstream, '-f', str(config)]
+        outer = [binary, '-Lpadding-outer-' + suffix, '-f', upstream, '-f', str(config)]
         columns = 49 if mode == 'live-split' else width
         command = (
             shlex.join(inner + ['wait-for', 'start']) + '; cat ' +

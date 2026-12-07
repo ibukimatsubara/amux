@@ -107,18 +107,12 @@ const char *todo_agent_display_names[TODO_AGENT_COUNT] = {
 
 struct todo_projects	 todo_projects = RB_INITIALIZER(&todo_projects);
 
-enum todo_message todo_home_headings[TODO_COLUMNS] = {
-	MSG_HOME_NONE,
-	MSG_COL_TODO,
-	MSG_HOME_ISSUE,
-	MSG_COL_REVIEW
-};
-
 /* Cards gathered from every project, by home column and newest AI state. */
 struct todo_home_order {
 	struct todo_home_item	 item;
 	u_int			 column;
-	u_int			 order;
+	u_int			 seq;
+	int			 group;
 	int			 deferred;
 	int64_t			 when;
 };
@@ -542,16 +536,12 @@ todo_column_count(struct session *s, u_int column)
 
 	if (s == NULL || column >= TODO_COLUMNS)
 		return (0);
-	if (todo_is_home(s)) {
-		if (column != 0)
-			return (todo_home_column_count(column));
-		project_id = 0;
-	} else {
-		if (column != 0)
-			return (github_card_count(s, column));
-		if (!todo_project_id(s, &project_id))
-			return (0);
-	}
+	if (todo_is_home(s))
+		return (todo_home_column_count(column));
+	if (column != 0)
+		return (github_card_count(s, column));
+	if (!todo_project_id(s, &project_id))
+		return (0);
 	p = todo_find_project(project_id);
 	if (p == NULL)
 		return (0);
@@ -601,20 +591,20 @@ todo_sel_save(struct client *c)
 	c->todo_sel_set = 0;
 	if (c->session == NULL)
 		return;
-	if (c->todo_column == 0) {
-		if (!todo_board_project(c->session, &project_id) ||
+	if (todo_is_home(c->session)) {
+		if (!todo_home_card(c->todo_column, c->todo_row, &item))
+			return;
+		c->todo_sel_kind = item.card.kind;
+		c->todo_sel_id = item.card.id;
+		c->todo_sel_project = item.project_id;
+	} else if (c->todo_column == 0) {
+		if (!todo_project_id(c->session, &project_id) ||
 		    (p = todo_find_project(project_id)) == NULL ||
 		    (t = todo_item_at(&p->todos, c->todo_row)) == NULL)
 			return;
 		c->todo_sel_kind = TODO_CARD_TODO;
 		c->todo_sel_id = t->id;
 		c->todo_sel_project = project_id;
-	} else if (todo_is_home(c->session)) {
-		if (!todo_home_card(c->todo_column, c->todo_row, &item))
-			return;
-		c->todo_sel_kind = item.card.kind;
-		c->todo_sel_id = item.card.id;
-		c->todo_sel_project = item.project_id;
 	} else {
 		if (!todo_project_id(c->session, &project_id) ||
 		    !github_card_at(c->session, c->todo_column, c->todo_row,
@@ -648,29 +638,29 @@ todo_sel_follow(struct client *c)
 		todo_sel_save(c);
 	if (!c->todo_sel_set)
 		return;
-	if (c->todo_column == 0) {
-		if ((p = todo_find_project(c->todo_sel_project)) == NULL)
-			return;
-	} else if (!todo_is_home(c->session)) {
-		if (!todo_project_id(c->session, &project_id))
+	if (!todo_is_home(c->session)) {
+		if (c->todo_column == 0) {
+			if ((p = todo_find_project(c->todo_sel_project)) == NULL)
+				return;
+		} else if (!todo_project_id(c->session, &project_id))
 			return;
 	}
 	count = todo_column_count(c->session, c->todo_column);
 	for (row = 0; row < count; row++) {
-		if (c->todo_column == 0) {
-			if ((t = todo_item_at(&p->todos, row)) == NULL)
-				break;
-			if (c->todo_sel_kind == TODO_CARD_TODO &&
-			    t->id == c->todo_sel_id) {
-				c->todo_row = row;
-				return;
-			}
-		} else if (todo_is_home(c->session)) {
+		if (todo_is_home(c->session)) {
 			if (!todo_home_card(c->todo_column, row, &item))
 				break;
 			if (item.project_id == c->todo_sel_project &&
 			    (int)item.card.kind == c->todo_sel_kind &&
 			    item.card.id == c->todo_sel_id) {
+				c->todo_row = row;
+				return;
+			}
+		} else if (c->todo_column == 0) {
+			if ((t = todo_item_at(&p->todos, row)) == NULL)
+				break;
+			if (c->todo_sel_kind == TODO_CARD_TODO &&
+			    t->id == c->todo_sel_id) {
 				c->todo_row = row;
 				return;
 			}
@@ -757,13 +747,13 @@ todo_clamp_offset(struct client *c, struct session *s, u_int column,
 	}
 }
 
-void
-todo_redraw(int64_t project_id, int all)
+/* Follow each client's selection and draw, on the home cache as it is. */
+static void
+todo_redraw_loop(int64_t project_id, int all)
 {
 	struct client	*c;
 	int64_t		 id;
 
-	todo_home_sort(all ? -1 : project_id);
 	TAILQ_FOREACH(c, &clients, entry) {
 		if (c->session == NULL)
 			continue;
@@ -776,6 +766,13 @@ todo_redraw(int64_t project_id, int all)
 		c->flags |= CLIENT_REDRAWSTATUS;
 		todo_show(c);
 	}
+}
+
+void
+todo_redraw(int64_t project_id, int all)
+{
+	todo_home_sort(all ? -1 : project_id);
+	todo_redraw_loop(project_id, all);
 }
 
 /* The GitHub cards of a project changed. */
@@ -963,6 +960,7 @@ todo_home_cache_add(struct todo_project *p, u_int column,
 	item->column = column;
 	item->project_id = p->project_id;
 	item->card = *card;
+	item->group = 0;
 	item->when = when;
 }
 
@@ -975,10 +973,12 @@ todo_home_order_cmp(const void *a0, const void *b0)
 		return (a->column < b->column ? -1 : 1);
 	if (a->deferred != b->deferred)
 		return (a->deferred ? 1 : -1);
+	if (a->group != b->group)
+		return (a->group < b->group ? -1 : 1);
 	if (a->when != b->when)
 		return (a->when > b->when ? -1 : 1);
-	if (a->order != b->order)
-		return (a->order < b->order ? -1 : 1);
+	if (a->seq != b->seq)
+		return (a->seq < b->seq ? -1 : 1);
 	if (a->item.card.id != b->item.card.id)
 		return (a->item.card.id > b->item.card.id ? -1 : 1);
 	return (0);
@@ -1009,9 +1009,9 @@ todo_home_collect(struct todo_project *p, struct session *s)
 			continue;
 		if (t->status == TODO_STATUS_DONE)
 			continue;
-		todo_home_cache_add(p, 1, &card, todo_window_ai_at(wl));
+		todo_home_cache_add(p, 0, &card, todo_window_ai_at(wl));
 	}
-	for (c = 1; c <= 2; c++) {
+	for (c = 1; c < TODO_COLUMNS; c++) {
 		ncards = github_cards_column(s, c, &cards);
 		for (row = 0; row < ncards; row++) {
 			gc = cards[row];
@@ -1028,7 +1028,7 @@ todo_home_collect(struct todo_project *p, struct session *s)
 			if (info != NULL &&
 			    strcmp(info->name, "done") == 0)
 				continue;
-			todo_home_cache_add(p, c + 1, &card,
+			todo_home_cache_add(p, c, &card,
 			    todo_window_ai_at(wl));
 		}
 		free(cards);
@@ -1065,6 +1065,41 @@ todo_home_collect_all(void)
 	free(projects);
 }
 
+/* Add the TODOs of no project to the list, in their board order. */
+static void
+todo_home_build_todos(struct todo_home_order *list, u_int *kp)
+{
+	struct todo_project	*p;
+	struct todo		*t;
+	struct todo_card	 card;
+	struct session		*home = todo_home_session();
+	u_int			 k = *kp;
+
+	if ((p = todo_find_project(0)) == NULL)
+		return;
+	TAILQ_FOREACH(t, &p->todos, entry) {
+		if (t->hidden)
+			continue;
+		card.kind = TODO_CARD_TODO;
+		card.id = t->id;
+		list[k].item.project_id = 0;
+		list[k].item.card = card;
+		list[k].column = 0;
+		list[k].seq = k;
+		list[k].deferred = todo_card_deferred(&card, 0);
+		if (t->status != TODO_STATUS_DONE &&
+		    todo_card_ai_state(home, &card, NULL) != NULL) {
+			list[k].group = 0;
+			list[k].when = todo_card_ai_at(home, &card, NULL);
+		} else {
+			list[k].group = 1;
+			list[k].when = 0;
+		}
+		k++;
+	}
+	*kp = k;
+}
+
 /* Join the project caches in tab order, then sort and split into columns. */
 static void
 todo_home_build(void)
@@ -1072,13 +1107,16 @@ todo_home_build(void)
 	struct todo_home_order	*list;
 	struct todo_home_candidate *candidate;
 	struct todo_project	**projects, *p;
-	u_int			 n = 0, i, j, k, c, nprojects;
+	struct todo_project	*zero;
+	u_int			 n = 0, i, j, k = 0, c, nprojects;
 
 	nprojects = todo_ordered_projects(&projects);
 	for (i = 0; i < nprojects; i++)
 		n += projects[i]->home_count;
+	if ((zero = todo_find_project(0)) != NULL)
+		n += todo_items_count(&zero->todos);
 	list = xcalloc(n == 0 ? 1 : n, sizeof *list);
-	k = 0;
+	todo_home_build_todos(list, &k);
 	for (i = 0; i < nprojects; i++) {
 		p = projects[i];
 		for (j = 0; j < p->home_count; j++) {
@@ -1086,7 +1124,8 @@ todo_home_build(void)
 			list[k].item.project_id = candidate->project_id;
 			list[k].item.card = candidate->card;
 			list[k].column = candidate->column;
-			list[k].order = i;
+			list[k].seq = k;
+			list[k].group = candidate->group;
 			list[k].deferred = todo_card_deferred(&candidate->card,
 			    candidate->project_id);
 			list[k].when = candidate->when;
@@ -1100,7 +1139,7 @@ todo_home_build(void)
 	free(todo_home_items);
 	todo_home_items = xcalloc(n == 0 ? 1 : n, sizeof *todo_home_items);
 	i = 0;
-	for (c = 1; c < TODO_COLUMNS; c++) {
+	for (c = 0; c < TODO_COLUMNS; c++) {
 		todo_home_first[c] = i;
 		while (i < n && list[i].column == c) {
 			todo_home_items[i] = list[i].item;
@@ -1135,7 +1174,7 @@ todo_home_sort(int64_t project_id)
 u_int
 todo_home_column_count(u_int column)
 {
-	if (column == 0 || column >= TODO_COLUMNS)
+	if (column >= TODO_COLUMNS)
 		return (0);
 	return (todo_home_first[column + 1] - todo_home_first[column]);
 }
@@ -1203,7 +1242,8 @@ todo_keep_selection(int64_t project_id, struct todo_items *old,
 		if (!todo_board_project(c->session, &id) || id != project_id)
 			continue;
 		if (!c->todo_sel_set ||
-		    c->todo_sel_kind != TODO_CARD_TODO)
+		    c->todo_sel_kind != TODO_CARD_TODO ||
+		    c->todo_sel_project != project_id)
 			continue;
 		if (c->todo_touched) {
 			before = todo_item_find(old, c->todo_sel_id);
@@ -1656,8 +1696,10 @@ todo_update(int64_t project_id, struct json_node *todos)
 	    todo_project_session(project_id), p);
 	schedule_todos_changed(project_id);
 	todo_close_project(project_id);
+	/* Rebuild the cache before A follows the new TODO on the home. */
+	todo_home_sort(project_id);
 	todo_quick_open(project_id);
-	todo_redraw(project_id, 0);
+	todo_redraw_loop(project_id, 0);
 }
 
 static void
@@ -2700,8 +2742,7 @@ todo_cycle(struct client *c)
 	int			 follow;
 
 	if (!todo_selected_card(c, &card, &t, &gc, &sp, &project_id) ||
-	    card.kind != TODO_CARD_TODO ||
-	    (t = todo_find_todo(project_id, card.id)) == NULL)
+	    card.kind != TODO_CARD_TODO || t == NULL)
 		return;
 
 	from = t->status;
@@ -2725,23 +2766,31 @@ todo_cycle(struct client *c)
 		todo_sel_save(c);
 	if ((p = todo_find_project(project_id)) != NULL)
 		todo_sort_todos(sp, p);
+	todo_home_sort(project_id);
 	todo_clamp_selection(c);
 	if (follow)
 		todo_sel_follow(c);
 	todo_sel_save(c);
-	todo_redraw(project_id, 0);
+	todo_redraw_loop(project_id, 0);
 }
 
 struct todo *
 todo_selected(struct client *c)
 {
 	struct todo_project	*p;
+	struct todo_home_item	 item;
 	int64_t			 project_id;
 
 	if (c == NULL || c->session == NULL || c->todo_column != 0)
 		return (NULL);
 	todo_clamp_selection(c);
-	if (!todo_board_project(c->session, &project_id))
+	if (todo_is_home(c->session)) {
+		if (!todo_home_card(0, c->todo_row, &item) ||
+		    item.project_id != 0 || item.card.kind != TODO_CARD_TODO)
+			return (NULL);
+		return (todo_find_todo(0, item.card.id));
+	}
+	if (!todo_project_id(c->session, &project_id))
 		return (NULL);
 	p = todo_find_project(project_id);
 	if (p == NULL)
@@ -2906,7 +2955,6 @@ static void
 todo_reshow_callback(__unused int fd, __unused short events,
     __unused void *data)
 {
-	struct client		*c;
 	struct session		*s, *s1;
 	struct todo_project	*p;
 	int64_t			 project_id;
@@ -2922,10 +2970,7 @@ todo_reshow_callback(__unused int fd, __unused short events,
 	todo_home_sort(-1);
 	todo_unlink_closed(todo_home_session());
 
-	TAILQ_FOREACH(c, &clients, entry) {
-		if (c->session != NULL)
-			todo_show(c);
-	}
+	todo_redraw_loop(0, 1);
 }
 
 /*
@@ -3089,6 +3134,7 @@ todo_quick_open(int64_t project_id)
 		c->todo_column = 0;
 		c->todo_sel_kind = TODO_CARD_TODO;
 		c->todo_sel_id = id;
+		c->todo_sel_project = project_id;
 		c->todo_sel_set = 1;
 		todo_sel_follow(c);
 		wl = todo_spawn_card_agent(c->session, c, NULL, &card,
@@ -3159,9 +3205,10 @@ todo_set_card_state(struct client *c, const char *state)
 	}
 	todo_send_card_state(project_id, card.is_pr, card.number, state);
 	github_cards_resort(project_id);
+	todo_home_sort(project_id);
 	todo_clamp_selection(c);
 	todo_sel_save(c);
-	todo_redraw(project_id, 0);
+	todo_redraw_loop(project_id, 0);
 }
 
 /* Put the selected card under あとで判断, or back among the other cards. */
@@ -3190,9 +3237,10 @@ todo_set_deferred(struct client *c, int deferred)
 	}
 	todo_send_deferred(&card, project_id, deferred);
 	todo_deferred_resort();
+	todo_home_sort(-1);
 	todo_clamp_selection(c);
 	todo_sel_save(c);
-	todo_redraw(0, 1);
+	todo_redraw_loop(0, 1);
 }
 
 /*
