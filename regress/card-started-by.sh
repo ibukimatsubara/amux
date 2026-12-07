@@ -294,7 +294,8 @@ prompt_hook "$GW" "grok task"
 # The home gathers a replied conversation's card, with who started it.
 $AMUX set -w -t "$MW" @ai_state replied || fail "set @ai_state failed"
 $OUTER send-keys -t outer '[' || exit 1
-wait_for 'screen | grep -q "TODO（プロジェクトなし）"' "the home is not shown"
+wait_for '[ "$($AMUX list-clients -F "#{client_session}")" = home ]' \
+    "the home is not shown"
 wait_for 'shows_by task-muse Muse' \
     "the home card does not show who started its conversation"
 attach
