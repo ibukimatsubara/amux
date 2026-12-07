@@ -2924,7 +2924,6 @@ static void
 todo_reshow_callback(__unused int fd, __unused short events,
     __unused void *data)
 {
-	struct client		*c;
 	struct session		*s, *s1;
 	struct todo_project	*p;
 	int64_t			 project_id;
@@ -2940,10 +2939,7 @@ todo_reshow_callback(__unused int fd, __unused short events,
 	todo_home_sort(-1);
 	todo_unlink_closed(todo_home_session());
 
-	TAILQ_FOREACH(c, &clients, entry) {
-		if (c->session != NULL)
-			todo_show(c);
-	}
+	todo_redraw_loop(0, 1);
 }
 
 /*
