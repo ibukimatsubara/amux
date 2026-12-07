@@ -54,6 +54,7 @@ impl Env {
     fn command(&self) -> Command {
         let mut c = Command::new(BIN);
         c.env("HOME", &self.home)
+            .env("XDG_DATA_HOME", self.home.join(".local/share"))
             .env("TMUX_TMPDIR", &self.tmpdir)
             .env("PATH", format!("{}:/usr/bin:/bin", self.bin.display()))
             .env_remove("CLAUDE_CONFIG_DIR");
@@ -513,13 +514,13 @@ fn with_claude(env: &Env) {
 const AGY_USAGE: &str = r#"{"conversation_id":"","status":"SUCCESS","response":"","command":{"name":"usage","data":{"groups":[
 {"name":"Gemini Models","buckets":[
  {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.9659702777862549,"reset_time":"2026-12-13T06:04:25Z"},
- {"id":"gemini-5h","window":"5h","remaining_fraction":0.8738809823989868,"reset_time":"2026-12-06T11:04:25Z"}]},
+ {"id":"gemini-5h","window":"5h","remaining_fraction":0.879,"reset_time":"2026-12-06T11:04:25Z"}]},
 {"name":"Claude and GPT models","buckets":[
  {"id":"3p-weekly","window":"weekly","remaining_fraction":0.25,"reset_time":"2026-12-07T00:00:00Z"},
- {"id":"3p-5h","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}"#;
+ {"id":"3p-5h","window":"5h","remaining_fraction":0.876,"reset_time":"2026-12-06T12:04:25Z"}]}]}}}"#;
 
 // Antigravity CLI: of its model groups, the most used one in each of the five
-// hours and the week. A bucket never used has no reset time.
+// hours and the week, even if their displayed percentages are the same.
 #[test]
 fn usage_event_has_the_antigravity_windows() {
     let env = Env::new("agy");
@@ -531,7 +532,7 @@ fn usage_event_has_the_antigravity_windows() {
     assert_eq!(agy["failed"], false, "{event}");
     assert_eq!(
         windows(agy),
-        [(300, 13, 1796555065), (10080, 75, 1796601600)],
+        [(300, 12, 1796558665), (10080, 75, 1796601600)],
         "{event}"
     );
     let dir = std::fs::read_to_string(env.home.join("agy-dirs")).unwrap();
@@ -590,6 +591,7 @@ fn usage_event_has_the_opencode_go_windows() {
         "{event}"
     );
     let call = env.curl_call();
+    assert_eq!(call["args"][0], "--disable", "curl can load the user's config");
     let args = call["args"].to_string();
     assert!(args.contains("https://opencode.ai/zen/go/v1/usage"), "{call}");
     assert!(!args.contains("st_secret"), "the key is on the command line: {call}");
@@ -618,6 +620,12 @@ fn opencode_go_without_a_subscription_is_left_out() {
     let env = Env::new("go-none");
     with_claude(&env);
     env.fake_curl(200, GO_USAGE);
+    let path = env.home.join(".local/share/opencode/opencode.db");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute_batch("CREATE TABLE session (id TEXT PRIMARY KEY)")
+        .unwrap();
     let server = env.start();
     let event = server.subscribe().recv_usage();
     assert!(service(&event, "opencode").is_none(), "{event}");
@@ -637,4 +645,18 @@ fn opencode_go_without_a_subscription_is_left_out() {
     let server = env.start();
     let event = server.subscribe().recv_usage();
     assert_eq!(service(&event, "opencode").unwrap()["failed"], true, "{event}");
+}
+
+#[test]
+fn unreadable_opencode_db_is_marked_failed() {
+    let env = Env::new("go-db-error");
+    with_claude(&env);
+    write(
+        &env.home.join(".local/share/opencode/opencode.db"),
+        "this is not a database",
+    );
+    let server = env.start();
+    let event = server.subscribe().recv_usage();
+    let go = service(&event, "opencode").expect("OpenCode Go read failure was hidden");
+    assert_eq!(go["failed"], true, "{event}");
 }
