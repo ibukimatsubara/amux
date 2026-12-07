@@ -1135,6 +1135,8 @@ todo_pane_paste(struct window_pane *wp, const char *text)
 	if (bracket)
 		bufferevent_write(wp->event, "\033[201~", 6);
 	bufferevent_write(wp->event, "\r", 1);
+	/* Sent text stays until the agent takes it and answers. */
+	window_pane_card_draft(wp, "sent");
 }
 
 /* Type text into a conversation as a paste, then Enter. */

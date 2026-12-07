@@ -125,8 +125,19 @@ cmd_paste_buffer_exec(struct cmd *self, struct cmdq_item *item)
 			else
 				cmd_paste_buffer_paste(wp, bufdata, len);
 		}
-		if (bufsize != 0)
-			window_pane_card_draft(wp, "typed");
+		if (bufsize != 0) {
+			/*
+			 * A newline at the end is the Enter that sends the
+			 * text, unless the separator was changed or the
+			 * text is pasted as a bracketed paste.
+			 */
+			if (bufend[-1] == '\n' &&
+			    !args_has(args, 's') && !args_has(args, 'r') &&
+			    !(bracket && (wp->screen->mode & MODE_BRACKETPASTE)))
+				window_pane_card_draft(wp, "sent");
+			else
+				window_pane_card_draft(wp, "typed");
+		}
 
 		if (bracket && (wp->screen->mode & MODE_BRACKETPASTE))
 			bufferevent_write(wp->event, "\033[201~", 6);
