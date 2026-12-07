@@ -55,6 +55,13 @@ static void	todo_add_spinner(struct evbuffer *);
 static void	todo_add_ai_state(struct evbuffer *, const char *);
 static void	todo_add_people(struct evbuffer *, char **, u_int);
 static void	todo_add_started_by(struct evbuffer *, const char *);
+static void	todo_add_started_by_text(struct evbuffer *, const char *);
+static int	todo_started_by_next_row(struct evbuffer *, u_int,
+		    const char *, u_int);
+static void	todo_add_todo_state(struct evbuffer *, struct session *,
+		    struct todo *);
+static void	todo_add_github_state(struct evbuffer *, struct github_card *,
+		    struct session *);
 static void
 todo_add_conflict(struct evbuffer *line, struct github_card *card);
 static void
@@ -396,14 +403,12 @@ todo_started_by_role(const char *by)
 }
 
 static void
-todo_add_started_by(struct evbuffer *line, const char *by)
+todo_add_started_by_text(struct evbuffer *line, const char *by)
 {
 	const char	*colour;
 
 	if (by == NULL)
 		return;
-	if (EVBUFFER_LENGTH(line) != 0)
-		evbuffer_add(line, " ", 1);
 	todo_add_fg(line, TODO_ROLE_TEXT);
 	evbuffer_add(line, "by ", 3);
 	if ((colour = todo_started_by_custom(by)) != NULL)
@@ -412,6 +417,38 @@ todo_add_started_by(struct evbuffer *line, const char *by)
 		todo_add_fg(line, todo_started_by_role(by));
 	todo_add_escaped(line, by);
 	todo_add_fg(line, TODO_ROLE_TEXT);
+}
+
+static void
+todo_add_started_by(struct evbuffer *line, const char *by)
+{
+	if (by == NULL)
+		return;
+	if (EVBUFFER_LENGTH(line) != 0)
+		evbuffer_add(line, " ", 1);
+	todo_add_started_by_text(line, by);
+}
+
+/*
+ * Whether the name goes on the row under the state line: when the line has
+ * something before it and adding the name would not fit.
+ */
+static int
+todo_started_by_next_row(struct evbuffer *state, u_int indent, const char *by,
+    u_int width)
+{
+	struct evbuffer	*name;
+	u_int		 state_width, name_width;
+
+	if (by == NULL || (state_width = todo_line_width(state)) == 0)
+		return (0);
+	name = evbuffer_new();
+	if (name == NULL)
+		fatalx("out of memory");
+	todo_add_started_by_text(name, by);
+	name_width = todo_line_width(name);
+	evbuffer_free(name);
+	return (indent + state_width + 1 + name_width > width);
 }
 
 /* The width a due date takes at the right end, or 0 when it does not fit. */
@@ -660,14 +697,98 @@ todo_home_item_session(struct session *home, struct todo_home_item *item)
 	return (todo_project_session(item->project_id));
 }
 
+/* What a TODO's state row holds before the name. */
+static void
+todo_add_todo_state(struct evbuffer *line, struct session *s,
+    struct todo *todo)
+{
+	struct todo_card		 card;
+	const struct todo_state_info	*info;
+	const char			*ai, *auto_state;
+	int64_t				 project_id;
+
+	card.kind = TODO_CARD_TODO;
+	card.id = todo->id;
+	auto_state = NULL;
+	if (s != NULL && todo_project_id(s, &project_id))
+		auto_state = schedule_todo_state(project_id, todo->id);
+	ai = todo_card_ai_state(s, &card, NULL);
+	if (auto_state != NULL && (info = todo_state_find(auto_state)) != NULL)
+		todo_add_state(line, info);
+	if (ai != NULL) {
+		if (auto_state != NULL)
+			evbuffer_add(line, " ", 1);
+		todo_add_ai_state(line, ai);
+	}
+}
+
+/* What an Issue or PR's state row holds before the name. */
+static void
+todo_add_github_state(struct evbuffer *line, struct github_card *card,
+    struct session *s)
+{
+	const struct todo_state_info	*info;
+	const struct todo_action_info	*action;
+	struct todo_card		 tc;
+	const char			*ai, *failure, *label;
+	int64_t				 project_id;
+
+	info = todo_card_state(s, card->is_pr, card->number, card->state);
+	if (info != NULL)
+		todo_add_state(line, info);
+	tc.kind = card->is_pr ? TODO_CARD_PR : TODO_CARD_ISSUE;
+	tc.id = card->number;
+	ai = todo_card_ai_state(s, &tc, card);
+	if (ai != NULL) {
+		if (EVBUFFER_LENGTH(line) != 0)
+			evbuffer_add(line, " ", 1);
+		todo_add_ai_state(line, ai);
+	}
+	if (card->pending != NULL &&
+	    (action = todo_action_find(card->pending)) != NULL) {
+		if (EVBUFFER_LENGTH(line) != 0)
+			evbuffer_add(line, " ", 1);
+		todo_add_spinner(line);
+		todo_add_fg(line, TODO_ROLE_ACTIVE);
+		label = tr(action->pending);
+		evbuffer_add(line, label, strlen(label));
+		todo_add_fg(line, TODO_ROLE_TEXT);
+	} else if (card->failed != NULL) {
+		if (EVBUFFER_LENGTH(line) != 0)
+			evbuffer_add(line, " ", 1);
+		action = todo_action_find(card->action);
+		todo_add_fg(line, TODO_ROLE_ERROR);
+		if (action != NULL)
+			label = tr(action->failed);
+		else
+			label = tr(MSG_ACTION_FAILED);
+		evbuffer_add(line, label, strlen(label));
+		todo_add_fg(line, TODO_ROLE_TEXT);
+	}
+	if (s != NULL && todo_project_id(s, &project_id)) {
+		failure = schedule_card_failure(project_id, card->is_pr,
+		    card->number);
+		if (failure != NULL) {
+			if (EVBUFFER_LENGTH(line) != 0)
+				evbuffer_add(line, " ", 1);
+			todo_add_fg(line, TODO_ROLE_ERROR);
+			evbuffer_add(line, failure, strlen(failure));
+			todo_add_fg(line, TODO_ROLE_TEXT);
+		}
+	}
+}
+
 /* The lines a TODO takes, as todo_add_todo_line draws them. */
 static u_int
 todo_todo_line_count(struct session *s, struct todo *todo, u_int width)
 {
+	struct evbuffer	*state;
 	struct todo_card	 card;
-	int64_t			 project_id;
-	u_int			 title_width, first_width, due_width, lines;
-	int			 has_project;
+	const char	*by;
+	int64_t		 project_id;
+	u_int		 title_width, first_width, due_width, lines;
+	u_int		 state_width;
+	int		 by_next, has_project;
 
 	title_width = width > 2 ? width - 2 : 0;
 	first_width = title_width;
@@ -678,22 +799,45 @@ todo_todo_line_count(struct session *s, struct todo *todo, u_int width)
 	card.kind = TODO_CARD_TODO;
 	card.id = todo->id;
 	has_project = (s != NULL && todo_project_id(s, &project_id));
+	state = evbuffer_new();
+	if (state == NULL)
+		fatalx("out of memory");
+	todo_add_todo_state(state, s, todo);
+	state_width = todo_line_width(state);
+	by = todo_card_started_by(s, &card, NULL);
+	by_next = todo_started_by_next_row(state, 2, by, width);
+	evbuffer_free(state);
 	if (has_project && schedule_todo_failure(project_id, todo->id) != NULL)
-		lines += 2;
-	else if ((has_project &&
-	    schedule_todo_state(project_id, todo->id) != NULL) ||
-	    todo_card_ai_state(s, &card, NULL) != NULL ||
-	    todo_card_started_by(s, &card, NULL) != NULL)
-		lines += 1;
+		lines += 2 + by_next;
+	else if (state_width != 0 || by != NULL)
+		lines += 1 + by_next;
 	return (lines);
 }
 
 /* The lines an Issue or PR takes, as todo_add_github_line draws them. */
 static u_int
-todo_github_line_count(struct github_card *card, u_int width)
+todo_github_line_count(struct github_card *card, struct session *s, u_int width)
 {
-	return (todo_title_line_count(card->title, width, width,
-	    todo_settings.title_lines) + 3);
+	struct evbuffer	*state;
+	struct todo_card	 tc;
+	const char	*by;
+	u_int		 lines;
+	int		 by_next;
+
+	lines = todo_title_line_count(card->title, width, width,
+	    todo_settings.title_lines);
+	tc.kind = card->is_pr ? TODO_CARD_PR : TODO_CARD_ISSUE;
+	tc.id = card->number;
+	by = todo_card_started_by(s, &tc, card);
+	if (by == NULL)
+		return (lines + 3);
+	state = evbuffer_new();
+	if (state == NULL)
+		fatalx("out of memory");
+	todo_add_github_state(state, card, s);
+	by_next = todo_started_by_next_row(state, 0, by, width);
+	evbuffer_free(state);
+	return (lines + 3 + by_next);
 }
 
 static u_int
@@ -729,7 +873,8 @@ todo_card_line_count(struct client *c, struct session *s, u_int column,
 			    item.card.kind == TODO_CARD_PR, item.card.id,
 			    &gc))
 				return (0);
-			lines = todo_github_line_count(&gc, width);
+			lines = todo_github_line_count(&gc, item_session,
+			    width);
 		}
 		return (lines + project_lines +
 		    todo_card_heading(c, s, column, row));
@@ -737,7 +882,7 @@ todo_card_line_count(struct client *c, struct session *s, u_int column,
 	if (column != 0) {
 		if (!github_card_at(s, column, row, &gc))
 			return (0);
-		return (todo_github_line_count(&gc, width) +
+		return (todo_github_line_count(&gc, s, width) +
 		    todo_card_heading(c, s, column, row));
 	}
 	if (!todo_project_id(s, &project_id))
@@ -766,13 +911,14 @@ static void
 todo_add_todo_line(struct evbuffer *line, struct todo *todo,
     struct session *s, u_int row, u_int width)
 {
+	struct evbuffer	*state;
 	struct todo_card	card;
-	const struct todo_state_info *info;
-	const char	*ai, *auto_state, *failure, *mark;
+	const char	*failure, *mark, *by;
 	const char	*title = todo_display_title(todo->title);
 	enum todo_colour_role	 role;
 	int64_t		 project_id;
 	u_int		 title_width, first_width, due_width, lines;
+	int		 by_next;
 
 	title_width = width > 2 ? width - 2 : 0;
 	first_width = title_width;
@@ -813,25 +959,30 @@ todo_add_todo_line(struct evbuffer *line, struct todo *todo,
 
 	card.kind = TODO_CARD_TODO;
 	card.id = todo->id;
+	state = evbuffer_new();
+	if (state == NULL)
+		fatalx("out of memory");
+	todo_add_todo_state(state, s, todo);
+	by = todo_card_started_by(s, &card, NULL);
+	by_next = todo_started_by_next_row(state, 2, by, width);
 	if (row == lines) {
-		auto_state = NULL;
-		if (s != NULL && todo_project_id(s, &project_id))
-			auto_state = schedule_todo_state(project_id, todo->id);
-		ai = todo_card_ai_state(s, &card, NULL);
 		evbuffer_add(line, "  ", 2);
-		if (auto_state != NULL &&
-		    (info = todo_state_find(auto_state)) != NULL)
-			todo_add_state(line, info);
-		if (ai != NULL) {
-			if (auto_state != NULL)
-				evbuffer_add(line, " ", 1);
-			todo_add_ai_state(line, ai);
-		}
-		todo_add_started_by(line,
-		    todo_card_started_by(s, &card, NULL));
+		evbuffer_add(line, EVBUFFER_DATA(state),
+		    EVBUFFER_LENGTH(state));
+		if (!by_next)
+			todo_add_started_by(line, by);
+		evbuffer_free(state);
 		return;
 	}
-	if (row == lines + 1 && s != NULL && todo_project_id(s, &project_id)) {
+	if (by_next && row == lines + 1) {
+		evbuffer_add(line, "  ", 2);
+		todo_add_started_by_text(line, by);
+		evbuffer_free(state);
+		return;
+	}
+	evbuffer_free(state);
+	if (row == lines + (by_next ? 2 : 1) && s != NULL &&
+	    todo_project_id(s, &project_id)) {
 		failure = schedule_todo_failure(project_id, todo->id);
 		if (failure != NULL) {
 			evbuffer_add(line, "  ", 2);
@@ -854,14 +1005,13 @@ static void
 todo_add_github_line(struct evbuffer *line, struct github_card *card,
     struct session *s, u_int column, u_int row, u_int width)
 {
-	const struct todo_state_info	*info;
-	const struct todo_action_info	*action;
-	struct todo_card		 tc;
-	const char		*ai, *failure, *label;
-	int64_t			 project_id;
-	u_int			 i, shown, hidden, lines, avail, due_width;
-	u_int			 keep;
-	size_t			 used;
+	struct evbuffer	*state;
+	struct todo_card	 tc;
+	const char	*by;
+	u_int		 i, shown, hidden, lines, avail, due_width;
+	u_int		 keep;
+	size_t		 used;
+	int		 by_next;
 
 	lines = todo_title_line_count(card->title, width, width,
 	    todo_settings.title_lines);
@@ -912,53 +1062,32 @@ todo_add_github_line(struct evbuffer *line, struct github_card *card,
 			    row - 1);
 		return;
 	}
-	if (row == lines + 1) {
-		info = todo_card_state(s, card->is_pr, card->number,
-		    card->state);
-		if (info != NULL)
-			todo_add_state(line, info);
+	if (row == lines + 1 || row == lines + 2) {
 		tc.kind = card->is_pr ? TODO_CARD_PR : TODO_CARD_ISSUE;
 		tc.id = card->number;
-		ai = todo_card_ai_state(s, &tc, card);
-		if (ai != NULL) {
-			if (EVBUFFER_LENGTH(line) != 0)
-				evbuffer_add(line, " ", 1);
-			todo_add_ai_state(line, ai);
-		}
-		if (card->pending != NULL &&
-		    (action = todo_action_find(card->pending)) != NULL) {
-			if (EVBUFFER_LENGTH(line) != 0)
-				evbuffer_add(line, " ", 1);
-			todo_add_spinner(line);
-			todo_add_fg(line, TODO_ROLE_ACTIVE);
-			label = tr(action->pending);
-			evbuffer_add(line, label, strlen(label));
-			todo_add_fg(line, TODO_ROLE_TEXT);
-		} else if (card->failed != NULL) {
-			if (EVBUFFER_LENGTH(line) != 0)
-				evbuffer_add(line, " ", 1);
-			action = todo_action_find(card->action);
-			todo_add_fg(line, TODO_ROLE_ERROR);
-			if (action != NULL)
-				label = tr(action->failed);
-			else
-				label = tr(MSG_ACTION_FAILED);
-			evbuffer_add(line, label, strlen(label));
-			todo_add_fg(line, TODO_ROLE_TEXT);
-		}
-		if (s != NULL && todo_project_id(s, &project_id)) {
-			failure = schedule_card_failure(project_id,
-			    card->is_pr, card->number);
-			if (failure != NULL) {
-				if (EVBUFFER_LENGTH(line) != 0)
-					evbuffer_add(line, " ", 1);
-				todo_add_fg(line, TODO_ROLE_ERROR);
-				evbuffer_add(line, failure, strlen(failure));
-				todo_add_fg(line, TODO_ROLE_TEXT);
+		by = todo_card_started_by(s, &tc, card);
+		if (row == lines + 1 || by != NULL) {
+			state = evbuffer_new();
+			if (state == NULL)
+				fatalx("out of memory");
+			todo_add_github_state(state, card, s);
+			by_next = todo_started_by_next_row(state, 0, by,
+			    width);
+			if (row == lines + 1) {
+				evbuffer_add(line, EVBUFFER_DATA(state),
+				    EVBUFFER_LENGTH(state));
+				if (!by_next)
+					todo_add_started_by(line, by);
+				evbuffer_free(state);
+				return;
 			}
+			if (by_next) {
+				todo_add_started_by_text(line, by);
+				evbuffer_free(state);
+				return;
+			}
+			evbuffer_free(state);
 		}
-		todo_add_started_by(line, todo_card_started_by(s, &tc, card));
-		return;
 	}
 
 	if (column != 1) {
