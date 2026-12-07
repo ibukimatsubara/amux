@@ -3,7 +3,8 @@
 # Space on the home changes a TODO of no project as on a project's board:
 # 作業中 to 完了 leaves the cursor in place, on the card that comes up into it,
 # and 未着手 to 作業中 keeps the cursor on its TODO where it moves to. Moving
-# a TODO to あとで判断 also leaves the cursor in place.
+# a TODO to あとで判断 also leaves the cursor in place. A gathered card that
+# leaves the home when its conversation closes leaves the cursor on its card.
 
 PATH=/bin:/usr/bin
 SHELL=/bin/sh
@@ -101,7 +102,7 @@ print([t["status"] for t in json.load(sys.stdin)["todos"]
 # right side.
 order()
 {
-	screen | sed 's/│[^│]*$//' | grep -oE 'alpha|beta|gamma|delta|あとで判断' | paste -sd' ' -
+	screen | sed 's/│[^│]*$//' | grep -oE 'alpha|beta|gamma|delta|epsilon|あとで判断' | paste -sd' ' -
 }
 
 cat >"$DIR/fake-github.py" <<'EOF'
@@ -181,5 +182,24 @@ keys Space
 wait_for '[ "$(status delta)" = doing ]' \
 	"Space did not begin delta, which came up under the cursor"
 [ "$(status gamma)" = doing ] || fail "Space after あとで判断 changed gamma"
+
+# A TODO of proj whose conversation waits comes on top. When the conversation
+# closes and the card leaves, the cursor stays on delta: Space finishes delta,
+# not beta, which came up into its row.
+E=$(amux-todo add 1 epsilon | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+W=$($INNER new-window -d -P -F '#{window_id}' -t proj "exec sleep 100") ||
+	fail "new-window failed"
+$INNER set -w -t "$W" @card_kind todo || exit 1
+$INNER set -w -t "$W" @card_id "$E" || exit 1
+$INNER set -w -t "$W" @ai_state waiting || exit 1
+wait_for '[ "$(order)" = "epsilon delta beta alpha あとで判断 gamma" ]' \
+	"epsilon is not gathered on top: $(order)"
+keys k k k k k k
+keys j
+$INNER kill-window -t "$W" || exit 1
+keys Space
+wait_for '[ "$(status delta)" = done ]' \
+	"Space after epsilon left did not finish delta, which was selected"
+[ "$(status beta)" = done ] || fail "Space after epsilon left changed beta"
 
 exit 0
