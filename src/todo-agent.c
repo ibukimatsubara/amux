@@ -1892,8 +1892,9 @@ todo_agent_options(char ***argv, u_int *argc, enum todo_agent agent,
 /*
  * A new window for a card: an agent, or a shell when told to. Claude Code
  * starts a new conversation with a session id of its own, or resumes the one
- * given. flags is TODO_SPAWN_DETACHED and TODO_SPAWN_DSH_ROUTE. by names who
- * started it, or is NULL for a conversation opened from the board.
+ * given. flags is TODO_SPAWN_DETACHED, TODO_SPAWN_DSH_ROUTE and
+ * TODO_SPAWN_SCHEDULE. by names who started it, or is NULL for a
+ * conversation opened from the board.
  */
 struct winlink *
 todo_spawn_card_common(struct session *s, struct client *c,
@@ -1968,6 +1969,11 @@ todo_spawn_card_common(struct session *s, struct client *c,
 		case TODO_AGENT_CODEX:
 			todo_codex_hooks(c);
 			todo_argv_add(&argv, &argc, xstrdup("codex"));
+			if ((flags & TODO_SPAWN_SCHEDULE) != 0) {
+				/* No one is there to answer a schedule's review. */
+				todo_argv_add(&argv, &argc,
+				    xstrdup("--dangerously-bypass-hook-trust"));
+			}
 			if (resume != NULL) {
 				todo_argv_add(&argv, &argc, xstrdup("resume"));
 				todo_argv_add(&argv, &argc, xstrdup(resume));
@@ -2242,7 +2248,8 @@ todo_schedule_run(int64_t project_id, int kind, int64_t id,
 	card.kind = (enum todo_card_kind)kind;
 	card.id = id;
 	wl = todo_spawn_card_common(s, NULL, NULL, &card, 0,
-	    (enum todo_agent)agent, prompt, model, effort, NULL, 1, by);
+	    (enum todo_agent)agent, prompt, model, effort, NULL,
+	    TODO_SPAWN_DETACHED|TODO_SPAWN_SCHEDULE, by);
 	free(by);
 	if (wl == NULL)
 		return (0);
