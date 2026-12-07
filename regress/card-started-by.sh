@@ -112,7 +112,7 @@ print([t["id"] for t in json.load(sys.stdin)["items"] if t["title"] == sys.argv[
 card_status()
 {
 	screen | python3 -c '
-import sys, unicodedata
+import re, sys, unicodedata
 def width(s):
     return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in s)
 def cut(s, start, end):
@@ -123,10 +123,11 @@ def cut(s, start, end):
         col += width(c)
     return out
 lines = sys.stdin.read().split("\n")
+title = re.compile("(?<=[ │])" + re.escape(sys.argv[1]) + "(?=[ │])")
 for i, line in enumerate(lines[:-1]):
-    k = line.find(" " + sys.argv[1] + " ")
-    if k != -1:
-        col = width(line[:k])
+    m = title.search(line)
+    if m:
+        col = width(line[:m.start()])
         print(cut(lines[i + 1], col - 2, col + 30))
         break
 ' "$1"
