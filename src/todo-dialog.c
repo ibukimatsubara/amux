@@ -180,7 +180,10 @@ todo_cut_tail(const char *text, u_int width)
 	return (out);
 }
 
-/* Newest first; at the same second, open windows by age, then as listed. */
+/*
+ * Newest first: at the same second, open windows by age, then recorded
+ * conversations by the order amux-todo recorded them in.
+ */
 static int
 todo_dialog_entry_cmp(const void *a0, const void *b0)
 {
@@ -192,7 +195,7 @@ todo_dialog_entry_cmp(const void *a0, const void *b0)
 		return (a->wl != NULL ? -1 : 1);
 	if (a->wl != NULL && a->wl->window->id != b->wl->window->id)
 		return (a->wl->window->id > b->wl->window->id ? -1 : 1);
-	return (a->order < b->order ? -1 : (a->order > b->order));
+	return (a->order > b->order ? -1 : (a->order < b->order));
 }
 
 static void
@@ -279,6 +282,41 @@ todo_dialog_entries(struct session *sp, int64_t project_id,
 		qsort(list, n, sizeof *list, todo_dialog_entry_cmp);
 	*listp = list;
 	return (n);
+}
+
+/*
+ * Who started the card's newest conversation, or NULL when no one is named:
+ * the first of the card's conversations above, past a shell's window. A
+ * recorded conversation names its own starter; an open one still names the
+ * window's, and the board names no one.
+ */
+const char *
+todo_card_started_by(struct session *s, struct todo_card *card,
+    const struct github_card *gc)
+{
+	struct todo_dialog_entry	*list;
+	struct options			*oo;
+	const char			*by = NULL;
+	int64_t				 project_id;
+	u_int				 n, i;
+
+	if (s == NULL || !todo_project_id(s, &project_id))
+		return (NULL);
+	n = todo_dialog_entries(s, project_id, card, gc, &list);
+	for (i = 0; i < n; i++) {
+		if (list[i].conv != NULL) {
+			by = list[i].conv->started_by;
+			break;
+		}
+		oo = list[i].wl->window->options;
+		if (options_get_only(oo, "@card_shell") != NULL)
+			continue;
+		if (options_get_only(oo, "@started_by") != NULL)
+			by = options_get_string(oo, "@started_by");
+		break;
+	}
+	free(list);
+	return (by);
 }
 
 /*

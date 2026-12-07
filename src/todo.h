@@ -638,6 +638,9 @@ struct winlink *todo_card_ai_window(struct session *,
 const char *todo_card_ai_state(struct session *, struct todo_card *,
 		    const struct github_card *);
 
+const char *todo_card_started_by(struct session *, struct todo_card *,
+		    const struct github_card *);
+
 void	todo_add_escaped(struct evbuffer *, const char *);
 
 u_int	todo_add_formatted(struct evbuffer *, struct evbuffer *, u_int);

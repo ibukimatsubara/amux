@@ -228,6 +228,10 @@ struct Conversation {
     started_by: Option<String>,
     created_at: u64,
     agent: String,
+    // The order the conversation was recorded in. Not sent: amux tells two
+    // recorded in the same second apart by the order of the list.
+    #[serde(skip)]
+    order: i64,
 }
 
 fn default_agent() -> String {
@@ -466,11 +470,13 @@ impl Serialize for ProjectConversations<'_> {
     where
         S: serde::Serializer,
     {
-        serializer.collect_seq(
-            self.conversations
-                .values()
-                .filter(|conversation| conversation.project_id == self.project_id),
-        )
+        let mut list: Vec<&Conversation> = self
+            .conversations
+            .values()
+            .filter(|conversation| conversation.project_id == self.project_id)
+            .collect();
+        list.sort_by_key(|conversation| conversation.order);
+        serializer.collect_seq(list)
     }
 }
 
@@ -534,6 +540,7 @@ struct State {
     card_states: BTreeMap<(i64, CardKind, i64), CardState>,
     deferred_cards: BTreeSet<DeferredCard>,
     conversations: BTreeMap<String, Conversation>,
+    next_conversation_order: i64,
     open_windows: BTreeMap<String, Vec<OpenWindow>>,
     received_prompt: BTreeSet<i64>,
     waiting: BTreeSet<i64>,
@@ -873,7 +880,7 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let (projects, next_project_id) = load_projects(&conn)?;
     let card_states = load_card_states(&conn)?;
     let deferred_cards = load_deferred_cards(&conn)?;
-    let conversations = load_conversations(&conn)?;
+    let (conversations, next_conversation_order) = load_conversations(&conn)?;
     let open_windows = load_open_windows(&conn)?;
 
     let (save_tx, save_rx) = mpsc::channel();
@@ -887,6 +894,7 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
         card_states,
         deferred_cards,
         conversations,
+        next_conversation_order,
         open_windows,
         received_prompt: BTreeSet::new(),
         waiting: BTreeSet::new(),
@@ -1086,29 +1094,36 @@ fn load_deferred_cards(conn: &Connection) -> rusqlite::Result<BTreeSet<DeferredC
     Ok(cards)
 }
 
-fn load_conversations(conn: &Connection) -> rusqlite::Result<BTreeMap<String, Conversation>> {
+fn load_conversations(
+    conn: &Connection,
+) -> rusqlite::Result<(BTreeMap<String, Conversation>, i64)> {
     let mut conversations = BTreeMap::new();
+    let mut max_order = 0;
+    // rowid is the order the rows were inserted in, so conversations come
+    // back recording order after a restart.
     let mut stmt = conn.prepare(
-        "SELECT session_id, project_id, kind, number, agent, title, started_by, created_at FROM conversations",
+        "SELECT rowid, session_id, project_id, kind, number, agent, title, started_by, created_at FROM conversations ORDER BY rowid",
     )?;
     let rows = stmt.query_map([], |row| {
-        let kind: String = row.get(2)?;
+        let kind: String = row.get(3)?;
         Ok(Conversation {
-            session_id: row.get(0)?,
-            project_id: row.get(1)?,
+            order: row.get(0)?,
+            session_id: row.get(1)?,
+            project_id: row.get(2)?,
             kind: ConversationKind::from_db(&kind),
-            number: row.get(3)?,
-            agent: row.get(4)?,
-            title: row.get(5)?,
-            started_by: row.get(6)?,
-            created_at: row.get(7)?,
+            number: row.get(4)?,
+            agent: row.get(5)?,
+            title: row.get(6)?,
+            started_by: row.get(7)?,
+            created_at: row.get(8)?,
         })
     })?;
     for row in rows {
         let conversation = row?;
+        max_order = max_order.max(conversation.order);
         conversations.insert(conversation.session_id.clone(), conversation);
     }
-    Ok(conversations)
+    Ok((conversations, max_order + 1))
 }
 
 fn load_open_windows(
@@ -1756,7 +1771,9 @@ fn handle_connection(
                                     title,
                                     started_by,
                                     created_at: now(),
+                                    order: guard.next_conversation_order,
                                 };
+                                guard.next_conversation_order += 1;
                                 guard.conversations
                                     .insert(session_id, conversation.clone());
                                 Some(Change::Conversation(conversation))
@@ -1825,7 +1842,7 @@ fn handle_connection(
                 }
             }
             Request::ListConversations { project_id } => {
-                let conversations: Vec<Conversation> = {
+                let mut conversations: Vec<Conversation> = {
                     let guard = state.lock().unwrap();
                     guard
                         .conversations
@@ -1834,6 +1851,7 @@ fn handle_connection(
                         .cloned()
                         .collect()
                 };
+                conversations.sort_by_key(|conversation| conversation.order);
                 reply(
                     &mut writer,
                     &ConversationsResponse {

@@ -1609,6 +1609,8 @@ todo_spawn_card_common(struct session *s, struct client *c,
 	if (!shell) {
 		if (by != NULL)
 			environ_set(env, "AMUX_STARTED_BY", 0, "%s", by);
+		else
+			environ_clear(env, "AMUX_STARTED_BY");
 		environ_set(env, "AMUX_CARD_PROJECT", 0, "%lld",
 		    (long long)project_id);
 		environ_set(env, "AMUX_CARD_KIND", 0, "%s",

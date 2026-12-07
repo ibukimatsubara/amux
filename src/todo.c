@@ -1741,6 +1741,8 @@ todo_conversations_update(int64_t project_id, struct json_node *array)
 		tc->created_at = created_at;
 		TAILQ_INSERT_TAIL(&p->conversations, tc, entry);
 	}
+	/* A TODO's conversations can be of any project, so redraw every board. */
+	todo_redraw(0, 1);
 }
 
 /* Drop the states of cards that amux-github no longer has on the board. */
