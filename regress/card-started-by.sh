@@ -38,7 +38,7 @@ AMUX_GITHUB_SOCKET=$DIR/github.sock
 export TMUX_TMPDIR HOME AMUX_GITHUB_SOCKET
 CONF=$HOME/.config/amux
 mkdir -p "$CONF" "$HOME/proj" "$DIR/bin"
-printf '{"language":"ja","card_icons":"none","started_by_colors":{"Grok Bot":"colour200"}}\n' \
+printf '{"language":"ja","card_icons":"none","started_by_colors":{"Grok Bot":"medium sea green"}}\n' \
     >"$CONF/settings.json"
 SOCKET=$DIR/amux-$(id -u)/todo.sock
 AMUX="$TEST_TMUX -Lstartedby -f/dev/null"
@@ -332,12 +332,14 @@ AGENT=$(colour_of Muse)
 [ "$AGENT" != "$WORKING" ] || fail "an agent's name is the colour of 作業中: $AGENT"
 [ "$(colour_of test-client)" = "$AGENT" ] ||
 	fail "two agents' names are not the same colour: $AGENT, $(colour_of test-client)"
-[ "$(colour_of 'Grok Bot')" = "38;5;200" ] ||
+[ "$(colour_of 'Grok Bot')" = "38;2;60;179;113" ] ||
 	fail "Grok Bot is not in the colour settings.json gives it: $(colour_of 'Grok Bot')"
 CARD=$(colour_of "#$MUSE")
 [ "$CARD" != "$WORKING" ] && [ "$CARD" != "$AGENT" ] ||
 	fail "a card's number is not a colour of its own: $CARD"
-# The default theme's dim text.
+# The default theme's purple, pink and dim text.
+[ "$AGENT" = "38;2;210;168;255" ] || fail "an agent's name is not purple: $AGENT"
+[ "$CARD" = "38;2;247;120;186" ] || fail "a card's number is not pink: $CARD"
 [ "$(colour_of CLI)" = "38;2;125;133;144" ] ||
 	fail "CLI is not dim: $(colour_of CLI)"
 
