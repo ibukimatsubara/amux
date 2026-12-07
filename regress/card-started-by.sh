@@ -7,9 +7,10 @@
 # it after amux restarts. A conversation started on the board shows nothing.
 # A PR card shows who started its linked Issue's conversation, as m lists it,
 # and of two conversations recorded in the same second the later one counts.
-# The home shows it on the cards it gathers too. A name gets the colour
-# settings.json gives it, or else one for its kind (an agent, a card, a
-# schedule, the CLI), never the colour of 作業中.
+# The home shows it on the cards it gathers too. A name that does not fit
+# after the state starts the next row, and wraps when the column is narrower
+# still. A name gets the colour settings.json gives it, or else one for its
+# kind (an agent, a card, a schedule, the CLI), never the colour of 作業中.
 
 PATH=/bin:/usr/bin
 TERM=screen
@@ -112,7 +113,7 @@ print([t["id"] for t in json.load(sys.stdin)["items"] if t["title"] == sys.argv[
 }
 
 # A card's rows within its column, from one capture: the row above its title,
-# the title, and the two rows under it.
+# the title, and the rows under it (two, or $2).
 card_rows()
 {
 	screen | python3 -c '
@@ -135,10 +136,10 @@ for i, line in enumerate(lines):
     start = width(line[:line.rfind("│", 0, m.start()) + 1])
     right = line.find("│", m.end())
     end = width(line[:right]) if right != -1 else start + 1000
-    for j in (i - 1, i, i + 1, i + 2):
+    for j in range(i - 1, i + 1 + int(sys.argv[2])):
         print(cut(lines[j], start, end) if 0 <= j < len(lines) else "")
     break
-' "$1"
+' "$1" "${2:-2}"
 }
 
 # The rows under a card's title: its state and who started it.
@@ -343,6 +344,13 @@ printf 'long task\n' | $AMUX session start --project proj \
     --message-stdin >/dev/null || fail "session start with a long name failed"
 wait_for 'shows_by task-long "Claude Duet Review Bot"' \
     "a name too long for the state's row is cut at the column's edge"
+# A name that fits stays on the state's row; one that does not starts the next.
+card_rows task-muse | sed -n 3p | grep -q "作業中 by Muse" ||
+	fail "a name that fits is not on the state's row"
+card_rows task-long | sed -n 3p | grep -q " by " &&
+	fail "a name too long for the state's row is still on it"
+card_rows task-long | sed -n 4p | grep -q "^ *by Claude Duet Review Bot" ||
+	fail "a name too long for the state's row does not start the next row"
 
 WORKING=$(colour_of 作業中)
 [ -n "$WORKING" ] || fail "no 作業中 on the board"
@@ -360,6 +368,21 @@ CARD=$(colour_of "#$MUSE")
 [ "$CARD" = "38;2;247;120;186" ] || fail "a card's number is not pink: $CARD"
 [ "$(colour_of CLI)" = "38;2;125;133;144" ] ||
 	fail "CLI is not dim: $(colour_of CLI)"
+
+# In a column too narrow for the name on a row of its own, the name wraps over
+# the rows under the state and every letter of it shows.
+$OUTER resize-window -t outer -x 80 -y 60 || exit 1
+wait_for '[ "$($AMUX list-clients -F "#{client_width}")" = 80 ]' \
+    "the board did not narrow"
+long_name_shown()
+{
+	card_rows task-long 8 | tail -8 | tr -d ' \n' |
+	    grep -q "作業中byClaudeDuetReviewBot"
+}
+wait_for long_name_shown "a name too long for the column is cut at its edge"
+$OUTER resize-window -t outer -x 170 -y 40 || exit 1
+wait_for 'card_rows task-long | sed -n 4p | grep -q "by Claude Duet Review Bot"' \
+    "the board did not widen again"
 
 [ "$(cat "$HOME/by-$($AMUX display -p -t "$MW" '#{pane_pid}')")" = Muse ] ||
 	fail "Claude Code was not told who started it"
