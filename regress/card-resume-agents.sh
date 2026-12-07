@@ -234,7 +234,18 @@ check()
 
 check codex "resume" "Codex の依頼"
 check pi "--session" "Pi の依頼"
+# DSH keeps this conversation, so it resumes on DSH even when /kernel or the
+# profile picked another backend for dsh-tui.
+mkdir -p "$HOME/.dsh/sessions/--proj--/dsh-tui-sid-1"
 check dsh-tui "--resume" "dsh の依頼"
+python3 - "$HOME/dsh-tui-args" <<'EOF' ||
+import sys
+a = open(sys.argv[1]).read().split()
+assert a[a.index("--backend") + 1] == "dsh", a
+patches = [open(a[i + 1]).read() for i, x in enumerate(a) if x == "--patch"]
+assert any('backend: "dsh"' in p for p in patches), patches
+EOF
+	fail "a DSH conversation did not resume on DSH: $(cat "$HOME/dsh-tui-args")"
 
 # A Codex run inside Claude Code's window is not the card's conversation: the
 # window keeps its own, and nothing is kept for the card.

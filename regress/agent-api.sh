@@ -677,6 +677,7 @@ route = [open(p).read() for p in patches if "deepseek" in open(p).read()]
 assert len(route) == 1, patches
 assert "provider: \"deepseek-official\"" in route[0], route
 assert "model: \"deepseek-v4-pro\"" in route[0], route
+assert "backend: \"dsh\"" in route[0], route
 EOF
 			fail "dsh-tui with $m did not run on its own HOME and model"
 	done
