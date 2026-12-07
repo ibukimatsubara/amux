@@ -64,10 +64,10 @@ static const struct {
 	    "#6c7086", "#cba6f7", "#f5c2e7", "#fab387" } },
 	{ "nord", { "#eceff4", "#7b88a1", "#434c5e", "#3b4252",
 	    "#88c0d0", "#81a1c1", "#ebcb8b", "#bf616a", "#a3be8c",
-	    "#7b88a1", "#b48ead", "#8fbcbb", "#d08770" } },
+	    "#7b88a1", "#b48ead", "#ebcb8b", "#d08770" } },
 	{ "gruvbox-dark", { "#ebdbb2", "#928374", "#3c3836", "#504945",
 	    "#fe8019", "#83a598", "#fabd2f", "#fb4934", "#b8bb26",
-	    "#928374", "#d3869b", "#8ec07c", "#d65d0e" } },
+	    "#928374", "#d3869b", "#fabd2f", "#d65d0e" } },
 	{ "dracula", { "#f8f8f2", "#6272a4", "#44475a", "#44475a",
 	    "#bd93f9", "#8be9fd", "#f1fa8c", "#ff5555", "#50fa7b",
 	    "#6272a4", "#bd93f9", "#ff79c6", "#ffb86c" } },
@@ -526,7 +526,7 @@ todo_settings_parse(struct json_node *root)
 	char			*copy, *cp, *text, *decoded, *name, *desc, *url;
 	char			*model, *effort, *colour;
 	int64_t			 width, number, title_lines;
-	int			 agent_set;
+	int			 agent_set, parsed;
 	u_int			 i, j;
 
 	if (json_find_object(root, "keys", &keys, NULL) == 0) {
@@ -671,10 +671,12 @@ todo_settings_parse(struct json_node *root)
 			if (json_get_string(member, &value) != 0)
 				continue;
 			colour = json_decode_string(value);
-			if (colour_fromstring(colour) == -1) {
-				free(colour);
+			parsed = colour_fromstring(colour);
+			free(colour);
+			if (parsed == -1)
 				continue;
-			}
+			/* A name like "light sky blue" would split a style. */
+			colour = xstrdup(colour_tostring(parsed));
 			name = json_decode_string(json_get_key(member));
 			todo_settings.started_by_colours = xreallocarray(
 			    todo_settings.started_by_colours,
