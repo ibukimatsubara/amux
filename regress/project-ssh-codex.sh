@@ -2,8 +2,8 @@
 
 # Codex on another machine (#45) gets the card through -c
 # developer_instructions, which replaces the one in that machine's
-# ~/.codex/config.toml. So it is added after the one there, and the one on
-# this machine stays here.
+# ~/.codex/config.toml. So it is added after the one there, whichever kind of
+# TOML string holds it, and the one on this machine stays here.
 
 PATH=/bin:/usr/bin
 TERM=screen
@@ -125,6 +125,21 @@ print(tomllib.loads(values[-1])["developer_instructions"] if values else "")
 EOF
 }
 
+# Codex got the instructions there, as TOML reads them, then the card.
+kept_and_card()
+{
+	python3 - "$DIR/codex-args" "$REMOTE/.codex/config.toml" <<'EOF'
+import sys, tomllib
+args = open(sys.argv[1], "rb").read().decode().split("\0")[:-1]
+values = [args[i + 1] for i, a in enumerate(args[:-1])
+    if a == "-c" and args[i + 1].startswith("developer_instructions=")]
+got = tomllib.loads(values[-1])["developer_instructions"] if values else ""
+there = tomllib.load(open(sys.argv[2], "rb"))["developer_instructions"]
+if not got.startswith(there + "\n\n") or "fix the bug" not in got[len(there):]:
+    sys.exit("Codex there got %r, not %r and the card" % (got, there))
+EOF
+}
+
 # A new conversation on the TODO from the board.
 start()
 {
@@ -163,6 +178,35 @@ case $got in
 "*"fix the bug"*) ;;
 *) fail "Codex there got the instructions: $got" ;;
 esac
+
+# Instructions on several lines, with quotes, escapes, a line-ending
+# backslash and a line that starts like a table, as a multi-line basic string.
+cat >"$REMOTE/.codex/config.toml" <<'EOF'
+model = "x"
+developer_instructions = """
+Keep "these" rules.\tTabbed, one \\ backslash, \u00e9 and ""two"".
+[Important] a line that starts with a bracket.
+Joined \
+    here.
+"""
+[profiles.a]
+EOF
+start
+kept_and_card || fail "the multi-line basic string there was not kept"
+
+# The same as multi-line and one-line literal strings, where \ and " are
+# only characters.
+cat >"$REMOTE/.codex/config.toml" <<'EOF'
+developer_instructions = '''
+Use C:\path and "quotes"
+on two lines'''
+EOF
+start
+kept_and_card || fail "the multi-line literal string there was not kept"
+printf '%s\n' "developer_instructions = 'raw \\n and \"q\"'" \
+    >"$REMOTE/.codex/config.toml"
+start
+kept_and_card || fail "the literal string there was not kept"
 
 # With none there, the card alone, still not the ones here.
 printf 'model = "x"\n' >"$REMOTE/.codex/config.toml"
