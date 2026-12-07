@@ -44,11 +44,16 @@ static const struct api_command api_commands[] = {
 	  { { "ID", API_STRING, 1, "The conversation id, like @12." } } },
 	{ "session start",
 	  "session start --project P --about issue:N|pr:N|todo:ID "
-	  "[--by NAME] --message-stdin",
-	  "Start a conversation with Claude Code on a card; the first message "
-	  "is read from stdin.", "Session", todo_api_session_start,
+	  "[--agent A] [--model M] [--by NAME] --message-stdin",
+	  "Start a conversation on a card; the first message is read from "
+	  "stdin.", "Session", todo_api_session_start,
 	  { { "--project", API_STRING, 1, "The project (name or id)." },
 	    { "--about", API_STRING, 1, "The card: issue:N, pr:N or todo:ID." },
+	    { "--agent", API_STRING, 0, "The agent: claude, codex, pi, "
+	        "dsh-tui or agy; Claude Code without it." },
+	    { "--model", API_STRING, 0, "The agent's model, from the list "
+	        "the settings screen and schedules use; the agent's own "
+	        "without it." },
 	    { "--by", API_STRING, 0, "Who starts it, like my-bot; without it "
 	        "AMUX_BY, the card of the window that ran it (#N), the MCP "
 	        "client's name, then CLI decides, and the card shows "

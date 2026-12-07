@@ -1021,7 +1021,7 @@ todo_api_session_show(struct cmdq_item *item, struct api_call *call)
 		todo_api_add_session(call->json, wl, wp);
 }
 
-/* Start Claude Code on a card in the background, like a schedule does. */
+/* Start an agent on a card in the background, like a schedule does. */
 void
 todo_api_session_start(struct cmdq_item *item, struct api_call *call)
 {
@@ -1035,8 +1035,11 @@ todo_api_session_start(struct cmdq_item *item, struct api_call *call)
 	struct window_pane	*wp;
 	const char		*about = api_get(call, "--about"), *errstr;
 	const char		*by = api_get(call, "--by");
+	const char		*name = api_get(call, "--agent");
+	const char		*model;
 	const char		*error, *value;
-	char			*kind, *card_by = NULL;
+	enum todo_agent		 agent;
+	char			*kind, *reason, *card_by = NULL;
 	u_int			 i;
 
 	kind = xstrndup(about, strcspn(about, ":"));
@@ -1058,6 +1061,13 @@ todo_api_session_start(struct cmdq_item *item, struct api_call *call)
 	if (call->input == NULL || *call->input == '\0') {
 		api_error(item, call, "missing_argument",
 		    "no message on stdin");
+		return;
+	}
+	reason = todo_agent_resolve(name, api_get(call, "--model"), &agent,
+	    &model);
+	if (reason != NULL) {
+		api_error(item, call, "invalid_argument", "%s", reason);
+		free(reason);
 		return;
 	}
 	if ((p = todo_api_project(item, call)) == NULL)
@@ -1108,14 +1118,15 @@ todo_api_session_start(struct cmdq_item *item, struct api_call *call)
 		if (by == NULL)
 			by = "CLI";
 	}
-	wl = todo_spawn_card_common(s, NULL, NULL, &card, 0, TODO_AGENT_CLAUDE,
-	    call->input, NULL, NULL, NULL, 1, by);
+	wl = todo_spawn_card_common(s, NULL, NULL, &card, 0, agent,
+	    call->input, model, NULL, NULL,
+	    TODO_SPAWN_DETACHED|TODO_SPAWN_DSH_ROUTE, by);
 	free(card_by);
 	if (wl == NULL) {
 		api_error(item, call, "unexpected", "could not start %s", about);
 		return;
 	}
-	/* Show it working now; Claude Code's hooks take over from here. */
+	/* Show it working now; the agent reports its own state from here. */
 	oo = wl->window->options;
 	options_set_string(oo, "@ai_state", 0, "working");
 	window_ai_state_changed(oo, s, wl->window, NULL, "working", 1);
