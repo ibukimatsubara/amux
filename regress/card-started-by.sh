@@ -7,7 +7,9 @@
 # it after amux restarts. A conversation started on the board shows nothing.
 # A PR card shows who started its linked Issue's conversation, as m lists it,
 # and of two conversations recorded in the same second the later one counts.
-# The home shows it on the cards it gathers too.
+# The home shows it on the cards it gathers too. A name gets the colour
+# settings.json gives it, or else one for its kind (an agent, a card, a
+# schedule, the CLI), never the colour of 作業中.
 
 PATH=/bin:/usr/bin
 TERM=screen
@@ -36,7 +38,8 @@ AMUX_GITHUB_SOCKET=$DIR/github.sock
 export TMUX_TMPDIR HOME AMUX_GITHUB_SOCKET
 CONF=$HOME/.config/amux
 mkdir -p "$CONF" "$HOME/proj" "$DIR/bin"
-printf '{"language":"ja","card_icons":"none"}\n' >"$CONF/settings.json"
+printf '{"language":"ja","card_icons":"none","started_by_colors":{"Grok Bot":"colour200"}}\n' \
+    >"$CONF/settings.json"
 SOCKET=$DIR/amux-$(id -u)/todo.sock
 AMUX="$TEST_TMUX -Lstartedby -f/dev/null"
 OUTER="$TEST_TMUX -Lstartedby-outer -f/dev/null"
@@ -139,6 +142,41 @@ shows_by()
 	card_status "$1" | grep -q "by $2"
 }
 
+# The foreground colour, as SGR parameters, that TEXT is drawn in after "by "
+# on the board, or after the start of the row for "作業中".
+colour_of()
+{
+	$OUTER capture-pane -ept outer | python3 -c '
+import re, sys
+text = sys.argv[1]
+sgr = r"(?:\x1b\[[0-9;]*m)*"
+pat = re.compile((r"by " + sgr if text != "作業中" else "") + re.escape(text))
+for line in sys.stdin:
+    m = pat.search(line)
+    if not m:
+        continue
+    fg = "39"
+    for params in re.findall(r"\x1b\[([0-9;]*)m", line[:m.end() - len(text)]):
+        parts = params.split(";") if params else ["0"]
+        i = 0
+        while i < len(parts):
+            p = parts[i]
+            if p in ("38", "48") and i + 1 < len(parts):
+                n = 5 if parts[i + 1] == "2" else 3
+                if p == "38":
+                    fg = ";".join(parts[i:i + n])
+                i += n
+                continue
+            if p in ("0", "39"):
+                fg = "39"
+            elif p.isdigit() and (30 <= int(p) <= 37 or 90 <= int(p) <= 97):
+                fg = p
+            i += 1
+    print(fg)
+    break
+' "$1"
+}
+
 # Claude Code's UserPromptSubmit hook, run in the conversation's window: it
 # records the conversation with amux-todo.
 prompt_hook()
@@ -170,11 +208,13 @@ cards()
 	mv "$DIR/event.json.new" "$DIR/event.json"
 }
 
+# The board's colours come through as they are: RGB in a 256 colour terminal.
 attach()
 {
 	$OUTER kill-server 2>/dev/null
-	$OUTER new-session -d -s outer -x 170 -y 40 "$AMUX attach -t proj" ||
-		exit 1
+	$AMUX set -as terminal-features ',tmux-256color:RGB' || exit 1
+	$OUTER new-session -d -s outer -x 170 -y 40 \
+	    "TERM=tmux-256color $AMUX attach -t proj" || exit 1
 	$OUTER set -g status off || exit 1
 	wait_for 'screen | grep -q "TODO .*実装"' "the board is not shown"
 }
@@ -286,6 +326,21 @@ printf 'cli task\n' | $AMUX session start --project proj \
 	fail "session start without a name failed"
 wait_for 'shows_by task-board CLI' "a conversation started from the CLI does not show by CLI"
 
+WORKING=$(colour_of 作業中)
+[ -n "$WORKING" ] || fail "no 作業中 on the board"
+AGENT=$(colour_of Muse)
+[ "$AGENT" != "$WORKING" ] || fail "an agent's name is the colour of 作業中: $AGENT"
+[ "$(colour_of test-client)" = "$AGENT" ] ||
+	fail "two agents' names are not the same colour: $AGENT, $(colour_of test-client)"
+[ "$(colour_of 'Grok Bot')" = "38;5;200" ] ||
+	fail "Grok Bot is not in the colour settings.json gives it: $(colour_of 'Grok Bot')"
+CARD=$(colour_of "#$MUSE")
+[ "$CARD" != "$WORKING" ] && [ "$CARD" != "$AGENT" ] ||
+	fail "a card's number is not a colour of its own: $CARD"
+# The default theme's dim text.
+[ "$(colour_of CLI)" = "38;2;125;133;144" ] ||
+	fail "CLI is not dim: $(colour_of CLI)"
+
 [ "$(cat "$HOME/by-$($AMUX display -p -t "$MW" '#{pane_pid}')")" = Muse ] ||
 	fail "Claude Code was not told who started it"
 prompt_hook "$MW" "muse task"
@@ -371,5 +426,11 @@ EOF
 $AMUX reload-settings 2>/dev/null
 wait_for '$AMUX list-windows -t proj -F "#{@started_by}" | grep -qx schedule:nightly' \
     "a schedule's conversation does not say by schedule:nightly"
+wait_for '[ -n "$(colour_of schedule:)" ]' "the board does not show by schedule:nightly"
+SCHEDULE=$(colour_of schedule:)
+for c in "$WORKING" "$AGENT" "$CARD" "38;2;125;133;144"; do
+	[ "$SCHEDULE" != "$c" ] ||
+		fail "a schedule's name is not a colour of its own: $SCHEDULE"
+done
 
 exit 0
