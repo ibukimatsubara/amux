@@ -2964,10 +2964,23 @@ static void
 input_card_conversation(struct window_pane *wp, const char *conversation)
 {
 	struct options	*oo;
+	const char	*value, *errstr;
+	u_int		 pane;
 
 	if (wp->window == NULL ||
 	    options_get_only(wp->window->options, "@card_agent") == NULL ||
-	    options_get_only(wp->window->options, "@card_shell") != NULL)
+	    options_get_only(wp->window->options, "@card_shell") != NULL ||
+	    options_get_only(wp->window->options, "@card_ssh") == NULL)
+		return;
+	/*
+	 * Only the pane the agent was started in speaks for the conversation;
+	 * another pane in the window may print anything.
+	 */
+	if (options_get_only(wp->window->options, "@card_pane") == NULL)
+		return;
+	value = options_get_string(wp->window->options, "@card_pane");
+	pane = strtonum(value, 0, UINT_MAX, &errstr);
+	if (errstr != NULL || pane != wp->id)
 		return;
 	if (!input_conversation_valid(conversation))
 		return;

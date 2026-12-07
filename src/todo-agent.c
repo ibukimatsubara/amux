@@ -1743,10 +1743,13 @@ todo_ssh_command(const char *dir, struct environ *env, char **argv, u_int argc,
 	else
 		cd_dir = NULL;
 	if (cd_dir != NULL && *cd_dir != '\0') {
-		/* A relative folder starting with - is not an option of cd. */
+		/*
+		 * A relative folder must be read as one under the home there,
+		 * not as an option of cd nor through that machine's CDPATH.
+		 */
 		quoted = todo_ssh_quote(cd_dir);
 		evbuffer_add_printf(script, "cd %s%s || exit 1\n",
-		    *cd_dir == '-' ? "./" : "", quoted);
+		    *cd_dir == '/' ? "" : "./", quoted);
 		free(quoted);
 	}
 
