@@ -281,8 +281,12 @@ todo_agent_resolve(const char *name, const char *model,
 	if (model == NULL || *model == '\0')
 		return (NULL);
 
-	if (agent == TODO_AGENT_DSH_TUI)
-		return (todo_dsh_tui_model_reason(model));
+	if (agent == TODO_AGENT_DSH_TUI) {
+		if ((reason = todo_dsh_tui_model_reason(model)) != NULL)
+			return (reason);
+		*modelp = model;
+		return (NULL);
+	}
 
 	n = todo_agent_models(agent, &models);
 	for (i = 0; i < n; i++) {
@@ -305,9 +309,9 @@ todo_agent_resolve(const char *name, const char *model,
 	if (n == 0) {
 		xasprintf(&reason, "amux has no model list for %s yet; it "
 		    "is read when the server starts and on amux "
-		    "reload-settings, so run that (after Codex has written "
-		    "its cache) or start without --model",
-		    todo_agent_names[agent]);
+		    "reload-settings, so run that%s or start without --model",
+		    todo_agent_names[agent], agent == TODO_AGENT_CODEX ?
+		    " (after Codex has written its cache)" : "");
 	} else {
 		xasprintf(&reason, "%s has no model %s; it offers %s%s",
 		    todo_agent_names[agent], model, list,
@@ -1773,6 +1777,12 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			break;
 		case TODO_AGENT_DSH_TUI:
 			todo_argv_add(&argv, &argc, xstrdup("dsh-tui"));
+			/* The model is DSH's, so open DSH, not /kernel's. */
+			if (model != NULL) {
+				todo_argv_add(&argv, &argc,
+				    xstrdup("--backend"));
+				todo_argv_add(&argv, &argc, xstrdup("dsh"));
+			}
 			if ((extension = todo_dsh_tui_patch()) != NULL) {
 				todo_argv_add(&argv, &argc, xstrdup("--patch"));
 				todo_argv_add(&argv, &argc, extension);
