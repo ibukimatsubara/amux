@@ -181,8 +181,9 @@ todo_cut_tail(const char *text, u_int width)
 }
 
 /*
- * Newest first: at the same second, open windows by age, then recorded
- * conversations by the order amux-todo recorded them in.
+ * Newest first: at the same second, two conversations amux-todo keeps go by
+ * the order it recorded them in, then a window without one comes before a
+ * conversation with no window, and windows go by the newest id.
  */
 static int
 todo_dialog_entry_cmp(const void *a0, const void *b0)
@@ -191,6 +192,8 @@ todo_dialog_entry_cmp(const void *a0, const void *b0)
 
 	if (a->at != b->at)
 		return (a->at > b->at ? -1 : 1);
+	if (a->conv != NULL && b->conv != NULL)
+		return (a->order > b->order ? -1 : (a->order < b->order));
 	if ((a->wl == NULL) != (b->wl == NULL))
 		return (a->wl != NULL ? -1 : 1);
 	if (a->wl != NULL && a->wl->window->id != b->wl->window->id)
@@ -213,9 +216,9 @@ todo_dialog_add_entry(struct todo_dialog_entry **list, u_int *n,
 }
 
 /*
- * A card's conversations, newest first: those amux-todo keeps, a PR's after
- * them its linked Issues', with their windows if open, then open windows
- * without one, such as shells.
+ * A card's conversations, newest first: its own and, for a PR, its linked
+ * Issues', in the order amux-todo recorded them, each with its window if
+ * open, then open windows without one, such as shells.
  */
 static u_int
 todo_dialog_entries(struct session *sp, int64_t project_id,
@@ -245,17 +248,20 @@ todo_dialog_entries(struct session *sp, int64_t project_id,
 		}
 	} else if ((p = todo_find_project(project_id)) != NULL) {
 		TAILQ_FOREACH(tc, &p->conversations, entry) {
-			if (tc->kind == card->kind && tc->number == card->id)
+			if (tc->kind == card->kind && tc->number == card->id) {
 				todo_dialog_add_entry(&list, &n, tc, NULL,
 				    tc->created_at);
-		}
-		for (i = 0; card->kind == TODO_CARD_PR && gc != NULL &&
-		    i < gc->nissues; i++) {
-			TAILQ_FOREACH(tc, &p->conversations, entry) {
-				if (tc->kind == TODO_CARD_ISSUE &&
-				    tc->number == gc->issues[i])
+				continue;
+			}
+			if (card->kind != TODO_CARD_PR || gc == NULL ||
+			    tc->kind != TODO_CARD_ISSUE)
+				continue;
+			for (i = 0; i < gc->nissues; i++) {
+				if (tc->number == gc->issues[i]) {
 					todo_dialog_add_entry(&list, &n, tc,
 					    NULL, tc->created_at);
+					break;
+				}
 			}
 		}
 	}
@@ -285,10 +291,10 @@ todo_dialog_entries(struct session *sp, int64_t project_id,
 }
 
 /*
- * Who started the card's newest conversation, or NULL when no one is named:
- * the first of the card's conversations above, past a shell's window. A
- * recorded conversation names its own starter; an open one still names the
- * window's, and the board names no one.
+ * Who started the card's newest conversation, or NULL when no one is named.
+ * Shell windows are skipped. A conversation amux-todo keeps names the starter
+ * it recorded; a window not recorded yet names the one on its @started_by,
+ * which a window opened from the board does not have.
  */
 const char *
 todo_card_started_by(struct session *s, struct todo_card *card,
