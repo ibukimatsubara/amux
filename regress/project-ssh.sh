@@ -39,7 +39,8 @@ TODO_PID=
 
 # A stand-in for ssh: it records its arguments and the -o options it reads
 # with getopts, as ssh does, and runs the command as sshd would, with the
-# login shell named in remote-shell and $DIR/remote as HOME.
+# login shell named in remote-shell and $DIR/remote as HOME. This machine's
+# XDG_CONFIG_HOME does not cross, so fish reads its config.fish there.
 cat >"$DIR/bin/ssh" <<'EOF'
 #!/bin/sh
 dir=$(cd "$(dirname "$0")/.." && pwd -P)
@@ -51,6 +52,7 @@ eval "command=\${$#}"
 SHELL=$(cat "$dir/remote-shell")
 HOME=$dir/remote
 export SHELL HOME
+unset XDG_CONFIG_HOME
 cd "$HOME" || exit 1
 exec "$SHELL" -c "$command"
 EOF
