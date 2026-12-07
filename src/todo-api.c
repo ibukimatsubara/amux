@@ -1092,7 +1092,7 @@ todo_api_session_start(struct cmdq_item *item, struct api_call *call)
 		api_error(item, call, "unexpected", "could not start %s", about);
 		return;
 	}
-	/* Show it working now; the agent's hooks take over from here. */
+	/* Show it working now; the agent reports its own state from here. */
 	oo = wl->window->options;
 	options_set_string(oo, "@ai_state", 0, "working");
 	window_ai_state_changed(oo, s, wl->window, NULL, "working", 1);

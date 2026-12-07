@@ -52,6 +52,7 @@ static void	todo_agy_hooks(struct client *);
 static char	*todo_agy_session_start(const char *);
 static void	todo_agy_hook_add(struct json_node *);
 static char	*todo_pi_extension(void);
+static char	*todo_dsh_tui_model_reason(const char *);
 static char	*todo_dsh_tui_patch(void);
 static int	todo_write_if_changed(const char *, const char *);
 static char *
@@ -215,23 +216,52 @@ todo_agent_model_name(enum todo_agent agent, const char *id)
 	return (NULL);
 }
 
-/*
- * The agent and model a conversation starts with: what --agent and --model
- * name, or Claude Code on its own model. Either may be NULL or empty. The
- * model is NULL when the agent starts on its own. Returns why they cannot
- * start, or NULL.
- */
+/* Why dsh-tui cannot start with model, or NULL when it can. */
+static char *
+todo_dsh_tui_model_reason(const char *model)
+{
+	const char		*home, *provider, *chosen;
+	struct json_node	*root;
+	char			*path, *input, *reason, *on;
+	int			 matched;
+
+	home = find_home();
+	path = NULL;
+	if (home != NULL)
+		xasprintf(&path, "%s/.dsh-tui/model.json", home);
+	input = (path == NULL) ? NULL : todo_read_file(path);
+	free(path);
+	root = (input == NULL) ? NULL : json_parse_extended(input, NULL);
+	free(input);
+	if (root == NULL ||
+	    json_find_string(root, "provider", &provider, NULL) != 0 ||
+	    json_find_string(root, "model", &chosen, NULL) != 0 ||
+	    *provider == '\0' || *chosen == '\0') {
+		if (root != NULL)
+			json_destroy_node(root);
+		return (xstrdup("amux could not read which model "
+		    "dsh-tui's /model picked, so start without --model"));
+	}
+	xasprintf(&on, "%s/%s", provider, chosen);
+	matched = (strcmp(model, chosen) == 0 || strcmp(model, on) == 0);
+	if (!matched) {
+		xasprintf(&reason, "dsh-tui is on %s, set by its own "
+		    "/model, and a conversation cannot change it; start "
+		    "without --model or with %s", on, on);
+	}
+	free(on);
+	json_destroy_node(root);
+	return (matched ? NULL : reason);
+}
+
 char *
 todo_agent_resolve(const char *name, const char *model,
     enum todo_agent *agentp, const char **modelp)
 {
-	const char		*home, *provider, *chosen;
-	struct json_node	*root;
 	struct todo_model	*models;
-	char			*path, *input, *reason, *on, *list, *next;
+	char			*reason, *list, *next;
 	enum todo_agent		 agent;
 	u_int			 i, n;
-	int			 matched;
 
 	if (name == NULL || *name == '\0')
 		agent = TODO_AGENT_CLAUDE;
@@ -251,41 +281,8 @@ todo_agent_resolve(const char *name, const char *model,
 	if (model == NULL || *model == '\0')
 		return (NULL);
 
-	if (agent == TODO_AGENT_DSH_TUI) {
-		home = find_home();
-		path = NULL;
-		if (home != NULL)
-			xasprintf(&path, "%s/.dsh-tui/model.json", home);
-		input = (path == NULL) ? NULL : todo_read_file(path);
-		free(path);
-		root = (input == NULL) ? NULL :
-		    json_parse_extended(input, NULL);
-		free(input);
-		if (root == NULL) {
-			return (xstrdup("amux could not read which model "
-			    "dsh-tui's /model picked, so start without --model"));
-		}
-		if (json_find_string(root, "provider", &provider, NULL) != 0 ||
-		    json_find_string(root, "model", &chosen, NULL) != 0 ||
-		    *provider == '\0' || *chosen == '\0') {
-			json_destroy_node(root);
-			return (xstrdup("amux could not read which model "
-			    "dsh-tui's /model picked, so start without --model"));
-		}
-		xasprintf(&on, "%s/%s", provider, chosen);
-		matched = (strcmp(model, chosen) == 0 ||
-		    strcmp(model, on) == 0);
-		if (!matched) {
-			xasprintf(&reason, "dsh-tui is on %s, set by its own "
-			    "/model, and a conversation cannot change it; start "
-			    "without --model or with %s", on, on);
-		}
-		free(on);
-		json_destroy_node(root);
-		if (!matched)
-			return (reason);
-		return (NULL);
-	}
+	if (agent == TODO_AGENT_DSH_TUI)
+		return (todo_dsh_tui_model_reason(model));
 
 	n = todo_agent_models(agent, &models);
 	for (i = 0; i < n; i++) {
@@ -307,8 +304,10 @@ todo_agent_resolve(const char *name, const char *model,
 	}
 	if (n == 0) {
 		xasprintf(&reason, "amux has no model list for %s yet; it "
-		    "is read at startup, so retry later or start without "
-		    "--model", todo_agent_names[agent]);
+		    "is read when the server starts and on amux "
+		    "reload-settings, so run that (after Codex has written "
+		    "its cache) or start without --model",
+		    todo_agent_names[agent]);
 	} else {
 		xasprintf(&reason, "%s has no model %s; it offers %s%s",
 		    todo_agent_names[agent], model, list,

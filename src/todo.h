@@ -433,8 +433,9 @@ void	todo_agent_models_free(struct todo_model *);
 const char *todo_agent_model_name(enum todo_agent, const char *);
 
 /*
- * The agent and model a conversation starts with; the model is NULL when the
- * agent starts on its own. Returns why they cannot start, or NULL.
+ * The agent and model a conversation starts with. The caller frees the
+ * returned reason, which is NULL when they can start. *modelp is NULL when
+ * the agent starts on its own, otherwise the given model string, not a copy.
  */
 char	*todo_agent_resolve(const char *, const char *, enum todo_agent *,
 	    const char **);
