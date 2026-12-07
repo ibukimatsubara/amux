@@ -1082,6 +1082,46 @@ fn subscriber_gets_conversations_then_changes() {
     assert_eq!(ev["conversations"].as_array().unwrap().len(), 2, "{ev}");
 }
 
+// The board shows who started a card's newest conversation, and two recorded
+// in the same second share created_at: amux tells them apart by the order of
+// the list, so it is the order they were recorded in, not their ids'.
+#[test]
+fn conversations_come_in_the_order_they_were_recorded() {
+    let env = Env::new("convorder");
+    let ids = |list: &Value| -> Vec<String> {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["session_id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let recorded = vec![S3.to_string(), S1.to_string(), S2.to_string()];
+    {
+        let mut server = env.start();
+        let mut c = server.connect();
+        for id in [S3, S1] {
+            let r = c.call(json!({"op": "add_conversation", "project_id": 1, "kind": "todo", "number": 4, "session_id": id}));
+            assert_eq!(r["ok"], true, "{r}");
+        }
+        let mut sub = server.connect();
+        sub.send(&json!({"op": "subscribe"}));
+        let ev = recv_conversations(&mut sub);
+        assert_eq!(ids(&ev["conversations"]), recorded[..2], "{ev}");
+
+        let r = c.call(json!({"op": "add_conversation", "project_id": 1, "kind": "todo", "number": 4, "session_id": S2}));
+        assert_eq!(r["ok"], true, "{r}");
+        let ev = recv_conversations(&mut sub);
+        assert_eq!(ids(&ev["conversations"]), recorded, "{ev}");
+        let l = c.call(json!({"op": "list_conversations", "project_id": 1}));
+        assert_eq!(ids(&l["conversations"]), recorded, "{l}");
+        thread::sleep(Duration::from_millis(300));
+        server.kill();
+    }
+    let server = env.start();
+    let l = server.connect().call(json!({"op": "list_conversations", "project_id": 1}));
+    assert_eq!(ids(&l["conversations"]), recorded, "after a restart: {l}");
+}
+
 fn project_names(list: &Value) -> Vec<String> {
     list["projects"]
         .as_array()

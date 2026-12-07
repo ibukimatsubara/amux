@@ -5,6 +5,8 @@
 # card N's window, the MCP client's name, and "by schedule:NAME" from a
 # schedule. amux-todo keeps it with the conversation, so the card still shows
 # it after amux restarts. A conversation started on the board shows nothing.
+# A PR card shows who started its linked Issue's conversation, as m lists it,
+# and of two conversations recorded in the same second the later one counts.
 
 PATH=/bin:/usr/bin
 TERM=screen
@@ -37,6 +39,7 @@ printf '{"language":"ja","card_icons":"none"}\n' >"$CONF/settings.json"
 SOCKET=$DIR/amux-$(id -u)/todo.sock
 AMUX="$TEST_TMUX -Lstartedby -f/dev/null"
 OUTER="$TEST_TMUX -Lstartedby-outer -f/dev/null"
+FAKE_PID=
 
 # A stand-in for Claude Code: it records its arguments and who amux says
 # started it, by its own pid.
@@ -65,6 +68,7 @@ cleanup()
 {
 	$OUTER kill-server 2>/dev/null
 	$AMUX kill-server 2>/dev/null
+	[ -n "$FAKE_PID" ] && kill "$FAKE_PID" 2>/dev/null
 	rm -rf "$DIR"
 }
 trap cleanup 0 1 15
@@ -103,10 +107,29 @@ print([t["id"] for t in json.load(sys.stdin)["items"] if t["title"] == sys.argv[
 ' "$1"
 }
 
-# The row under a card's title: its state and who started it.
+# The row under a card's title, in the card's column only: its state and who
+# started it.
 card_status()
 {
-	screen | grep -A1 -E -- "[-○✓] $1 " | tail -1
+	screen | python3 -c '
+import sys, unicodedata
+def width(s):
+    return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in s)
+def cut(s, start, end):
+    out, col = "", 0
+    for c in s:
+        if start <= col < end:
+            out += c
+        col += width(c)
+    return out
+lines = sys.stdin.read().split("\n")
+for i, line in enumerate(lines[:-1]):
+    k = line.find(" " + sys.argv[1] + " ")
+    if k != -1:
+        col = width(line[:k])
+        print(cut(lines[i + 1], col - 2, col + 30))
+        break
+' "$1"
 }
 
 shows_by()
@@ -129,6 +152,22 @@ prompt_hook()
 		fail "recording the conversation in $w failed"
 }
 
+# The same hook run by a conversation that has no window here: record KIND
+# NUMBER SESSION_ID STARTED_BY.
+record()
+{
+	printf '{"session_id":"%s","prompt":"p"}' "$3" |
+	    AMUX_STARTED_BY=$4 amux-todo conversation-title 1 "$1" "$2" claude ||
+		fail "recording conversation $3 failed"
+}
+
+cards()
+{
+	printf '{"event":"cards","project":"1","banner":null,"cards":[%s]}\n' \
+	    "$1" >"$DIR/event.json.new"
+	mv "$DIR/event.json.new" "$DIR/event.json"
+}
+
 attach()
 {
 	$OUTER kill-server 2>/dev/null
@@ -138,15 +177,58 @@ attach()
 	wait_for 'screen | grep -q "TODO .*実装"' "the board is not shown"
 }
 
+cat >"$DIR/fake-github.py" <<'EOF'
+import os, socket, sys, threading, time
+path, event = sys.argv[1:3]
+srv = socket.socket(socket.AF_UNIX)
+srv.bind(path)
+srv.listen()
+def serve(conn):
+    f = conn.makefile("rwb", buffering=0)
+    try:
+        for line in f:
+            if b'"subscribe"' in line:
+                threading.Thread(target=push, args=(f,), daemon=True).start()
+            else:
+                f.write(b'{"ok":true}\n')
+    except OSError:
+        pass
+def push(f):
+    last = None
+    while True:
+        try:
+            st = os.stat(event).st_mtime_ns
+            if st != last:
+                last = st
+                f.write(open(event, "rb").read().replace(b"\n", b"") + b"\n")
+        except OSError:
+            return
+        time.sleep(0.05)
+while True:
+    c, _ = srv.accept()
+    threading.Thread(target=serve, args=(c,), daemon=True).start()
+EOF
+cards '{"number":10,"kind":"issue","title":"issue-ten","column":"implementation","issues":[],"pending":null,"failed":null}'
+python3 "$DIR/fake-github.py" "$AMUX_GITHUB_SOCKET" "$DIR/event.json" &
+FAKE_PID=$!
+wait_for '[ -S "$AMUX_GITHUB_SOCKET" ]' "the GitHub stand-in did not start"
+
 $AMUX new-session -d -s main -x 170 -y 40 "exec sleep 100" || exit 1
+$AMUX set -g status-interval 0 || exit 1
 $AMUX project add "$HOME/proj" || fail "project add failed"
 wait_for '$AMUX has-session -t proj 2>/dev/null' "no proj session"
-for t in muse grok child mcp board; do
+for t in muse grok child mcp board late tie; do
 	amux-todo add 1 "task-$t" >/dev/null || fail "adding task-$t failed"
 done
-wait_for '$AMUX todo list --json | grep -q task-board' "the todos did not arrive"
+wait_for '$AMUX todo list --json | grep -q task-tie' "the todos did not arrive"
 MUSE=$(todo_id task-muse)
 attach
+
+# A conversation recorded by a window elsewhere shows on its card as soon as
+# amux-todo has it, on a board where nothing else is moving.
+record todo "$(todo_id task-late)" 00000000-0000-4000-8000-0000000000c1 Muse
+wait_for 'shows_by task-late Muse' \
+    "the card does not show who started a conversation amux-todo just recorded"
 
 MW=$(printf 'muse task\n' | $AMUX session start --project proj \
     --about "todo:$MUSE" --by Muse --message-stdin --json | json id) ||
@@ -194,17 +276,51 @@ wait_for 'shows_by task-board CLI' "a conversation started from the CLI does not
 	fail "Claude Code was not told who started it"
 prompt_hook "$MW" "muse task"
 prompt_hook "$GW" "grok task"
+
+# Two conversations recorded in the same second: the later one is the newest,
+# whatever their ids.
+python3 -c 'import time; time.sleep(1 - time.time() % 1)'
+record todo "$(todo_id task-tie)" 00000000-0000-4000-8000-0000000000d1 "Grok Bot"
+record todo "$(todo_id task-tie)" ffffffff-ffff-4fff-bfff-ffffffffffd2 Muse
+wait_for 'shows_by task-tie Muse' \
+    "of two conversations recorded in the same second, the card shows the earlier"
+
+# A PR takes over its linked Issue's conversations: with no window open, its
+# card still shows who started the Issue's.
+record issue 10 00000000-0000-4000-8000-0000000000e1 Muse
+cards '{"number":20,"kind":"pr","title":"pr-twenty","column":"review","issues":[10],"pending":null,"failed":null}'
+wait_for 'screen | grep -q pr-twenty' "the PR is not on the board"
+wait_for 'shows_by pr-twenty Muse' \
+    "the PR card does not show who started its linked Issue's conversation"
+
 sleep 2
-# The outer server shares amux-todo too; it goes first.
+# The outer server shares amux-todo too; it goes first. The new server is
+# started from a conversation Muse started, so its environment names Muse.
 $OUTER kill-server
 $AMUX kill-server
 wait_for '! todo_running' "amux-todo did not stop with the amux server"
-$AMUX new-session -d -s main -x 170 -y 40 "exec sleep 100" || exit 1
+AMUX_STARTED_BY=Muse $AMUX new-session -d -s main -x 170 -y 40 \
+    "exec sleep 100" || exit 1
+$AMUX set -g status-interval 0 || exit 1
 wait_for '$AMUX has-session -t proj 2>/dev/null' "no proj session after the restart"
 attach
 wait_for 'shows_by task-muse Muse' "the card forgot by Muse after amux restarted"
 wait_for 'shows_by task-grok "Grok Bot"' \
     "the card forgot by Grok Bot after amux restarted"
+wait_for 'shows_by task-tie Muse' \
+    "after amux restarted, the card shows the earlier of two conversations recorded in the same second"
+wait_for 'shows_by pr-twenty Muse' \
+    "the PR card forgot who started its linked Issue's conversation after amux restarted"
+
+# The conversations amux opens again on its own name no one, even though the
+# server's environment names Muse.
+RW=$($AMUX list-windows -t proj -F '#{@card_id} #{window_id}' |
+    awk -v id="$(todo_id task-board)" '$1 == id { print $2 }' | tail -1)
+[ -n "$RW" ] || fail "the CLI's conversation did not open again"
+RP=$($AMUX display -p -t "$RW" '#{pane_pid}')
+wait_for '[ -f "$HOME/by-$RP" ]' "Claude Code did not start again"
+[ -z "$(cat "$HOME/by-$RP")" ] ||
+	fail "a conversation amux opened on its own was told $(cat "$HOME/by-$RP") started it"
 
 # A conversation started on the board later is the card's newest: it names no
 # one, so the card shows no one, even before its first prompt is recorded.
