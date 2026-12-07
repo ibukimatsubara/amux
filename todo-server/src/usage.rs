@@ -1,6 +1,7 @@
 // Copyright (c) 2026 MIBUKI
 // SPDX-License-Identifier: MIT
 
+use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::env;
@@ -8,7 +9,9 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -184,7 +187,12 @@ fn claude_window(limits: &Value, key: &str, minutes: i64) -> Option<Window> {
 
 pub fn read(previous: &[Service]) -> Vec<Service> {
     let mut services = Vec::new();
-    for (name, reading) in [("codex", read_codex()), ("claude", read_claude())] {
+    for (name, reading) in [
+        ("codex", read_codex()),
+        ("claude", read_claude()),
+        ("agy", read_agy()),
+        ("opencode", read_opencode_go()),
+    ] {
         let service = match reading {
             Reading::Absent => continue,
             Reading::Windows(windows) => Service {
@@ -391,4 +399,331 @@ fn read_claude() -> Reading {
         return Reading::Failed;
     }
     Reading::Windows(saved.windows)
+}
+
+fn read_agy() -> Reading {
+    let dir = env::temp_dir().join(format!("amux-agy-{}", std::process::id()));
+    // A folder of its own, so agy reads no project settings from it.
+    let _ = fs::remove_dir_all(&dir);
+    if fs::create_dir(&dir).is_err() {
+        return Reading::Failed;
+    }
+    let mut child = match Command::new("agy")
+        .args(["-p", "/usage", "--output-format", "json"])
+        .current_dir(&dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(err) => {
+            let _ = fs::remove_dir_all(&dir);
+            if err.kind() == io::ErrorKind::NotFound {
+                return Reading::Absent;
+            }
+            return Reading::Failed;
+        }
+    };
+    let reading = agy_reading(&mut child);
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_dir_all(&dir);
+    reading
+}
+
+fn agy_reading(child: &mut Child) -> Reading {
+    let Some(output) = child.stdout.take() else {
+        return Reading::Failed;
+    };
+    let Some(errors) = child.stderr.take() else {
+        return Reading::Failed;
+    };
+    // An agy that is not signed in waits a minute for a sign-in on stderr.
+    let login = Arc::new(AtomicBool::new(false));
+    let login_seen = Arc::clone(&login);
+    let pid = child.id();
+    thread::spawn(move || {
+        for line in BufReader::new(errors).lines() {
+            let Ok(line) = line else { break };
+            if line.contains("Authentication required") {
+                login_seen.store(true, Ordering::SeqCst);
+                unsafe {
+                    libc::kill(pid as libc::pid_t, libc::SIGKILL);
+                }
+                break;
+            }
+        }
+    });
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut body = Vec::new();
+        let _ = BufReader::new(output).read_to_end(&mut body);
+        let _ = tx.send(body);
+    });
+    let Ok(body) = rx.recv_timeout(Duration::from_secs(30)) else {
+        return Reading::Failed;
+    };
+    if login.load(Ordering::SeqCst) {
+        return Reading::Absent;
+    }
+    match agy_windows(&body) {
+        Some(windows) => Reading::Windows(windows),
+        None => Reading::Failed,
+    }
+}
+
+fn agy_windows(body: &[u8]) -> Option<Vec<Window>> {
+    let value: Value = serde_json::from_slice(body).ok()?;
+    if value.get("status").and_then(Value::as_str) != Some("SUCCESS") {
+        return None;
+    }
+    let groups = value.pointer("/command/data/groups")?.as_array()?;
+    let mut windows = Vec::new();
+    for (name, minutes) in [("5h", 300), ("weekly", 10080)] {
+        let mut best = None;
+        for group in groups {
+            let Some(buckets) = group.get("buckets").and_then(Value::as_array) else {
+                continue;
+            };
+            for bucket in buckets {
+                if bucket.get("window").and_then(Value::as_str) != Some(name) {
+                    continue;
+                }
+                let Some(remaining) = bucket
+                    .get("remaining_fraction")
+                    .and_then(Value::as_f64)
+                    .filter(|remaining| remaining.is_finite())
+                else {
+                    continue;
+                };
+                let resets_at = reset_seconds(bucket.get("reset_time"));
+                if best.is_none_or(|(best_remaining, _)| remaining < best_remaining) {
+                    best = Some((remaining, resets_at));
+                }
+            }
+        }
+        if let Some((remaining, resets_at)) = best {
+            windows.push(Window {
+                minutes,
+                used: ((1.0 - remaining) * 100.0).round() as i64,
+                resets_at,
+            });
+        }
+    }
+    (!windows.is_empty()).then_some(windows)
+}
+
+fn opencode_db_path() -> Option<PathBuf> {
+    if let Some(dir) = env::var_os("XDG_DATA_HOME").filter(|dir| !dir.is_empty()) {
+        return Some(PathBuf::from(dir).join("opencode/opencode.db"));
+    }
+    home().map(|home| home.join(".local/share/opencode/opencode.db"))
+}
+
+fn opencode_has_credential_table(db: &Connection) -> Result<bool, ()> {
+    let mut statement = db
+        .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'credential'")
+        .map_err(|_| ())?;
+    let mut rows = statement.query([]).map_err(|_| ())?;
+    Ok(rows.next().map_err(|_| ())?.is_some())
+}
+
+fn opencode_auth() -> Result<Option<(String, Option<String>)>, ()> {
+    let Some(path) = opencode_db_path() else {
+        return Ok(None);
+    };
+    if !path.try_exists().map_err(|_| ())? {
+        return Ok(None);
+    }
+    let db = match Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY) {
+        Ok(db) => db,
+        Err(_) => return Err(()),
+    };
+    let Ok(mut statement) =
+        db.prepare("SELECT integration_id, value FROM credential WHERE active = 1")
+    else {
+        return if opencode_has_credential_table(&db)? {
+            Err(())
+        } else {
+            Ok(None)
+        };
+    };
+    let Ok(rows) = statement.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    }) else {
+        return Err(());
+    };
+    let mut go_key = None;
+    let mut oauth = None;
+    for row in rows {
+        let Ok((integration, value)) = row else {
+            return Err(());
+        };
+        let Ok(value) = serde_json::from_str::<Value>(&value) else {
+            continue;
+        };
+        if integration == "opencode-go" {
+            if go_key.is_none() {
+                go_key = value
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .filter(|key| !key.is_empty())
+                    .map(str::to_string);
+            }
+        } else if integration == "opencode" && oauth.is_none() {
+            if value.get("type").and_then(Value::as_str) != Some("oauth") {
+                continue;
+            }
+            let Some(access) = value
+                .get("access")
+                .and_then(Value::as_str)
+                .filter(|access| !access.is_empty())
+            else {
+                continue;
+            };
+            let org = value
+                .pointer("/metadata/orgID")
+                .and_then(Value::as_str)
+                .filter(|org| !org.is_empty())
+                .map(str::to_string);
+            oauth = Some((access.to_string(), org));
+        }
+    }
+    Ok(go_key.map(|key| (key, None)).or(oauth))
+}
+
+fn read_opencode_go() -> Reading {
+    let (key, org) = match opencode_auth() {
+        Ok(Some(auth)) => auth,
+        Ok(None) => return Reading::Absent,
+        Err(()) => return Reading::Failed,
+    };
+    let mut child = match Command::new("curl")
+        .args([
+            "--disable",
+            "--silent",
+            "--show-error",
+            "--max-time",
+            "20",
+            "--header",
+            "@-",
+            "--write-out",
+            "\n%{http_code}",
+            "https://opencode.ai/zen/go/v1/usage",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Reading::Absent,
+        Err(_) => return Reading::Failed,
+    };
+    let Some(mut stdin) = child.stdin.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Reading::Failed;
+    };
+    let mut headers = format!("Authorization: Bearer {key}\n");
+    if let Some(org) = org {
+        headers.push_str(&format!("X-OpenCode-Org-Id: {org}\n"));
+    }
+    headers.push_str("Accept: application/json\n");
+    if stdin.write_all(headers.as_bytes()).is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Reading::Failed;
+    }
+    drop(stdin);
+    let Ok(output) = child.wait_with_output() else {
+        return Reading::Failed;
+    };
+    if !output.status.success() {
+        return Reading::Failed;
+    }
+    opencode_reading(&output.stdout)
+}
+
+fn opencode_reading(stdout: &[u8]) -> Reading {
+    let Some((body, status)) = http_status(stdout) else {
+        return Reading::Failed;
+    };
+    match status {
+        200 => match opencode_windows(body) {
+            Some(windows) => Reading::Windows(windows),
+            None => Reading::Failed,
+        },
+        403 => Reading::Absent,
+        _ => Reading::Failed,
+    }
+}
+
+fn http_status(stdout: &[u8]) -> Option<(&[u8], u16)> {
+    let text = std::str::from_utf8(stdout).ok()?;
+    let index = text.rfind('\n')?;
+    let status = text[index + 1..].trim().parse().ok()?;
+    Some((&stdout[..index], status))
+}
+
+fn opencode_windows(body: &[u8]) -> Option<Vec<Window>> {
+    let value: Value = serde_json::from_slice(body).ok()?;
+    let usage = value.get("usage")?;
+    let mut windows = Vec::new();
+    for (name, minutes) in [("rolling", 300), ("weekly", 10080), ("monthly", 43200)] {
+        let Some(window) = usage.get(name) else {
+            continue;
+        };
+        let used = if window.get("status").and_then(Value::as_str) == Some("rate-limited") {
+            100
+        } else {
+            let Some(percent) = window
+                .get("percent")
+                .and_then(Value::as_f64)
+                .filter(|percent| percent.is_finite() && (0.0..=100.0).contains(percent))
+            else {
+                continue;
+            };
+            percent.round() as i64
+        };
+        windows.push(Window {
+            minutes,
+            used,
+            resets_at: reset_seconds(window.get("resetsAt")),
+        });
+    }
+    (!windows.is_empty()).then_some(windows)
+}
+
+fn reset_seconds(value: Option<&Value>) -> i64 {
+    value
+        .and_then(Value::as_str)
+        .and_then(unix_seconds)
+        .filter(|seconds| *seconds > 0)
+        .unwrap_or(0)
+}
+
+// Both APIs give UTC times such as 2026-12-13T06:04:25Z or
+// 2026-12-07T00:00:00.000Z; anything else has no reset time.
+fn unix_seconds(text: &str) -> Option<i64> {
+    if !text.ends_with('Z') {
+        return None;
+    }
+    let number = |start: usize, len: usize| -> Option<i64> {
+        text.get(start..start + len)?.parse().ok()
+    };
+    let days = days_from_civil(number(0, 4)?, number(5, 2)?, number(8, 2)?);
+    Some(days * 86400 + number(11, 2)? * 3600 + number(14, 2)? * 60 + number(17, 2)?)
+}
+
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = year - if month <= 2 { 1 } else { 0 };
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let year_of_era = year - era * 400;
+    let month_of_year = (month + 9) % 12;
+    let day_of_year = (153 * month_of_year + 2) / 5 + day - 1;
+    let day_of_era =
+        year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146097 + day_of_era - 719468
 }

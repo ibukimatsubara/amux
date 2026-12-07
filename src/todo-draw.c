@@ -1419,7 +1419,7 @@ todo_mode_status(struct client *c)
 		free(usage);
 		return (left);
 	}
-	xasprintf(&out, "%s#[align=right]%s", left, usage);
+	xasprintf(&out, "%s#[default]#[align=right]%s", left, usage);
 	free(left);
 	free(usage);
 	return (out);
