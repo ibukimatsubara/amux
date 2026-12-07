@@ -349,7 +349,8 @@ started "$HOME/args-" "claude opus" 'a[a.index("--model") + 1] == "opus"' ||
 	fail "Claude Code was not given the model"
 
 # dsh-tui takes no model on its command line and runs on the one its own /model
-# saved, so --model is accepted only when it names that one.
+# saved, so --model is accepted only when it names that one. That model is the
+# DSH backend's, so dsh-tui is told to open DSH, not a backend /kernel kept.
 for m in deepseek-v4.1-flash deepseek-official/deepseek-v4.1-flash; do
 	printf 'widget %s\n' "$m" | $AMUX session start --project proj \
 	    --about issue:7 --agent dsh-tui --model "$m" --message-stdin \
@@ -362,7 +363,17 @@ for m in deepseek-v4.1-flash deepseek-official/deepseek-v4.1-flash; do
 	started "$HOME/dsh-tui-args-" "widget $m" \
 	    '"--model" not in a and "-m" not in a' ||
 		fail "dsh-tui was given a model on its command line"
+	started "$HOME/dsh-tui-args-" "widget $m" \
+	    'a[a.index("--backend") + 1] == "dsh"' ||
+		fail "dsh-tui was not told to open the DSH backend for $m"
 done
+printf 'widget default\n' | $AMUX session start --project proj --about issue:7 \
+    --agent dsh-tui --message-stdin --json | check "d['agent'] == 'dsh-tui'" ||
+	fail "session start with --agent dsh-tui alone failed"
+wait_for 'started "$HOME/dsh-tui-args-" "widget default" True' \
+    "dsh-tui was not started without a model"
+started "$HOME/dsh-tui-args-" "widget default" '"--backend" not in a' ||
+	fail "dsh-tui without --model did not keep its own backend"
 
 # A combination that would start another model fails with the reason, and
 # starts nothing.
@@ -387,8 +398,9 @@ check "'claude' in d['reason']" <"$DIR/err.json" ||
 	fail "a --model without --agent does not say it is Claude Code's"
 bad_start --agent nope
 bad_start --agent pi --model prov/m
-check "'reload-settings' in d['reason']" <"$DIR/err.json" ||
-	fail "an empty model list does not say how to read it again"
+check "'reload-settings' in d['reason'] and 'Codex' not in d['reason']" \
+    <"$DIR/err.json" ||
+	fail "an empty Pi model list does not say how to read it again"
 mv "$HOME/.dsh-tui/model.json" "$HOME/.dsh-tui/model.json.away"
 bad_start --agent dsh-tui --model deepseek-v4.1-flash
 mv "$HOME/.dsh-tui/model.json.away" "$HOME/.dsh-tui/model.json"
