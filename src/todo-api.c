@@ -523,7 +523,9 @@ todo_api_add_todo(struct api_call *call, struct todo_project *p,
 
 	card.kind = TODO_CARD_TODO;
 	card.id = t->id;
-	if ((status = schedule_todo_state(p->project_id, t->id)) == NULL)
+	if (t->status == TODO_STATUS_DONE)
+		status = statuses[TODO_STATUS_DONE];
+	else if ((status = schedule_todo_state(p->project_id, t->id)) == NULL)
 		status = statuses[t->status];
 	if (p->project_id == 0)
 		s = todo_home_session();
