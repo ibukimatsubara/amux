@@ -533,7 +533,7 @@ fn opencode_auth() -> Result<Option<(String, Option<String>)>, ()> {
     let Some(path) = opencode_db_path() else {
         return Ok(None);
     };
-    if !path.exists() {
+    if !path.try_exists().map_err(|_| ())? {
         return Ok(None);
     }
     let db = match Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY) {

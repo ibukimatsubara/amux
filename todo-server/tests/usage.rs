@@ -660,3 +660,16 @@ fn unreadable_opencode_db_is_marked_failed() {
     let go = service(&event, "opencode").expect("OpenCode Go read failure was hidden");
     assert_eq!(go["failed"], true, "{event}");
 }
+
+#[test]
+fn opencode_db_path_error_is_marked_failed() {
+    let env = Env::new("go-db-path-error");
+    with_claude(&env);
+    let path = env.home.join(".local/share/opencode/opencode.db");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&path, &path).unwrap();
+    let server = env.start();
+    let event = server.subscribe().recv_usage();
+    let go = service(&event, "opencode").expect("OpenCode Go path error was hidden");
+    assert_eq!(go["failed"], true, "{event}");
+}
