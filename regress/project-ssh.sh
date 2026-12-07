@@ -3,8 +3,8 @@
 # A project set to run on another machine (#45) starts its card's agents there
 # with ssh -t, in the folder given, under that machine's login shell; the
 # first message and the card's environment arrive unchanged, Claude Code's
-# state reaches the card through the terminal, and --clear brings the next
-# conversation back to this machine.
+# state and the conversation it switches to reach the card through the
+# terminal, and --clear brings the next conversation back to this machine.
 
 PATH=/bin:/usr/bin
 TERM=screen
@@ -58,7 +58,8 @@ exec "$SHELL" -c "$command"
 EOF
 # A stand-in for Claude Code: it records where and how it started, and runs
 # the hooks of each event typed into it from its --settings. As in Claude
-# Code, a hook has no controlling terminal and reads the event as JSON.
+# Code, a hook has no controlling terminal and reads the event as JSON: the
+# JSON typed after the event's name, or one without background tasks.
 cat >"$DIR/bin/claude" <<'EOF'
 #!/bin/sh
 dir=$(cd "$(dirname "$0")/.." && pwd -P)
@@ -66,16 +67,17 @@ pwd -P >"$dir/claude-cwd"
 printf '%s\n' "${FROM_RC-unset}" >"$dir/claude-rc"
 printf '%s\n' "${AMUX_TODO_ID-unset}" >"$dir/claude-todo"
 for a; do printf '%s\0' "$a"; done >"$dir/claude-args"
-while IFS= read -r event; do
+while IFS= read -r line; do
 	python3 -c '
 import json, subprocess, sys
 args = open(sys.argv[1], "rb").read().decode().split("\0")[:-1]
 settings = json.loads(args[args.index("--settings") + 1])
-for group in settings.get("hooks", {}).get(sys.argv[2], []):
+event, _, data = sys.argv[2].partition(" ")
+for group in settings.get("hooks", {}).get(event, []):
     for hook in group["hooks"]:
         subprocess.run(hook["command"], shell=True, start_new_session=True,
-            input=b"{\"background_tasks\":[]}")
-' "$dir/claude-args" "$event"
+            input=(data or "{\"background_tasks\":[]}").encode())
+' "$dir/claude-args" "$line"
 done
 EOF
 chmod +x "$DIR/bin/ssh" "$DIR/bin/claude"
@@ -196,6 +198,32 @@ for step in "Stop replied" "UserPromptSubmit working" \
 	wait_for '[ "$($AMUX show -wv -t "$w" @ai_state 2>/dev/null)" = $state ]' \
 	    "$event did not make the card $state"
 done
+
+# /clear and /resume start another conversation in the same window, so a
+# restart of amux resumes that one, not the one the window started with.
+before=$($AMUX show -wv -t "$w" @conversation)
+for step in "clear 4a2f0c1e-6b7d-4e8a-9c3b-1d2e3f405162" \
+    "resume 5b3a1d2f-7c8e-4f9b-8d4c-2e3f40516273"; do
+	src=${step% *}
+	id=${step#* }
+	$AMUX send-keys -t "$w" -l \
+	    "SessionStart {\"source\":\"$src\",\"session_id\":\"$id\"}" ||
+		fail "send-keys failed"
+	$AMUX send-keys -t "$w" Enter || fail "send-keys failed"
+	wait_for '[ "$($AMUX show -wv -t "$w" @conversation 2>/dev/null)" = $id ]' \
+	    "after $src the window still resumes $($AMUX show -wv -t "$w" @conversation), not $id"
+done
+[ "$before" != "$id" ] || fail "the window started with the resumed id"
+
+# A relative folder starting with - is a folder there, not an option of cd.
+mkdir -p "$REMOTE/-dash"
+$AMUX project ssh proj "fakehost:-dash" || fail "project ssh failed"
+rm -f "$DIR"/claude-*
+printf 'x' | $AMUX session start --project proj --about todo:$TODO_ID \
+    --message-stdin --json >/dev/null || fail "session start failed"
+wait_for '[ -f "$DIR/claude-cwd" ]' "Claude Code did not start in -dash there"
+[ "$(cat "$DIR/claude-cwd")" = "$REMOTE/-dash" ] ||
+	fail "Claude Code ran in $(cat "$DIR/claude-cwd"), not -dash there"
 
 # A machine that looks like an ssh option is still only a machine name, as an
 # agent may set it through MCP.
