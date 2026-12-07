@@ -214,7 +214,7 @@ args = ["mcp"]
 
 You can keep the board on this machine and run a project's card
 conversations and shells on another machine over SSH.
-In the settings screen (`,`), go to Projects, press `Enter` on the project
+In the settings screen (`,`), go to Projects, press `s` on the project
 and enter `host:folder`, such as `g5:~/Code/myrepo` (leave it empty to run
 here again), or use `amux project ssh`.
 New conversations and shells on that project's cards then open with
@@ -230,13 +230,24 @@ New conversations and shells on that project's cards then open with
 - Cards show the state (working, waiting for you, replied) of Claude Code and
   Pi running there. Codex, agy and dsh-tui start there, but their cards show
   no state.
-- Conversations there are not recorded on this machine: once closed, they do
-  not appear under the card's past conversations, and a TODO added with `A`
-  keeps its placeholder name.
-- Pi's amux extension is written to `~/.local/state/amux/pi-extension.ts` on
-  that machine before Pi starts.
+- Claude Code, Codex, Pi and dsh-tui get the card's target and the Issue and
+  PR steps there. Codex gets them after the `developer_instructions` in
+  `~/.codex/config.toml` on that machine. agy gets neither.
+- Conversations there are not recorded on this machine: they appear under
+  the card's conversations only while open, so a closed one is resumed by
+  running `claude --resume` and so on there, and a TODO added with `A` keeps
+  its placeholder name.
+- Claude Code conversations open there when amux restarts are opened again on
+  that machine with `claude --resume`, the one now in the window after
+  `/clear` or `/resume` included.
+- Before Pi starts, an extension that only reports Pi's state is written to
+  `~/.local/state/amux/ssh-pi-extension.ts` on that machine. It leaves the
+  files of an amux running there alone.
+- While amux-todo restarts, the project keeps running on that machine.
 - Changing the machine leaves open windows where they are. A conversation
-  started on the previous machine cannot be resumed on the new one.
+  started on the previous machine cannot be resumed on the new one, and the
+  Claude Code conversations amux opens again at a restart are looked for on
+  the new machine.
 
 ## Settings and data
 
