@@ -148,6 +148,7 @@ amux                             # open the board (also starts amux-todo and amu
 amux project add ~/Code/myrepo   # register a folder as a project
 amux todo add "Buy milk"         # add a TODO with no project (or pass --project)
 amux todo due 12 2026-12-24      # set a due date on TODO 12 (--clear removes it; add also takes --due)
+amux todo done 12                # mark TODO 12 done (a TODO already done stays as it is)
 ```
 
 On first start, amux checks which agents are installed and offers to import

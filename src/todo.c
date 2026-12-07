@@ -258,6 +258,10 @@ static void	todo_done_callback(int, short, void *);
 static void
 todo_keep_selection(int64_t, struct todo_items *, struct todo_items *);
 static int
+todo_selection_here(struct client *, int64_t);
+static void
+todo_clear_selection(int64_t, int64_t);
+static int
 todo_status_parse(const char *name, enum todo_status *status);
 static void	todo_update(int64_t, struct json_node *);
 static void	todo_card_states_update(int64_t, struct json_node *);
@@ -1225,6 +1229,34 @@ todo_done_cmp(const void *pa, const void *pb)
 	return (0);
 }
 
+/* Whether a client on the board of a project has one of its TODOs selected. */
+static int
+todo_selection_here(struct client *c, int64_t project_id)
+{
+	int64_t	id;
+
+	if (c->session == NULL)
+		return (0);
+	if (!todo_board_project(c->session, &id) || id != project_id)
+		return (0);
+	return (c->todo_sel_set && c->todo_sel_kind == TODO_CARD_TODO &&
+	    c->todo_sel_project == project_id);
+}
+
+/* A TODO done behind the board leaves the cursor where the client left it. */
+static void
+todo_clear_selection(int64_t project_id, int64_t id)
+{
+	struct client	*c;
+
+	TAILQ_FOREACH(c, &clients, entry) {
+		if (!todo_selection_here(c, project_id))
+			continue;
+		if (!c->todo_touched || c->todo_sel_id == id)
+			c->todo_sel_set = 0;
+	}
+}
+
 /*
  * Keep the cursor on the TODO a client chose when it stays on the board with
  * the same status. A client that has not pressed a key keeps the cursor at its
@@ -1236,16 +1268,9 @@ todo_keep_selection(int64_t project_id, struct todo_items *old,
 {
 	struct client	*c;
 	struct todo	*before, *after;
-	int64_t		 id;
 
 	TAILQ_FOREACH(c, &clients, entry) {
-		if (c->session == NULL)
-			continue;
-		if (!todo_board_project(c->session, &id) || id != project_id)
-			continue;
-		if (!c->todo_sel_set ||
-		    c->todo_sel_kind != TODO_CARD_TODO ||
-		    c->todo_sel_project != project_id)
+		if (!todo_selection_here(c, project_id))
 			continue;
 		if (c->todo_touched) {
 			before = todo_item_find(old, c->todo_sel_id);
@@ -2460,6 +2485,31 @@ todo_set_due(int64_t id, const char *due)
 	}
 }
 
+/* Mark a TODO done at once; amux-todo is told behind. */
+void
+todo_set_done(int64_t id)
+{
+	struct todo_project	*p;
+	struct todo		*t;
+
+	RB_FOREACH(p, todo_projects, &todo_projects) {
+		TAILQ_FOREACH(t, &p->todos, entry) {
+			if (t->id != id)
+				continue;
+			if (t->status == TODO_STATUS_DONE)
+				return;
+			t->status = TODO_STATUS_DONE;
+			t->updated_at = time(NULL);
+			todo_send_status(id, TODO_STATUS_DONE);
+			todo_clear_selection(p->project_id, id);
+			todo_sort_todos(p->project_id == 0 ? todo_home_session() :
+			    todo_project_session(p->project_id), p);
+			todo_redraw(p->project_id, 0);
+			return;
+		}
+	}
+}
+
 int64_t
 todo_todo_last_id(int64_t project_id)
 {
@@ -3392,7 +3442,7 @@ cmd_todo_exec(struct cmd *self, struct cmdq_item *item)
 
 	action = args_string(args, 0);
 	if (strcmp(action, "list") == 0 || strcmp(action, "show") == 0 ||
-	    strcmp(action, "due") == 0 ||
+	    strcmp(action, "due") == 0 || strcmp(action, "done") == 0 ||
 	    (strcmp(action, "add") == 0 && args_count(args) > 1))
 		return (api_exec(item, "todo", args));
 	if (c == NULL || c->session == NULL)

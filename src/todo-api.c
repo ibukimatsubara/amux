@@ -78,6 +78,8 @@ todo_api_list(struct cmdq_item *item, struct api_call *call,
     enum todo_card_kind kind);
 static void
 todo_api_show(struct cmdq_item *item, struct api_call *call, int is_pr);
+static struct todo *
+todo_api_find_todo(int64_t, struct todo_project **);
 static struct winlink *
 todo_api_session(struct cmdq_item *item, struct api_call *call);
 static struct window_pane *
@@ -521,7 +523,9 @@ todo_api_add_todo(struct api_call *call, struct todo_project *p,
 
 	card.kind = TODO_CARD_TODO;
 	card.id = t->id;
-	if ((status = schedule_todo_state(p->project_id, t->id)) == NULL)
+	if (t->status == TODO_STATUS_DONE)
+		status = statuses[TODO_STATUS_DONE];
+	else if ((status = schedule_todo_state(p->project_id, t->id)) == NULL)
 		status = statuses[t->status];
 	if (p->project_id == 0)
 		s = todo_home_session();
@@ -780,6 +784,28 @@ todo_api_todo_list(struct cmdq_item *item, struct api_call *call)
 	todo_api_list(item, call, TODO_CARD_TODO);
 }
 
+/* A TODO of any project, the home's included, and the project that has it. */
+static struct todo *
+todo_api_find_todo(int64_t id, struct todo_project **found)
+{
+	struct todo_project	*p;
+	struct todo		*t;
+
+	RB_FOREACH(p, todo_projects, &todo_projects) {
+		if (p->name == NULL || p->dir == NULL) {
+			if (p->project_id != 0)
+				continue;
+		}
+		TAILQ_FOREACH(t, &p->todos, entry) {
+			if (t->id == id) {
+				*found = p;
+				return (t);
+			}
+		}
+	}
+	return (NULL);
+}
+
 void
 todo_api_todo_show(struct cmdq_item *item, struct api_call *call)
 {
@@ -789,19 +815,9 @@ todo_api_todo_show(struct cmdq_item *item, struct api_call *call)
 	int64_t			 id;
 
 	id = strtonum(value, 1, LLONG_MAX, &errstr);
-	if (errstr == NULL) {
-		RB_FOREACH(p, todo_projects, &todo_projects) {
-			if (p->name == NULL || p->dir == NULL) {
-				if (p->project_id != 0)
-					continue;
-			}
-			TAILQ_FOREACH(t, &p->todos, entry) {
-				if (t->id == id) {
-					todo_api_add_todo(call, p, t, 1);
-					return;
-				}
-			}
-		}
+	if (errstr == NULL && (t = todo_api_find_todo(id, &p)) != NULL) {
+		todo_api_add_todo(call, p, t, 1);
+		return;
 	}
 	api_error(item, call, "todo_not_found", "no TODO: %s", value);
 }
@@ -853,8 +869,8 @@ todo_api_todo_add(struct cmdq_item *item, struct api_call *call)
 void
 todo_api_todo_due(struct cmdq_item *item, struct api_call *call)
 {
-	struct todo_project	*p, *found = NULL;
-	struct todo		*t, *todo = NULL;
+	struct todo_project	*found;
+	struct todo		*todo;
 	const char		*value = api_get(call, "ID"), *date, *errstr;
 	int64_t			 id;
 
@@ -879,26 +895,33 @@ todo_api_todo_due(struct cmdq_item *item, struct api_call *call)
 		    date);
 		return;
 	}
-	RB_FOREACH(p, todo_projects, &todo_projects) {
-		if (p->name == NULL || p->dir == NULL) {
-			if (p->project_id != 0)
-				continue;
-		}
-		TAILQ_FOREACH(t, &p->todos, entry) {
-			if (t->id == id) {
-				found = p;
-				todo = t;
-				break;
-			}
-		}
-		if (todo != NULL)
-			break;
-	}
-	if (todo == NULL) {
+	if ((todo = todo_api_find_todo(id, &found)) == NULL) {
 		api_error(item, call, "todo_not_found", "no TODO: %s", value);
 		return;
 	}
 	todo_set_due(id, date);
+	todo_api_add_todo(call, found, todo, 1);
+}
+
+/* Mark a TODO done at once; amux-todo is told behind. */
+void
+todo_api_todo_done(struct cmdq_item *item, struct api_call *call)
+{
+	struct todo_project	*found;
+	struct todo		*todo;
+	const char		*value = api_get(call, "ID"), *errstr;
+	int64_t			 id;
+
+	id = strtonum(value, 1, LLONG_MAX, &errstr);
+	if (errstr != NULL) {
+		api_error(item, call, "invalid_argument", "bad id: %s", value);
+		return;
+	}
+	if ((todo = todo_api_find_todo(id, &found)) == NULL) {
+		api_error(item, call, "todo_not_found", "no TODO: %s", value);
+		return;
+	}
+	todo_set_done(id);
 	todo_api_add_todo(call, found, todo, 1);
 }
 
