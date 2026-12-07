@@ -5,7 +5,8 @@
 # details when it has none. Enter opens Claude Code for a card in any column.
 # A PR card reuses the window of its linked Issue. A card leaving the board
 # closes its window, or once the keys come back to the board if they were in
-# it. A fake amux-github stands in for the real one.
+# it, and once text typed in it is sent. A fake amux-github stands in for the
+# real one.
 
 PATH=/bin:/usr/bin
 TERM=screen
@@ -260,12 +261,19 @@ keys -l "via-pr"
 wait_for 'typed via-pr' "keys do not reach the Issue's claude from the PR"
 
 # The PR leaves the board while its window has the keys: the window it is in
-# stays until the keys come back, the others close now.
+# stays until the keys come back, the others close now. Text typed in it and
+# not sent keeps it after that too, until the text is sent and answered.
 cards "$(pr 11 "Ship it" approved "")"
 wait_for '[ "$(windows)" -eq 4 ]' "the other Issue's window did not close"
 [ "$(shown)" = "issue 3" ] || fail "the window being typed in was closed"
+TYPED=$(current '#{window_id}')
 keys C-]
-wait_for '[ "$(windows)" -eq 3 ]' "the window did not close after C-]"
+sleep 0.2
+[ "$(windows)" -eq 4 ] || fail "the window with text not sent closed after C-]"
+$INNER send-keys -t "$TYPED" Enter || exit 1
+$INNER set -w -t "$TYPED" @ai_state working || exit 1
+$INNER set -w -t "$TYPED" @ai_state replied || exit 1
+wait_for '[ "$(windows)" -eq 3 ]' "the window did not close once its text was sent and answered"
 $INNER list-windows -t proj -F '#{@card_kind} #{@card_id}' | grep -q "issue" &&
 	fail "an Issue window is left"
 
@@ -374,9 +382,10 @@ cards ""
 wait_for '! screen | grep -q "Later"' "the Issue is still on the board"
 sleep 0.2
 [ "$(shown)" = "issue 7" ] || fail "the window being typed in was closed"
+keys Enter
 keys C-]
 wait_for '! $INNER list-windows -t proj -F "#{@card_kind}" | grep -q issue' \
-	"the Issue's window did not close after C-]"
+	"the Issue's window did not close after its text was sent and C-]"
 $OUTER kill-session -t other
 
 # A narrow terminal still shows a PR's number, state and linked Issue under a
