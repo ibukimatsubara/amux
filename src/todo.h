@@ -679,6 +679,8 @@ u_int	todo_card_height(struct client *, struct session *, u_int,
 
 struct todo *todo_item_at(struct todo_items *, u_int);
 
+struct todo *todo_item_find(struct todo_items *, int64_t);
+
 void	todo_sort_todos(struct session *, struct todo_project *);
 
 void	todo_sort_all(void);
@@ -747,8 +749,6 @@ int	todo_selected_card(struct client *, struct todo_card *,
 
 struct todo *todo_find_todo(int64_t, int64_t);
 
-int	todo_todo_exists(int64_t);
-
 void	todo_move_project(struct client *, struct todo_card *, int64_t);
 
 struct winlink *todo_card_window(struct session *, struct todo_card *,
@@ -762,7 +762,7 @@ void	todo_show_card(struct client *);
 
 void	todo_show(struct client *);
 
-void	todo_close_gone(struct session *);
+void	todo_close_finished(struct session *);
 
 int
 todo_preview_window(struct window *w);

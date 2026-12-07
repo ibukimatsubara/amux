@@ -3970,6 +3970,7 @@ int		 window_pane_key(struct window_pane *, struct client *,
 		     struct mouse_event *);
 void		 window_pane_paste(struct window_pane *, key_code, char *,
 		     size_t);
+void		 window_pane_card_draft(struct window_pane *, const char *);
 void		 window_pane_set_prompt(struct window_pane *, struct client *,
 		     struct cmd_find_state *, const char *, const char *,
 		     status_prompt_input_cb, prompt_free_cb, void *, int,

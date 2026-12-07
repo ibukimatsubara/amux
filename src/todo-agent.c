@@ -30,8 +30,15 @@
 #include "tmux.h"
 #include "todo.h"
 
+enum todo_card_work {
+	TODO_CARD_ACTIVE,
+	TODO_CARD_DONE,
+	TODO_CARD_GONE
+};
+
 static struct winlink *todo_view_window(struct session *, struct client *);
-static int	todo_card_exists(struct session *, struct todo_card *);
+static enum todo_card_work todo_card_work(struct session *,
+		    struct todo_card *);
 static char	*todo_amux_path(void);
 static char	*todo_hook_command(const char *, const char *);
 static char	*todo_claude_settings(const char *, int64_t,
@@ -650,68 +657,106 @@ todo_show(struct client *c)
 		todo_show_card(c);
 }
 
-static int
-todo_card_exists(struct session *s, struct todo_card *card)
+/*
+ * Until amux-todo or amux-github sends the list, a card is still on the
+ * board.
+ */
+static enum todo_card_work
+todo_card_work(struct session *s, struct todo_card *card)
 {
 	struct todo_project	*p;
 	struct todo		*t;
 	int64_t			 project_id;
 
-	if (card->kind != TODO_CARD_TODO)
-		return (github_card_exists(s, card->kind == TODO_CARD_PR,
-		    card->id));
-	if (todo_is_home(s)) {
-		/* Until amux-todo sends the list, keep every TODO's window. */
-		if ((p = todo_find_project(0)) == NULL || !p->has_todos)
-			return (1);
-		return (todo_todo_exists(card->id));
+	if (card->kind != TODO_CARD_TODO) {
+		if (!todo_project_id(s, &project_id) ||
+		    !github_cards_loaded(project_id) ||
+		    github_card_exists(s, card->kind == TODO_CARD_PR,
+		    card->id))
+			return (TODO_CARD_ACTIVE);
+		return (TODO_CARD_GONE);
 	}
-	/* Until amux-todo sends the list, keep every TODO's window. */
+	if (todo_is_home(s)) {
+		if ((p = todo_find_project(0)) == NULL || !p->has_todos)
+			return (TODO_CARD_ACTIVE);
+		RB_FOREACH(p, todo_projects, &todo_projects) {
+			if ((t = todo_item_find(&p->todos, card->id)) != NULL)
+				return (t->status == TODO_STATUS_DONE ?
+				    TODO_CARD_DONE : TODO_CARD_ACTIVE);
+		}
+		return (TODO_CARD_GONE);
+	}
 	if (!todo_project_id(s, &project_id) ||
 	    (p = todo_find_project(project_id)) == NULL || !p->has_todos)
-		return (1);
-	TAILQ_FOREACH(t, &p->todos, entry) {
-		if (t->id == card->id)
-			return (1);
-	}
-	return (0);
+		return (TODO_CARD_ACTIVE);
+	if ((t = todo_item_find(&p->todos, card->id)) == NULL)
+		return (TODO_CARD_GONE);
+	return (t->status == TODO_STATUS_DONE ? TODO_CARD_DONE :
+	    TODO_CARD_ACTIVE);
 }
 
 /*
- * Close the windows of cards that left the board. A window a client entered
+ * Close the windows of cards whose work is over. A conversation that is
+ * working or waiting, or has text typed and not sent, stays until it settles.
+ * A shell stays while its card is on the board. A window a client entered
  * stays until that client's keys come back to the board.
  */
 void
-todo_close_gone(struct session *s)
+todo_close_finished(struct session *s)
 {
 	struct winlink		 *wl;
 	struct client		 *c;
 	struct todo_card	  card;
 	struct window		**gone = NULL;
-	const char		 *value;
+	enum todo_card_work	  work;
+	const char		 *state, *value;
+	int64_t			  project_id;
 	u_int			  n = 0, i;
 
-	if (s == NULL || !todo_is_board(s))
+	if (s == NULL || !todo_board_project(s, &project_id))
 		return;
 	RB_FOREACH(wl, winlinks, &s->windows) {
 		if (!todo_window_card(wl->window, &card))
 			continue;
-		if (todo_is_home(s) &&
-		    options_get_only(wl->window->options,
+		if (options_get_only(wl->window->options,
 		    "@card_project") != NULL) {
 			value = options_get_string(wl->window->options,
 			    "@card_project");
-			if (strtoll(value, NULL, 10) != 0)
+			if (strtoll(value, NULL, 10) != project_id)
 				continue;
 		}
-		if (todo_card_exists(s, &card))
-			continue;
+		work = todo_card_work(s, &card);
+		if (options_get_only(wl->window->options,
+		    "@card_shell") != NULL) {
+			if (work != TODO_CARD_GONE)
+				continue;
+		} else {
+			if (work == TODO_CARD_ACTIVE)
+				continue;
+			if (options_get_only(wl->window->options,
+			    "@ai_state") != NULL) {
+				state = options_get_string(wl->window->options,
+				    "@ai_state");
+				if (strcmp(state, "working") == 0 ||
+				    strcmp(state, "waiting") == 0)
+					continue;
+			}
+			if (options_get_only(wl->window->options,
+			    "@card_draft") != NULL)
+				continue;
+		}
 		TAILQ_FOREACH(c, &clients, entry) {
 			if ((c->flags & CLIENT_TODO_WINDOW) &&
 			    c->todo_window == wl->window->id)
 				break;
 		}
 		if (c != NULL)
+			continue;
+		for (i = 0; i < n; i++) {
+			if (gone[i] == wl->window)
+				break;
+		}
+		if (i != n)
 			continue;
 		gone = xreallocarray(gone, n + 1, sizeof *gone);
 		gone[n++] = wl->window;
@@ -2159,6 +2204,9 @@ todo_spawn_card_common(struct session *s, struct client *c,
 		/* The pane needs its top row, as if set-option had been run. */
 		options_push_changes("pane-border-status");
 	}
+	/* A request sent at open keeps the window until the agent works. */
+	if (!shell && prompt != NULL && *prompt != '\0')
+		window_pane_card_draft(wl->window->active, "sent");
 	/* The new conversation may be the card's newest AI state. */
 	if (todo_project_id(s, &project_id)) {
 		if ((p = todo_find_project(project_id)) != NULL)

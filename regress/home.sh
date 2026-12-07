@@ -258,6 +258,9 @@ ai "$TODO1" working
 not_on_home "fix login"
 ai "$TODO1" replied
 in_column "fix login" 0
+# A done TODO leaves the home. Its conversation waits for an answer, so it
+# stays open and the TODO comes back when it is no longer done.
+ai "$TODO1" waiting
 amux-todo set 1 done >/dev/null || fail "set done failed"
 not_on_home "fix login"
 amux-todo set 1 todo >/dev/null || fail "set todo failed"

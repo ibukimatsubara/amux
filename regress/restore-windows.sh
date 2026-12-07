@@ -3,7 +3,9 @@
 # A restarted amux server opens again the Claude Code conversations that were
 # open when it stopped, with claude --resume. A conversation that was working
 # is asked to go on; one that was waiting is only opened; one that was closed
-# stays closed. Another amux server on the same HOME keeps its own list.
+# stays closed. One whose TODO is done was kept only for text typed and not
+# sent, which a restart loses, so it closes. Another amux server on the same
+# HOME keeps its own list.
 
 PATH=/bin:/usr/bin
 TERM=screen
@@ -121,7 +123,7 @@ restart()
 $AMUX new-session -d -s main "exec sleep 100" || exit 1
 $AMUX project add "$HOME/proj" || fail "project add failed"
 wait_for '$AMUX has-session -t proj 2>/dev/null' "no proj session"
-for t in working waiting closed stopped; do
+for t in working waiting closed stopped finished; do
 	amux-todo add 1 "$t" >/dev/null || fail "adding $t failed"
 done
 wait_for '$AMUX todo list --json | grep -q closed' "the todos did not arrive"
@@ -152,6 +154,14 @@ CA=$($AMUX display -p -t "$A" '#{@conversation}')
 CC=$($AMUX display -p -t "$C" '#{@conversation}')
 [ -n "$CW" ] && [ -n "$CA" ] && [ -n "$CC" ] && [ -n "$CX" ] ||
 	fail "a conversation has no id"
+F=$(start "$(todo_id finished)" "finish it") || fail "starting finished failed"
+CF=$($AMUX display -p -t "$F" '#{@conversation}')
+$AMUX set -w -t "$F" @ai_state replied
+$AMUX send-keys -t "$F" -l "half"
+amux-todo set "$(todo_id finished)" done >/dev/null || fail "setting finished done failed"
+sleep 0.3
+$AMUX list-windows -t proj -F '#{window_id}' | grep -q -x -- "$F" ||
+	fail "the done TODO's conversation with text not sent closed"
 $AMUX kill-window -t "$C"
 sleep 2
 
@@ -172,6 +182,8 @@ $AMUX list-windows -t proj -F '#{@conversation}' | grep -q -x -- "$CW" ||
 $AMUX list-windows -t proj -F '#{@conversation} #{@ai_state}' |
     grep -q -x -- "$CA waiting" ||
 	fail "the reopened waiting conversation lost its state"
+wait_for '! $AMUX list-windows -t proj -F "#{@conversation}" | grep -q -x -- "$CF"' \
+    "the done TODO's conversation is open after the restart"
 
 $OTHER new-session -d -s main "exec sleep 100" || exit 1
 wait_for '$OTHER has-session -t proj 2>/dev/null' "the other server has no proj session"
