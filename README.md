@@ -208,7 +208,9 @@ option to start on a model, so amux starts it on a home of its own
 (`--backend dsh`, also over a backend your profile or `/kernel` picked). Your
 `/model` choice is not changed. dsh-tui checks the model itself: one its
 provider does not offer fails on the first request instead of answering with
-another model. A conversation DSH keeps resumes on DSH from the card as well.
+another model. A `/model` inside such a conversation switches only that
+conversation (dsh-tui notes the choice is not saved). A conversation DSH keeps
+resumes on DSH from the card as well.
 Schedules and snippets still start dsh-tui on its own model.
 
 The same commands are also available as MCP tools (`session start` becomes
