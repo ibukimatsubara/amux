@@ -5,7 +5,8 @@
 # it. A cursor on the card stays at its row, as when amux-todo marks it 完了.
 # A TODO that is already 完了 stays as it is and the command still succeeds;
 # an id that no TODO has is todo_not_found, one that is not a number is
-# invalid_argument.
+# invalid_argument. A done TODO answers done even when a schedule marked it,
+# such as 実装中 for the run that made it.
 
 PATH=/bin:/usr/bin
 TERM=screen
@@ -31,8 +32,18 @@ HOME=$DIR/home
 AMUX_GITHUB_SOCKET=$DIR/github.sock
 export TMUX_TMPDIR HOME AMUX_GITHUB_SOCKET
 CONF=$HOME/.config/amux
-mkdir -p "$CONF" "$HOME/proj"
+mkdir -p "$CONF" "$HOME/proj" "$DIR/bin"
 printf '{"language":"ja","card_icons":"none"}\n' >"$CONF/settings.json"
+
+# A stand-in for Claude Code, for the schedule's run to stay open.
+cat >"$DIR/bin/claude" <<'EOF'
+#!/bin/sh
+stty -echo -icanon min 1
+exec cat >/dev/null
+EOF
+chmod +x "$DIR/bin/claude"
+PATH=$DIR/bin:$PATH
+export PATH
 SOCKET=$DIR/amux-$(id -u)/todo.sock
 INNER="$TEST_TMUX -Ldone-inner -f/dev/null"
 OUTER="$TEST_TMUX -Ldone-outer -f/dev/null"
@@ -266,5 +277,28 @@ $INNER todo done "$E" | grep -q "$(printf 'done\tepsilon')" ||
 $INNER todo show "$E" --json | check "d['board']['status'] == 'done'" ||
 	fail "the home TODO is not done"
 wait_for '[ "$(kept 0 "$E")" = done ]' "amux-todo does not keep the home TODO done"
+
+# --- a TODO a schedule marked 実装中 answers done once it is done ---
+
+cat >"$CONF/schedules.json" <<'EOF'
+{"schedules": [
+ {"name": "zeta run", "projects": ["proj"], "marks": "implementing",
+  "trigger": {"every": "1s"}, "prompt": "build it"}
+]}
+EOF
+$INNER reload-settings || fail "reload-settings failed"
+wait_for '$INNER todo list --json | check "\"implementing\" in
+    [t[\"board\"][\"status\"] for t in d[\"items\"] if t[\"title\"] == \"zeta run\"]"' \
+	"the schedule did not mark its TODO implementing"
+printf '{"schedules": []}\n' >"$CONF/schedules.json"
+$INNER reload-settings || fail "reload-settings failed"
+Z=$($INNER todo list --json | python3 -c '
+import json, sys
+print([t["id"] for t in json.load(sys.stdin)["items"]
+    if t["title"] == "zeta run" and t["board"]["status"] == "implementing"][0])')
+$INNER todo done "$Z" --json | check "d['board']['status'] == 'done'" ||
+	fail "todo done of a TODO the schedule marked does not answer done"
+$INNER todo show "$Z" --json | check "d['board']['status'] == 'done'" ||
+	fail "todo show of a done TODO the schedule marked does not say done"
 
 exit 0
