@@ -108,9 +108,9 @@ print([t["id"] for t in json.load(sys.stdin)["items"] if t["title"] == sys.argv[
 ' "$1"
 }
 
-# The row OFFSET rows below a card's title (-1 for above), in the card's
-# column only.
-card_row()
+# The row under a card's title, in the card's column only: its state and who
+# started it.
+card_status()
 {
 	screen | python3 -c '
 import re, sys, unicodedata
@@ -129,15 +129,9 @@ for i, line in enumerate(lines[:-1]):
     m = title.search(line)
     if m:
         col = width(line[:m.start()])
-        print(cut(lines[i + int(sys.argv[2])], col - 2, col + 30))
+        print(cut(lines[i + 1], col - 2, col + 30))
         break
-' "$1" "$2"
-}
-
-# The row under a card's title: its state and who started it.
-card_status()
-{
-	card_row "$1" 1
+' "$1"
 }
 
 shows_by()
@@ -301,7 +295,7 @@ prompt_hook "$GW" "grok task"
 $AMUX set -w -t "$MW" @ai_state replied || fail "set @ai_state failed"
 $OUTER send-keys -t outer '[' || exit 1
 wait_for 'screen | grep -q "TODO（プロジェクトなし）"' "the home is not shown"
-wait_for 'card_row task-muse -1 | grep -q "by Muse"' \
+wait_for 'shows_by task-muse Muse' \
     "the home card does not show who started its conversation"
 attach
 
