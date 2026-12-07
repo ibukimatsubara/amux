@@ -201,7 +201,9 @@ lists; they do not change any setting.
 A model the agent does not offer is refused with the reason, and nothing
 starts.
 dsh-tui always runs on the model picked with its own `/model`, so `--model`
-for dsh-tui must name that model (for example `deepseek-v4.1-flash`).
+for dsh-tui must name that model (for example `deepseek-v4.1-flash`); amux then
+opens dsh-tui on its DSH backend (`--backend dsh`), even if `/kernel` picked
+another.
 
 The same commands are also available as MCP tools (`session start` becomes
 `session_start`).
