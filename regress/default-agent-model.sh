@@ -7,8 +7,8 @@
 # from its own Enter too; 既定 starts the agent with its own settings, and
 # another agent drops them. A choice made against a list another client or the
 # file has left behind - an effort list opened before the model changed, the
-# same model without a list entry, an effort chosen over a changed file - does
-# not save what the screen no longer shows.
+# same model without a list entry - does not save what the screen no longer
+# shows. An agent changed in the file shows on the screen by itself.
 
 PATH=/bin:/usr/bin
 TERM=screen
@@ -288,26 +288,35 @@ new_chat
 last_args claude | grep -qx -- --model && fail "Claude Code was given a model at 既定"
 has_pair "$(last_args claude)" --effort high || fail "taking the model out dropped the effort"
 
-# Selecting only an effort does not roll back an agent changed in the file.
-python3 - "$CONF/settings.json" <<'EOF' || fail "could not change the agent in the file"
+# An agent changed in the file shows on the open settings screen by itself
+# (#62), and an effort chosen once the file is back is saved with it.
+set_agent()
+{
+	python3 - "$CONF/settings.json" "$1" <<'EOF' || fail "could not change the agent in the file"
 import json, sys
 p = sys.argv[1]
 with open(p) as f:
     j = json.load(f)
-j["agent"] = "codex"
+j["agent"] = sys.argv[2]
 with open(p, "w") as f:
     json.dump(j, f)
 EOF
+}
 keys ,
 wait_for 'screen | grep -q "既定のエージェント"' ", does not open the settings screen again"
+set_agent codex
+wait_for 'screen | grep -Eq "既定のエージェント +‹ Codex ›"' \
+	"the agent changed in the file did not show on the settings screen"
+set_agent claude
+wait_for 'screen | grep -Eq "既定のエージェント +‹ Claude Code ›"' \
+	"the agent changed back in the file did not show on the settings screen"
 keys l j j j j Enter
 wait_for 'screen | grep -q "┌─effort"' "the effort list does not open"
 keys xhigh Enter
-sleep 1
-[ "$(jq_ "$CONF/settings.json" "j.get(\"agent\")")" = codex ] ||
-	fail "saving an effort rolled the file's agent back"
-[ "$(jq_ "$CONF/settings.json" "j.get(\"agent_effort\")")" = xhigh ] ||
-	fail "the chosen effort was not saved"
+wait_for '[ "$(jq_ "$CONF/settings.json" "j.get(\"agent_effort\")")" = xhigh ]' \
+	"the chosen effort was not saved"
+[ "$(jq_ "$CONF/settings.json" "j.get(\"agent\")")" = claude ] ||
+	fail "saving an effort changed the file's agent"
 keys Escape
 wait_for 'board' "Escape does not go back to the board"
 

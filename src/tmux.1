@@ -1631,6 +1631,10 @@ The default keys are
 and
 .Ql m .
 The previous TODO keys are removed and all clients are redrawn.
+The server also checks the file once a second and reloads it when it changes.
+If the file is there but is not a JSON object, the settings in use are kept
+and the header line warns that the file cannot be read until a good file is
+loaded.
 .Pp
 .Tg rename
 .It Xo Ic rename\-session

@@ -68,6 +68,8 @@ struct Project {
     dir: String,
     position: i64,
     archived: bool,
+    // The folder the project's card conversations start in, empty for dir.
+    agent_dir: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -272,6 +274,7 @@ enum Request {
     ListProjects,
     SetProjectOrder { project_ids: Vec<i64> },
     ArchiveProject { project_id: i64 },
+    SetProjectAgentDir { project_id: i64, agent_dir: String },
     SetCardState {
         project_id: i64,
         kind: CardKind,
@@ -989,6 +992,7 @@ fn add_project_columns(conn: &Connection) -> rusqlite::Result<()> {
     for (column, definition) in [
         ("position", "position INTEGER NOT NULL DEFAULT 0"),
         ("archived", "archived INTEGER NOT NULL DEFAULT 0"),
+        ("agent_dir", "agent_dir TEXT NOT NULL DEFAULT ''"),
     ] {
         if !columns.iter().any(|c| c == column) {
             conn.execute_batch(&format!("ALTER TABLE projects ADD COLUMN {definition}"))?;
@@ -1020,7 +1024,7 @@ fn load_projects(conn: &Connection) -> rusqlite::Result<(BTreeMap<i64, Project>,
     let mut projects = BTreeMap::new();
     let mut max_project_id = 0;
     let mut stmt =
-        conn.prepare("SELECT id, name, dir, position, archived FROM projects ORDER BY id")?;
+        conn.prepare("SELECT id, name, dir, position, archived, agent_dir FROM projects ORDER BY id")?;
     let rows = stmt.query_map([], |row| {
         Ok(Project {
             id: row.get(0)?,
@@ -1028,6 +1032,7 @@ fn load_projects(conn: &Connection) -> rusqlite::Result<(BTreeMap<i64, Project>,
             dir: row.get(2)?,
             position: row.get(3)?,
             archived: row.get(4)?,
+            agent_dir: row.get(5)?,
         })
     })?;
     for row in rows {
@@ -1292,19 +1297,21 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
             }
             Change::Project(project) => {
                 tx.execute(
-                    "INSERT INTO projects (id, name, dir, position, archived)
-                     VALUES (?1, ?2, ?3, ?4, ?5)
+                    "INSERT INTO projects (id, name, dir, position, archived, agent_dir)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                      ON CONFLICT(id) DO UPDATE SET
                         name = excluded.name,
                         dir = excluded.dir,
                         position = excluded.position,
-                        archived = excluded.archived",
+                        archived = excluded.archived,
+                        agent_dir = excluded.agent_dir",
                     params![
                         project.id,
                         &project.name,
                         &project.dir,
                         project.position,
-                        project.archived
+                        project.archived,
+                        &project.agent_dir
                     ],
                 )?;
             }
@@ -1898,6 +1905,7 @@ fn handle_connection(
                                 dir,
                                 position: last,
                                 archived: false,
+                                agent_dir: String::new(),
                             };
                             guard.next_project_id += 1;
                             guard.projects.insert(project.id, project.clone());
@@ -1952,6 +1960,37 @@ fn handle_connection(
                         Some(project) => {
                             if !project.archived {
                                 project.archived = true;
+                                let project = project.clone();
+                                changed(&mut guard, &save_tx, &project);
+                            }
+                            true
+                        }
+                        None => false,
+                    }
+                };
+                if found {
+                    reply(&mut writer, &json!({"ok": true}))?;
+                } else {
+                    let error = format!("project {project_id} not found");
+                    reply(
+                        &mut writer,
+                        &ErrorResponse {
+                            ok: false,
+                            error: &error,
+                        },
+                    )?;
+                }
+            }
+            Request::SetProjectAgentDir {
+                project_id,
+                agent_dir,
+            } => {
+                let found = {
+                    let mut guard = state.lock().unwrap();
+                    match guard.projects.get_mut(&project_id) {
+                        Some(project) => {
+                            if project.agent_dir != agent_dir {
+                                project.agent_dir = agent_dir;
                                 let project = project.clone();
                                 changed(&mut guard, &save_tx, &project);
                             }

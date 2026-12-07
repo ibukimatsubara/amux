@@ -400,6 +400,7 @@ todo_clear(void)
 		free(p->home_cards);
 		free(p->name);
 		free(p->dir);
+		free(p->agent_dir);
 		free(p);
 	}
 }
@@ -415,6 +416,7 @@ todo_project_get(int64_t project_id)
 	p->project_id = project_id;
 	p->name = NULL;
 	p->dir = NULL;
+	p->agent_dir = NULL;
 	TAILQ_INIT(&p->todos);
 	TAILQ_INIT(&p->card_states);
 	TAILQ_INIT(&p->conversations);
@@ -3392,6 +3394,7 @@ todo_start(void)
 	evtimer_set(&todo_open_windows_step, todo_open_windows_step_callback,
 	    NULL);
 	todo_reload_settings(NULL);
+	todo_settings_watch_start();
 	todo_retry_callback(-1, 0, NULL);
 	events_add_sink("client-session-changed", todo_session_changed, NULL);
 	events_add_sink("client-session-changed", todo_start_callback, NULL);

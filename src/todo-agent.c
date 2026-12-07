@@ -1734,6 +1734,10 @@ todo_spawn_card_common(struct session *s, struct client *c,
 	sc.environ = env;
 	sc.idx = -1;
 	sc.cwd = s->cwd;
+	/* A conversation starts in the project's start folder, if it has one. */
+	if (!shell && (p = todo_find_project(project_id)) != NULL &&
+	    p->agent_dir != NULL)
+		sc.cwd = p->agent_dir;
 	if (detached)
 		sc.flags = SPAWN_DETACHED;
 	wl = spawn_window(&sc, &cause);
