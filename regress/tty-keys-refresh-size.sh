@@ -33,7 +33,7 @@ tmux = os.path.abspath(sys.argv[1])
 if os.path.isdir(tmux):
     tmux = os.path.join(tmux, "tmux")
 tmpdir = tempfile.mkdtemp(prefix="tmux-refresh-size-")
-server = [tmux, "", "-f/dev/null"]
+server = [tmux, "", "-f" + os.path.abspath("upstream.conf")]
 
 def run(*args, check=True):
     p = subprocess.run(server + list(args), capture_output=True, cwd=tmpdir)

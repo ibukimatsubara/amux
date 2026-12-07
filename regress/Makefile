@@ -1,3 +1,6 @@
+# Each test gets its own HOME and TMUX_TMPDIR, so an amux server under test
+# does not reach the amux-todo of the amux the developer is running and open
+# that user's project sessions.
 TESTS!= ls *.sh | grep -vxF -f amux-excluded
 LOGDIR=logs
 
@@ -32,18 +35,23 @@ $(TESTS): prepare
 	@base="$@"; base=$${base##*/}; \
 	log="$(LOGDIR)/$${base%.sh}.log"; \
 	start=$$(date +%s); \
+	dir=$$(mktemp -d /tmp/regress.XXXX) || exit 1; \
 	env -i LC_CTYPE=C.UTF-8 MallocNanoZone=0 SHELL=/bin/sh \
+	    HOME="$$dir" TMUX_TMPDIR="$$dir" \
 	    sh -x "$@" >"$$log" 2>&1; \
 	result=$$?; \
 	end=$$(date +%s); \
 	case $$result in \
 	0) \
+		rm -rf "$$dir"; \
 		rm -f "$$log"; \
 		printf '%-40s PASS (%ss)\n' "$@" "$$((end - start))" ;; \
 	101) \
+		rm -rf "$$dir"; \
 		rm -f "$$log"; \
 		printf '%-40s SKIP (%ss)\n' "$@" "$$((end - start))" ;; \
 	*) \
-		printf '%-40s FAIL (%ss)\n log: %s\n' \
-		    "$@" "$$((end - start))" "$$log" ;; \
+		printf '\nTest directory retained: %s\n' "$$dir" >> "$$log"; \
+		printf '%-40s FAIL (%ss)\n log: %s\n test directory: %s\n' \
+		    "$@" "$$((end - start))" "$$log" "$$dir" ;; \
 	esac

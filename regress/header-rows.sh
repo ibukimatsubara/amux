@@ -1,9 +1,9 @@
 #!/bin/sh
 
-# Two rows on top (the header with the app name and version, then every
-# project as a tab with the current one highlighted) and one empty row at the
-# bottom take three rows from the windows. P on the TODO side registers a
-# project from a typed folder.
+# Two rows on top (the header with the app name and version, then the home
+# tab and every project as a tab with the current one underlined) and one row
+# at the bottom take three rows from the windows. Registering a project from
+# the picker is in project-picker.sh.
 
 PATH=/bin:/usr/bin
 TERM=screen
@@ -29,7 +29,7 @@ DIR=$(mktemp -d) || exit 1
 TMUX_TMPDIR=$DIR
 HOME=$DIR/home
 export TMUX_TMPDIR HOME
-mkdir -p "$HOME/.config/amux" "$HOME/alpha" "$HOME/beta" "$HOME/gamma"
+mkdir -p "$HOME/.config/amux" "$HOME/alpha" "$HOME/beta"
 INNER="$TEST_TMUX -Lrows-inner -f/dev/null"
 OUTER="$TEST_TMUX -Lrows-outer -f/dev/null"
 
@@ -65,13 +65,7 @@ screen()
 	$OUTER capture-pane -pt outer
 }
 
-keys()
-{
-	$OUTER send-keys -t outer "$@" || exit 1
-	sleep 0.2
-}
-
-# The project row with its highlighted tab, as "name*" for the current one.
+# The project row with its underlined tab, as "name*" for the current one.
 project_row()
 {
 	$OUTER capture-pane -ept outer | sed -n 2p | python3 -c '
@@ -82,10 +76,16 @@ rev = False
 for m in re.finditer(r"(\x1b\[[0-9;]*m)|([^\x1b]+)", line):
     if m.group(1):
         codes = m.group(1)[2:-1].split(";")
-        if codes in ([""], ["0"]) or "27" in codes:
-            rev = False
-        if "7" in codes:
-            rev = True
+        i = 0
+        while i < len(codes):
+            if codes[i] in ("38", "48", "58"):
+                i += 5 if codes[i + 1] == "2" else 3
+                continue
+            if codes[i] in ("", "0", "24"):
+                rev = False
+            elif codes[i] == "4":
+                rev = True
+            i += 1
         continue
     for w in m.group(2).split():
         out.append(w + ("*" if rev else ""))
@@ -110,19 +110,13 @@ wait_for 'screen | sed -n 2p | grep -q "alpha" && screen | sed -n 2p | grep -q "
 	"the project row does not list every project"
 project_row | grep -q "alpha\*" || fail "alpha is not highlighted: $(project_row)"
 project_row | grep -q "beta\*" && fail "beta is highlighted while in alpha"
-screen | sed -n 3p | grep -q "TODO" || fail "the TODO side does not start on row 3"
-[ -z "$(screen | tail -1 | tr -d ' ')" ] || fail "the bottom row is not empty"
+screen | sed -n 3p | grep -q "^┬" || fail "the TODO side's frame does not start on row 3"
+screen | sed -n 4p | grep -q "TODO" || fail "the TODO column is not on row 4"
 [ "$($INNER display -p -t alpha '#{window_height}')" -eq 11 ] ||
 	fail "the window is not 3 rows shorter: $($INNER display -p -t alpha '#{window_height}')"
 
 $INNER switch-client -t beta || exit 1
 wait_for 'project_row | grep -q "beta\*"' "the highlight did not move to beta"
 project_row | grep -q "alpha\*" && fail "alpha is still highlighted"
-
-keys P
-keys -l "$HOME/gamma"
-keys Enter
-wait_for '$INNER has-session -t gamma 2>/dev/null' "P did not register gamma"
-wait_for 'screen | sed -n 2p | grep -q gamma' "gamma is not in the project row"
 
 exit 0

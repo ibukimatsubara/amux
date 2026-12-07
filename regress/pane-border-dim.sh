@@ -20,8 +20,8 @@ import sys
 import time
 
 tmux = sys.argv[1]
-inner = [tmux, "-Ldim-inner-%d" % os.getpid(), "-f/dev/null"]
-outer = [tmux, "-Ldim-outer-%d" % os.getpid(), "-f/dev/null"]
+inner = [tmux, "-Ldim-inner-%d" % os.getpid(), "-f" + os.path.abspath("upstream.conf")]
+outer = [tmux, "-Ldim-outer-%d" % os.getpid(), "-f" + os.path.abspath("upstream.conf")]
 
 
 def run(server, *args, check=True):
