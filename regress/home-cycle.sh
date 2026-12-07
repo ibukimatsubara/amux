@@ -105,6 +105,12 @@ order()
 	screen | sed 's/│[^│]*$//' | grep -oE 'alpha|beta|gamma|delta|epsilon|あとで判断' | paste -sd' ' -
 }
 
+# The right side: what is drawn right of the board.
+right()
+{
+	screen | sed -n 's/^.*[│┐]//p'
+}
+
 cat >"$DIR/fake-github.py" <<'EOF'
 import socket, sys, threading
 srv = socket.socket(socket.AF_UNIX)
@@ -184,8 +190,9 @@ wait_for '[ "$(status delta)" = doing ]' \
 [ "$(status gamma)" = doing ] || fail "Space after あとで判断 changed gamma"
 
 # A TODO of proj whose conversation waits comes on top. When the conversation
-# closes and the card leaves, the cursor stays on delta: Space finishes delta,
-# not beta, which came up into its row.
+# closes and the card leaves, the board is drawn again with the cursor still
+# on delta, and the right side shows delta: Space finishes delta, not beta,
+# which came up into its row.
 E=$(amux-todo add 1 epsilon | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
 W=$($INNER new-window -d -P -F '#{window_id}' -t proj "exec sleep 100") ||
 	fail "new-window failed"
@@ -196,7 +203,12 @@ wait_for '[ "$(order)" = "epsilon delta beta alpha あとで判断 gamma" ]' \
 	"epsilon is not gathered on top: $(order)"
 keys k k k k k k
 keys j
+wait_for 'right | grep -q "^delta *$"' "j did not select delta"
 $INNER kill-window -t "$W" || exit 1
+wait_for '[ "$(order)" = "delta beta alpha あとで判断 gamma" ]' \
+	"the board was not drawn again when epsilon left: $(order)"
+wait_for 'right | grep -q "^delta *$"' \
+	"the right side does not show delta after epsilon left"
 keys Space
 wait_for '[ "$(status delta)" = done ]' \
 	"Space after epsilon left did not finish delta, which was selected"
