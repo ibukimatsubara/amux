@@ -45,7 +45,7 @@ cat >"$DIR/bin/claude" <<EOF
 #!/bin/sh
 printf '%s\\n' "\$@" >"$HOME/args-\$\$"
 printf '\\033[?1004h'
-stty -echo -icanon min 1
+stty -echo -icanon -isig min 1
 exec cat >>"$HOME/in-\$\$"
 EOF
 chmod +x "$DIR/bin/claude"
@@ -254,7 +254,7 @@ wait_for '! open "$WA"' "the replied conversation of a done TODO did not close"
 wait_for 'right | grep -q "first todo"' "the done TODO is not selected"
 keys m
 wait_for 'screen | grep -q "片付ける"' "the closed conversation is not listed on the done card"
-keys j j j Enter
+keys j j Enter
 wait_for '! dialog && [ "$(shown)" = "todo $ID" ]' "Enter did not resume the conversation"
 R=$(pid)
 wait_for '[ -f "$HOME/args-$R" ]' "the resumed claude did not start"
