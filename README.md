@@ -205,9 +205,11 @@ For dsh-tui, `--model` is a route such as `deepseek-official/deepseek-v4-pro`
 option to start on a model, so amux starts it on a home of its own
 (`~/.local/state/amux/dsh-tui/`) that links everything in your home except
 `~/.dsh-tui/model.json`, names the route in a patch, and opens the DSH backend
-(`--backend dsh`). Your `/model` choice is not changed. dsh-tui checks the
-model itself: one its provider does not offer fails on the first request
-instead of answering with another model.
+(`--backend dsh`, also over a backend your profile or `/kernel` picked). Your
+`/model` choice is not changed. dsh-tui checks the model itself: one its
+provider does not offer fails on the first request instead of answering with
+another model. A conversation DSH keeps resumes on DSH from the card as well.
+Schedules and snippets still start dsh-tui on its own model.
 
 The same commands are also available as MCP tools (`session start` becomes
 `session_start`).
