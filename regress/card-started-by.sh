@@ -111,9 +111,9 @@ print([t["id"] for t in json.load(sys.stdin)["items"] if t["title"] == sys.argv[
 ' "$1"
 }
 
-# The row under a card's title, in the card's column only: its state and who
-# started it.
-card_status()
+# A card's rows within its column, from one capture: the row above its title,
+# the title, and the two rows under it.
+card_rows()
 {
 	screen | python3 -c '
 import re, sys, unicodedata
@@ -128,13 +128,23 @@ def cut(s, start, end):
     return out
 lines = sys.stdin.read().split("\n")
 title = re.compile("(?<=[ │])" + re.escape(sys.argv[1]) + "(?=[ │])")
-for i, line in enumerate(lines[:-1]):
+for i, line in enumerate(lines):
     m = title.search(line)
-    if m:
-        col = width(line[:m.start()])
-        print(cut(lines[i + 1], col - 2, col + 30))
-        break
+    if not m:
+        continue
+    start = width(line[:line.rfind("│", 0, m.start()) + 1])
+    right = line.find("│", m.end())
+    end = width(line[:right]) if right != -1 else start + 1000
+    for j in (i - 1, i, i + 1, i + 2):
+        print(cut(lines[j], start, end) if 0 <= j < len(lines) else "")
+    break
 ' "$1"
+}
+
+# The rows under a card's title: its state and who started it.
+card_status()
+{
+	card_rows "$1" | tail -2
 }
 
 shows_by()
@@ -259,7 +269,7 @@ $AMUX new-session -d -s main -x 170 -y 40 "exec sleep 100" || exit 1
 $AMUX set -g status-interval 0 || exit 1
 $AMUX project add "$HOME/proj" || fail "project add failed"
 wait_for '$AMUX has-session -t proj 2>/dev/null' "no proj session"
-for t in muse grok child mcp board late tie other; do
+for t in muse grok child mcp board late tie other long; do
 	amux-todo add 1 "task-$t" >/dev/null || fail "adding task-$t failed"
 done
 wait_for '$AMUX todo list --json | grep -q task-tie' "the todos did not arrive"
@@ -326,6 +336,14 @@ printf 'cli task\n' | $AMUX session start --project proj \
 	fail "session start without a name failed"
 wait_for 'shows_by task-board CLI' "a conversation started from the CLI does not show by CLI"
 
+# "作業中 by Claude Duet Review Bot" is wider than the column: the name goes on
+# the next row whole.
+printf 'long task\n' | $AMUX session start --project proj \
+    --about "todo:$(todo_id task-long)" --by "Claude Duet Review Bot" \
+    --message-stdin >/dev/null || fail "session start with a long name failed"
+wait_for 'shows_by task-long "Claude Duet Review Bot"' \
+    "a name too long for the state's row is cut at the column's edge"
+
 WORKING=$(colour_of 作業中)
 [ -n "$WORKING" ] || fail "no 作業中 on the board"
 AGENT=$(colour_of Muse)
@@ -353,7 +371,14 @@ $AMUX set -w -t "$MW" @ai_state replied || fail "set @ai_state failed"
 $OUTER send-keys -t outer '[' || exit 1
 wait_for '[ "$($AMUX list-clients -F "#{client_session}")" = home ]' \
     "the home is not shown"
-wait_for 'shows_by task-muse Muse' \
+# On the home a card has its project's name above its title.
+home_shows_by()
+{
+	rows=$(card_rows "$1")
+	printf '%s\n' "$rows" | head -1 | grep -q "^proj" &&
+	    printf '%s\n' "$rows" | tail -2 | grep -q "by $2"
+}
+wait_for 'home_shows_by task-muse Muse' \
     "the home card does not show who started its conversation"
 attach
 
