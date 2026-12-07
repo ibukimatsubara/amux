@@ -1,6 +1,6 @@
 #!/bin/sh
 
-# The machine a project runs on (#45) is set on the settings screen: Enter on
+# The machine a project runs on (#45) is set on the settings screen: s on
 # a project row asks for host:folder, shown on the row, and an empty answer
 # runs it here again. Set, a card's Pi conversation and shell open there with
 # ssh -t, in that folder, and Pi gets amux's extension written on that machine.
@@ -145,11 +145,11 @@ $OUTER set -g status off || exit 1
 wait_for 'board' "the board is not shown"
 wait_for 'screen | grep -q "fix the bug"' "the TODO is not shown"
 
-# Enter on the project row asks for the machine and shows it on the row.
+# s on the project row asks for the machine and shows it on the row.
 keys ,
 wait_for 'screen | grep -q "既定のエージェント"' "the settings screen did not open"
-keys j l Enter
-wait_for 'screen | grep -q "ホスト:フォルダ"' "Enter on a project does not ask for its machine"
+keys j l s
+wait_for 'screen | grep -q "ホスト:フォルダ"' "s on a project does not ask for its machine"
 keys -l "fakehost:~/my work"
 keys Enter
 wait_for '[ "$(project_ssh)" = "fakehost ~/my work" ]' \
@@ -213,8 +213,8 @@ $INNER project ssh proj "fakehost:/srv/%Y-#{session_name}" ||
 	fail "project ssh failed"
 keys ,
 wait_for 'screen | grep -q "既定のエージェント"' "the settings screen did not open"
-keys j l Enter
-wait_for 'screen | grep -q "ホスト:フォルダ"' "Enter on a project does not ask again"
+keys j l s
+wait_for 'screen | grep -q "ホスト:フォルダ"' "s on a project does not ask again"
 keys Enter
 sleep 0.5
 [ "$(project_ssh)" = "fakehost /srv/%Y-#{session_name}" ] ||
@@ -225,8 +225,8 @@ wait_for 'board' "Escape does not go back to the board"
 # An empty answer runs the project here again.
 keys ,
 wait_for 'screen | grep -q "既定のエージェント"' "the settings screen did not open"
-keys j l Enter
-wait_for 'screen | grep -q "ホスト:フォルダ"' "Enter on a project does not ask again"
+keys j l s
+wait_for 'screen | grep -q "ホスト:フォルダ"' "s on a project does not ask again"
 keys C-u Enter
 wait_for '[ "$(project_ssh)" = none ]' "an empty answer left $(project_ssh)"
 wait_for '! screen | grep " proj " | grep -q fakehost' \

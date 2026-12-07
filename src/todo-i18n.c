@@ -62,12 +62,12 @@ static const char *todo_messages[MSG_COUNT][LANG_COUNT] = {
 					    "j/k 選ぶ  Enter 実行  Esc 閉じる" },
 	[MSG_KEYS_SETTINGS_LEFT]	= { "j/k category  l enter  Esc board",
 					    "j/k 分類  l 中へ  Esc 看板へ" },
-	[MSG_KEYS_SETTINGS_PROJECTS]	= { "j/k select  Enter ssh  "
-					    "J/K reorder  d remove  h category  "
-					    "Esc board",
-					    "j/k 選ぶ  Enter SSH先  J/K 並べ替え  "
-					    "d 一覧から除く  h 分類へ  "
-					    "Esc 看板へ" },
+	[MSG_KEYS_SETTINGS_PROJECTS]	= { "j/k select  J/K reorder  "
+					    "Enter start folder  s ssh  d remove  "
+					    "h category  Esc board",
+					    "j/k 選ぶ  J/K 並べ替え  "
+					    "Enter 会話の開始フォルダ  s SSH先  "
+					    "d 一覧から除く  h 分類へ  Esc 看板へ" },
 	[MSG_KEYS_SETTINGS_ROWS]	= { "j/k select  Enter change  "
 					    "h category  Esc board",
 					    "j/k 選ぶ  Enter 変える  "
@@ -134,6 +134,14 @@ static const char *todo_messages[MSG_COUNT][LANG_COUNT] = {
 	[MSG_SET_SSH_INVALID]		= { "Enter the machine as host:folder",
 					    "ホスト:フォルダの形で入力してください" },
 	[MSG_SET_SNIPPET_PROMPT]	= { "Snippet: ", "スニペット: " },
+	[MSG_SET_AGENT_DIR_PROMPT]	= { "Start conversations in (empty for "
+					    "the project folder): ",
+					    "会話を始めるフォルダ（空ならプロジェクト"
+					    "のフォルダ）: " },
+	[MSG_SET_AGENT_DIR_ROW]		= { "conversations in %s",
+					    "会話は %s で開始" },
+	[MSG_SET_AGENT_DIR_BAD]		= { "Not a folder: %s",
+					    "フォルダではありません: %s" },
 	[MSG_SET_SNIPPETS_EMPTY]	= { "No snippets yet. Press a to add one.",
 					    "スニペットはまだありません。a で追加します。" },
 	[MSG_SET_SNIPPETS_KEYS]		= { "a add   %s edit   d delete",
@@ -307,7 +315,11 @@ static const char *todo_messages[MSG_COUNT][LANG_COUNT] = {
 	[MSG_DATE_ISO]			= { "YYYY-MM-DD", "YYYY-MM-DD" },
 	[MSG_DUE_TODAY]			= { "today", "今日" },
 	[MSG_DUE_IN]			= { "in %dd", "あと%d日" },
-	[MSG_DUE_LATE]			= { "%dd late", "%d日超過" }
+	[MSG_DUE_LATE]			= { "%dd late", "%d日超過" },
+	[MSG_SETTINGS_BROKEN]		= { "settings.json cannot be read; "
+					    "keeping the previous settings",
+					    "settings.json を読み込めません。"
+					    "前の設定のまま動いています" }
 };
 
 const char *

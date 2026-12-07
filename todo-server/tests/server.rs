@@ -1165,6 +1165,39 @@ fn project_order_is_listed_and_survives_restart() {
 }
 
 #[test]
+fn project_agent_dir_is_set_cleared_and_survives_restart() {
+    let env = Env::new("projagentdir");
+    let id;
+    {
+        let mut server = env.start();
+        let mut c = server.connect();
+        let a = c.call(json!({"op": "add_project", "dir": "/tmp/projagentdir/app"}));
+        assert_eq!(a["project"]["agent_dir"], "", "{a}");
+        id = a["project"]["id"].clone();
+        let r = c.call(json!({"op": "set_project_agent_dir", "project_id": id,
+            "agent_dir": "/tmp/projagentdir"}));
+        assert_eq!(r["ok"], true, "{r}");
+        let l = c.call(json!({"op": "list_projects"}));
+        assert_eq!(l["projects"][0]["agent_dir"], "/tmp/projagentdir", "{l}");
+        assert_eq!(l["projects"][0]["dir"], "/tmp/projagentdir/app", "{l}");
+        thread::sleep(Duration::from_millis(300));
+        server.kill();
+    }
+    let server = env.start();
+    let mut c = server.connect();
+    let l = c.call(json!({"op": "list_projects"}));
+    assert_eq!(l["projects"][0]["agent_dir"], "/tmp/projagentdir", "{l}");
+    let r = c.call(json!({"op": "set_project_agent_dir", "project_id": id,
+        "agent_dir": ""}));
+    assert_eq!(r["ok"], true, "{r}");
+    let l = c.call(json!({"op": "list_projects"}));
+    assert_eq!(l["projects"][0]["agent_dir"], "", "{l}");
+    let r = c.call(json!({"op": "set_project_agent_dir", "project_id": 99,
+        "agent_dir": "/tmp"}));
+    assert_eq!(r["ok"], false, "{r}");
+}
+
+#[test]
 fn archived_project_comes_back_last_with_its_id() {
     let env = Env::new("projarchive");
     let server = env.start();
@@ -1208,6 +1241,7 @@ fn projects_table_without_order_columns_gets_them() {
     assert_eq!(l["projects"][0]["name"], "old", "{l}");
     assert_eq!(l["projects"][0]["position"], 0, "{l}");
     assert_eq!(l["projects"][0]["archived"], false, "{l}");
+    assert_eq!(l["projects"][0]["agent_dir"], "", "{l}");
     let r = c.call(json!({"op": "archive_project", "project_id": 1}));
     assert_eq!(r["ok"], true, "{r}");
 }
@@ -1349,9 +1383,21 @@ fn cli_takes_project_id_0_for_no_project() {
 // The first prompt of the conversation that A opened, as the agent's hook
 // hands it to amux-todo.
 fn name_todo_hook(env: &Env, path: &str, id: u64, agent: &str, prompt: &str) {
+    name_todo_hook_with(env, path, &[], id, agent, prompt);
+}
+
+fn name_todo_hook_with(
+    env: &Env,
+    path: &str,
+    vars: &[(&str, &str)],
+    id: u64,
+    agent: &str,
+    prompt: &str,
+) {
     let mut child = env
         .command()
         .env("PATH", path)
+        .envs(vars.iter().copied())
         .args(["name-todo", &id.to_string(), agent])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -1382,9 +1428,20 @@ fn fake_agent(env: &Env, name: &str, answer: &str) -> String {
     format!("{}:/bin:/usr/bin", bin.display())
 }
 
-// The server runs the agent's one-shot call, so the stand-in is on its PATH.
+// A server started from the same shell as the agents: the stand-in is on its
+// PATH too.
 fn start_with_path(env: &Env, path: &str) -> Server {
-    let child = env.command().env("PATH", path).arg("serve").spawn().unwrap();
+    start_with_vars(env, path, &[])
+}
+
+fn start_with_vars(env: &Env, path: &str, vars: &[(&str, &str)]) -> Server {
+    let child = env
+        .command()
+        .env("PATH", path)
+        .envs(vars.iter().copied())
+        .arg("serve")
+        .spawn()
+        .unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while UnixStream::connect(env.socket()).is_err() {
         assert!(Instant::now() < deadline, "server did not listen");
@@ -1435,6 +1492,36 @@ fn the_agent_names_a_waiting_todo_from_its_first_prompt() {
 
     name_todo_hook(&env, &path, id, "claude", "一覧の列幅がずれているので直してほしい\n詳しくは…");
     wait_title(&mut c, 1, id, "列幅を直す");
+}
+
+// A server started inside an agent's session keeps that session's
+// ANTHROPIC_BASE_URL, which stops answering once the session ends.
+#[test]
+fn the_naming_call_runs_in_the_environment_of_the_conversation() {
+    let env = Env::new("quickenv");
+    let bin = env.home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let file = bin.join("claude");
+    std::fs::write(
+        &file,
+        "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$ANTHROPIC_BASE_URL\"\n",
+    )
+    .unwrap();
+    Command::new("chmod").arg("+x").arg(&file).status().unwrap();
+    let path = format!("{}:/bin:/usr/bin", bin.display());
+    let server = start_with_vars(&env, &path, &[("ANTHROPIC_BASE_URL", "http://127.0.0.1:1")]);
+    let mut c = server.connect();
+    let id = add_quick(&mut c, 1);
+
+    name_todo_hook_with(
+        &env,
+        &path,
+        &[("ANTHROPIC_BASE_URL", "http://127.0.0.1:2")],
+        id,
+        "claude",
+        "頼む",
+    );
+    wait_title(&mut c, 1, id, "http://127.0.0.1:2");
 }
 
 fn recording_agent(env: &Env, name: &str) -> (String, std::path::PathBuf) {

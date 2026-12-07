@@ -242,7 +242,7 @@ New conversations and shells on that project's cards then open with
 
 | File | Contents |
 |---|---|
-| `~/.config/amux/settings.json` | Keys, theme, language, TODO pane width, default agent and snippets. Changes in the settings screen are saved immediately. After editing by hand, run `amux reload-settings` |
+| `~/.config/amux/settings.json` | Keys, theme, language, TODO pane width, default agent and snippets. Changes in the settings screen are saved immediately. Edits by hand are read within a second; if the file cannot be read as JSON, amux keeps the previous settings and shows a warning in the top line until it is fixed |
 | `~/.config/amux/schedules.json` | Schedules. Written from a template if missing |
 | `~/.config/amux/themes/*.json` | Your own themes (built-in themes are also available) |
 | `~/.local/state/amux/todo.db` | TODOs and projects |

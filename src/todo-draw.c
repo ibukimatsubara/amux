@@ -1359,14 +1359,23 @@ todo_project_tabs(struct client *c, struct session *s)
 	return (out);
 }
 
-/* The app header line, in the theme's dim text. */
+/*
+ * The app header line, in the theme's dim text, with a warning while
+ * settings.json cannot be read.
+ */
 char *
 todo_header(void)
 {
 	char	*out;
 
-	xasprintf(&out, "#[fg=%s]amux v0.1.0#[default]",
-	    todo_colour(TODO_ROLE_TEXT_DIM));
+	if (!todo_settings_broken) {
+		xasprintf(&out, "#[fg=%s]amux v" AMUX_VERSION "#[default]",
+		    todo_colour(TODO_ROLE_TEXT_DIM));
+		return (out);
+	}
+	xasprintf(&out, "#[fg=%s]amux v" AMUX_VERSION "#[default]  "
+	    "#[fg=%s]%s#[default]", todo_colour(TODO_ROLE_TEXT_DIM),
+	    todo_colour(TODO_ROLE_ERROR), tr(MSG_SETTINGS_BROKEN));
 	return (out);
 }
 
