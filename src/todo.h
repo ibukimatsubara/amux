@@ -66,8 +66,6 @@ enum todo_message {
 	MSG_COL_IMPLEMENT,
 	MSG_COL_REVIEW,
 	MSG_COL_APPROVED,
-	MSG_HOME_NONE,
-	MSG_HOME_ISSUE,
 	MSG_HOME_TAB,
 	MSG_STATE_TODO,
 	MSG_STATE_IMPLEMENTING,
@@ -367,6 +365,7 @@ struct todo_home_candidate {
 	u_int			 column;
 	int64_t			 project_id;
 	struct todo_card	 card;
+	int			 group;
 	int64_t			 when;
 };
 
@@ -436,6 +435,16 @@ u_int	todo_agent_models(enum todo_agent, struct todo_model **);
 void	todo_agent_models_free(struct todo_model *);
 
 const char *todo_agent_model_name(enum todo_agent, const char *);
+
+/*
+ * The agent and model a conversation starts with. The caller frees the
+ * returned reason, which is NULL when they can start. *modelp is NULL when
+ * the agent starts on its own model, otherwise the given model string, not a
+ * copy; for dsh-tui it is passed on to start dsh-tui on a home of its own
+ * with that route.
+ */
+char	*todo_agent_resolve(const char *, const char *, enum todo_agent *,
+	    const char **);
 
 /* The effort levels for the model; NULL when the agent takes no effort. */
 u_int	todo_agent_efforts(enum todo_agent, const char *, const char ***);
@@ -621,8 +630,6 @@ struct todo_home_item {
 	struct todo_card	 card;
 };
 
-extern enum todo_message todo_home_headings[TODO_COLUMNS];
-
 void	todo_home_sort(int64_t);
 
 u_int	todo_home_column_count(u_int);
@@ -751,6 +758,15 @@ void	todo_enter(struct client *, struct winlink *);
 struct winlink *todo_link_window(struct session *, struct winlink *);
 
 void	todo_enter_card(struct client *, struct session *, struct winlink *);
+
+/*
+ * Flags for todo_spawn_card_common: TODO_SPAWN_DETACHED starts the window
+ * without switching to it, and TODO_SPAWN_DSH_ROUTE lets session start give
+ * dsh-tui the route its model names; without the latter a dsh-tui model stays
+ * unused.
+ */
+#define TODO_SPAWN_DETACHED 0x1
+#define TODO_SPAWN_DSH_ROUTE 0x2
 
 struct winlink *todo_spawn_card_common(struct session *,
 		    struct client *, struct cmdq_item *, struct todo_card *, int,

@@ -11,7 +11,8 @@ PATH=/bin:/usr/bin
 TERM=screen
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
-TMUX="$TEST_TMUX -LtestA$$ -f/dev/null"
+UPSTREAM_CONF=./upstream.conf
+TMUX="$TEST_TMUX -LtestA$$ -f$UPSTREAM_CONF"
 
 TMP=$(mktemp)
 OUT=$(mktemp)
@@ -37,7 +38,8 @@ $TMUX ls -F':#{window_width} #{window_height}' >>$OUT
 printf ":80 24\n:80 24\n"|cmp -s $OUT - || exit 1
 stop_server $TMUX || exit 1
 
-cat <<EOF|$TMUX -f/dev/null -C new -x 100 -y 50 >$TMP
+# Named: amux moves the client of a plain unnamed "new" to its home session.
+cat <<EOF|$TMUX -f/dev/null -C new -s ccs -x 100 -y 50 >$TMP
 ls -F':#{window_width} #{window_height}'
 refresh -C 80,24
 EOF

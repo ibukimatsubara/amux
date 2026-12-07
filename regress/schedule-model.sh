@@ -171,6 +171,9 @@ cat >"$CONF/schedules.json" <<'EOF'
   "prompt": "p-agy"},
  {"name": "dsh", "projects": ["proj"], "agent": "dsh-tui",
   "trigger": {"every": "2s"}, "prompt": "p-dsh"},
+ {"name": "dsh モデル", "projects": ["proj"], "agent": "dsh-tui",
+  "model": "deepseek-official/deepseek-v4-pro", "trigger": {"every": "2s"},
+  "prompt": "p-dsh-model"},
  {"name": "使えない", "projects": ["proj"],
   "agent": "nope", "trigger": {"every": "2s"}, "prompt": "p-nope"}
 ]}
@@ -229,6 +232,15 @@ has_pair "$agy_args" --model agy-model-two ||
 	fail "agy was not started with --model agy-model-two"
 has_pair "$agy_args" --effort xhigh || fail "agy was not started with --effort xhigh"
 wait_for 'run_args dsh-tui p-dsh >/dev/null' "the dsh-tui schedule did not start dsh-tui with its prompt"
+# A model a schedule keeps for dsh-tui stays unused, as before #67: only
+# session start gives dsh-tui a home, patch and backend of amux's.
+wait_for 'run_args dsh-tui p-dsh-model >/dev/null' \
+    "the dsh-tui schedule with a model did not start dsh-tui"
+dsh_args=$(run_args dsh-tui p-dsh-model)
+printf '%s\n' "$dsh_args" | grep -qx -- --backend &&
+	fail "a dsh-tui schedule's model opened a backend of amux's"
+[ "$(printf '%s\n' "$dsh_args" | grep -cx -- --patch)" -eq 1 ] ||
+	fail "a dsh-tui schedule's model added a patch: $dsh_args"
 
 # A schedule naming an agent amux does not know is not loaded, so never runs.
 sleep 0.5

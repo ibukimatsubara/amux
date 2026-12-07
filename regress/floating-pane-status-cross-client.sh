@@ -9,10 +9,11 @@ LC_ALL=C.UTF-8
 export PATH TERM LC_ALL
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
+UPSTREAM_CONF=./upstream.conf
 
 DIR=$(mktemp -d) || exit 1
-INNER="$TEST_TMUX -Lstatuscc-inner-$$ -f/dev/null"
-OUTER="$TEST_TMUX -Lstatuscc-outer-$$ -f/dev/null"
+INNER="$TEST_TMUX -Lstatuscc-inner-$$ -f$UPSTREAM_CONF"
+OUTER="$TEST_TMUX -Lstatuscc-outer-$$ -f$UPSTREAM_CONF"
 CAPTURE=$DIR/capture
 
 fail()

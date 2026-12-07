@@ -19,10 +19,11 @@ LC_ALL=C.UTF-8
 export PATH TERM LC_ALL
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
+UPSTREAM_CONF=./upstream.conf
 
 DIR=$(mktemp -d) || exit 1
-INNER="$TEST_TMUX -Lredraw-multi-inner-$$ -f/dev/null"
-OUTER="$TEST_TMUX -Lredraw-multi-outer-$$ -f/dev/null"
+INNER="$TEST_TMUX -Lredraw-multi-inner-$$ -f$UPSTREAM_CONF"
+OUTER="$TEST_TMUX -Lredraw-multi-outer-$$ -f$UPSTREAM_CONF"
 CAPTURE=$DIR/capture
 
 fail()
@@ -146,10 +147,10 @@ RIGHT=$(echo "$PANES" | sort -k2 -n | tail -1 | cut -d' ' -f1)
 [ -n "$LEFT" ] && [ -n "$RIGHT" ] || fail "could not find outer panes"
 
 $OUTER respawn-pane -k -t "$LEFT" \
-    "$TEST_TMUX -Lredraw-multi-inner-$$ -f/dev/null attach-session -t inner" ||
+    "$TEST_TMUX -Lredraw-multi-inner-$$ -f$UPSTREAM_CONF attach-session -t inner" ||
     exit 1
 $OUTER respawn-pane -k -t "$RIGHT" \
-    "$TEST_TMUX -Lredraw-multi-inner-$$ -f/dev/null attach-session -t inner" ||
+    "$TEST_TMUX -Lredraw-multi-inner-$$ -f$UPSTREAM_CONF attach-session -t inner" ||
     exit 1
 
 wait_for_clients

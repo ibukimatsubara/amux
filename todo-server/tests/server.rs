@@ -48,7 +48,9 @@ impl Env {
 
     fn command(&self) -> Command {
         let mut c = Command::new(BIN);
-        c.env("HOME", &self.home).env("TMUX_TMPDIR", &self.tmpdir);
+        c.env("HOME", &self.home)
+            .env("XDG_DATA_HOME", self.home.join(".local/share"))
+            .env("TMUX_TMPDIR", &self.tmpdir);
         c
     }
 

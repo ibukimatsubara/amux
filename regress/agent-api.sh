@@ -43,8 +43,39 @@ stty -echo -icanon min 1
 exec cat >>"$HOME/in-\$\$"
 EOF
 chmod +x "$DIR/bin/claude"
+# Stand-ins for Codex, Pi, agy and dsh-tui, recording their arguments the same
+# way. Pi lists its models only once $HOME/pi-models exists, agy always lists
+# one, and dsh-tui also records the HOME it runs with.
+for a in codex pi agy dsh-tui; do
+	cat >"$DIR/bin/$a" <<EOF
+#!/bin/sh
+case "$a \$1" in
+"pi --list-models")
+	echo "provider  model  context"
+	[ -f "$HOME/pi-models" ] && echo "prov      m1     1M"
+	exit 0;;
+"agy models")
+	printf 'agy-m1\tAgy M1\n'
+	exit 0;;
+esac
+printf '%s\n' "\$HOME" >"$HOME/$a-home-\$\$"
+printf '%s\n' "\$@" >"$HOME/$a-args-\$\$"
+stty -echo -icanon min 1
+exec cat >/dev/null
+EOF
+	chmod +x "$DIR/bin/$a"
+done
 PATH=$DIR/bin:$PATH
 export PATH
+# The models Codex lists, and the model dsh-tui's own /model picked.
+mkdir -p "$HOME/.codex" "$HOME/.dsh-tui"
+cat >"$HOME/.codex/models_cache.json" <<EOF
+{"models":[{"slug":"gpt-test","display_name":"GPT Test","visibility":"list"}]}
+EOF
+cat >"$HOME/.dsh-tui/model.json" <<EOF
+{"provider":"deepseek-official","model":"deepseek-v4.1-flash"}
+EOF
+echo '{"effort":"high"}' >"$HOME/.dsh-tui/effort.json"
 
 fail()
 {
@@ -72,6 +103,21 @@ wait_for()
 		i=$((i + 1))
 	done
 	fail "timed out: $2"
+}
+
+# Whether a stand-in whose files start with $1 was started with the message $2,
+# and its arguments, one per line in the list "a", pass the Python expression $3.
+started()
+{
+	python3 - "$@" <<'EOF'
+import glob, sys
+prefix, message, expr = sys.argv[1:4]
+for f in glob.glob(prefix + "*"):
+    a = open(f).read().split("\n")[:-1]
+    if message in a:
+        sys.exit(0 if eval(expr) else 1)
+sys.exit(1)
+EOF
 }
 
 # Check a JSON document on stdin with a Python expression over "d".
@@ -271,6 +317,118 @@ printf -- '- fold it\n' | $AMUX session start --project proj \
 check "d['about']['kind'] == 'issue' and d['about']['number'] == 10 and
     d['about']['title'] == 'Fold the API'" \
     <"$DIR/fold.json" || fail "session start on a folded Issue is wrong"
+wait_for 'started "$HOME/args-" "- fold it" True' \
+    "Claude Code was not started on the folded Issue"
+started "$HOME/args-" "- fold it" '"--model" not in a' ||
+	fail "a session start without --model gave Claude Code a model"
+
+# --- choosing the agent and model (#67) ---
+
+# --agent and --model pick them for this one conversation, with the names the
+# settings use; the model reaches the agent's command line.
+printf 'review it\n' | $AMUX session start --project proj --about pr:8 \
+    --agent codex --model gpt-test --by Favi --message-stdin --json \
+    >"$DIR/codex.json" ||
+	fail "session start with codex failed: $(cat "$DIR/codex.json")"
+check "d['agent'] == 'codex' and d['about']['kind'] == 'pr' and
+    d['about']['number'] == 8" <"$DIR/codex.json" ||
+	fail "session start with codex returned the wrong session"
+CID=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])' \
+    <"$DIR/codex.json")
+[ "$($AMUX display -p -t "$CID" '#{@started_by}')" = Favi ] ||
+	fail "--by is lost with --agent"
+wait_for 'started "$HOME/codex-args-" "review it" True' \
+    "Codex was not started with the message"
+started "$HOME/codex-args-" "review it" \
+    'a[a.index("-m") + 1] == "gpt-test" and a[a.index("--") + 1] == "review it"' ||
+	fail "Codex was not given the model"
+
+# --agent alone starts the agent on its own default model.
+printf 'codex default\n' | $AMUX session start --project proj --about pr:8 \
+    --agent codex --message-stdin --json | check "d['agent'] == 'codex'" ||
+	fail "session start with --agent codex alone failed"
+wait_for 'started "$HOME/codex-args-" "codex default" True' \
+    "Codex was not started without a model"
+started "$HOME/codex-args-" "codex default" '"-m" not in a' ||
+	fail "Codex was given a model nobody asked for"
+
+# --model alone is a Claude Code model.
+printf 'claude opus\n' | $AMUX session start --project proj --about issue:7 \
+    --model opus --message-stdin --json | check "d['agent'] == 'claude'" ||
+	fail "session start with --model opus failed"
+wait_for 'started "$HOME/args-" "claude opus" True' \
+    "Claude Code was not started with --model opus"
+started "$HOME/args-" "claude opus" 'a[a.index("--model") + 1] == "opus"' ||
+	fail "Claude Code was not given the model"
+
+# dsh-tui takes no model on its command line and runs on the one its own /model
+# saved. With --model it runs on a HOME of its own whose .dsh-tui has every file
+# but model.json, and a patch names the model; the DSH backend is opened, not
+# one /kernel kept. A bare model name takes the provider /model saved.
+for m in deepseek-v4.1-flash deepseek-official/deepseek-v4.1-flash; do
+	printf 'widget %s\n' "$m" | $AMUX session start --project proj \
+	    --about issue:7 --agent dsh-tui --model "$m" --message-stdin \
+	    --json >"$DIR/dsh.json" ||
+		fail "session start with dsh-tui and $m failed: $(cat "$DIR/dsh.json")"
+	check "d['agent'] == 'dsh-tui'" <"$DIR/dsh.json" ||
+		fail "session start with dsh-tui returned the wrong session"
+	wait_for 'started "$HOME/dsh-tui-args-" "widget $m" True' \
+	    "dsh-tui was not started with $m"
+	started "$HOME/dsh-tui-args-" "widget $m" \
+	    '"--model" not in a and "-m" not in a' ||
+		fail "dsh-tui was given a model on its command line"
+	started "$HOME/dsh-tui-args-" "widget $m" \
+	    'a[a.index("--backend") + 1] == "dsh"' ||
+		fail "dsh-tui was not told to open the DSH backend for $m"
+done
+printf 'widget default\n' | $AMUX session start --project proj --about issue:7 \
+    --agent dsh-tui --message-stdin --json | check "d['agent'] == 'dsh-tui'" ||
+	fail "session start with --agent dsh-tui alone failed"
+wait_for 'started "$HOME/dsh-tui-args-" "widget default" True' \
+    "dsh-tui was not started without a model"
+started "$HOME/dsh-tui-args-" "widget default" '"--backend" not in a' ||
+	fail "dsh-tui without --model did not keep its own backend"
+
+# A combination that would start another model fails with the reason, and
+# starts nothing.
+WINDOWS=$($AMUX list-windows -t proj | wc -l | tr -d ' ')
+bad_start()
+{
+	printf 'never\n' | $AMUX session start --project proj --about issue:7 \
+	    "$@" --message-stdin --json >"$DIR/err.json"
+	rc=$?
+	[ $rc -eq 2 ] || fail "session start $* exited $rc, not 2"
+	check "d['error'] == 'invalid_argument'" <"$DIR/err.json" ||
+		fail "session start $* is not invalid_argument"
+}
+bad_start --agent dsh-tui --model deepseek-official/
+bad_start --agent dsh-tui --model /deepseek-v4-pro
+bad_start --agent codex --model gpt-nope
+check "'gpt-test' in d['reason']" <"$DIR/err.json" ||
+	fail "the Codex error does not name the models Codex offers"
+bad_start --model gpt-test
+check "'claude' in d['reason']" <"$DIR/err.json" ||
+	fail "a --model without --agent does not say it is Claude Code's"
+bad_start --agent nope
+bad_start --agent pi --model prov/m
+check "'reload-settings' in d['reason'] and 'Codex' not in d['reason']" \
+    <"$DIR/err.json" ||
+	fail "an empty Pi model list does not say how to read it again"
+mv "$HOME/.dsh-tui/model.json" "$HOME/.dsh-tui/model.json.away"
+bad_start --agent dsh-tui --model deepseek-v4.1-flash
+mv "$HOME/.dsh-tui/model.json.away" "$HOME/.dsh-tui/model.json"
+[ "$($AMUX list-windows -t proj | wc -l | tr -d ' ')" -eq "$WINDOWS" ] ||
+	fail "a refused session start opened a window"
+
+# The choice was for those conversations only: the next one is Claude Code
+# again, with no model.
+printf 'plain again\n' | $AMUX session start --project proj --about issue:7 \
+    --message-stdin --json | check "d['agent'] == 'claude'" ||
+	fail "a plain session start after --agent is not Claude Code"
+wait_for 'started "$HOME/args-" "plain again" True' \
+    "Claude Code was not started after --agent"
+started "$HOME/args-" "plain again" '"--model" not in a' ||
+	fail "a plain session start after --agent gave Claude Code a model"
 
 # --- schedules ---
 
@@ -362,13 +520,15 @@ cat >"$DIR/mcp.in" <<EOF
 {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"project_add","arguments":{"dir":""}}}
 {"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"todo_list","arguments":{}}}
 {"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"noseparator","arguments":{}}}
+{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"session_start","arguments":{"project":"proj","about":"pr:8","agent":"codex","model":"gpt-test","by":"Favi","message":"from mcp"}}}
+{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"session_start","arguments":{"project":"proj","about":"issue:7","agent":"codex","model":"gpt-nope","message":"never from mcp"}}}
 EOF
 env -u AMUX -u TMUX LC_ALL=C LANG=C LC_CTYPE=C \
     $AMUX mcp <"$DIR/mcp.in" >"$DIR/mcp.out" || fail "amux mcp failed"
 python3 - "$DIR/mcp.out" "$SEMI_DIR" <<'EOF' || fail "amux mcp answered wrongly: $(cat "$DIR/mcp.out")"
 import json, sys
 r = {m["id"]: m for m in map(json.loads, open(sys.argv[1])) if "id" in m}
-assert set(r) == {1, 2, 3, 4, 5, 6, 7, 8, 9}, r
+assert set(r) == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}, r
 assert r[1]["result"]["serverInfo"]["name"] == "amux"
 tools = {t["name"]: t for t in r[2]["result"]["tools"]}
 assert {"session_start", "session_send", "session_stop", "project_list",
@@ -377,6 +537,9 @@ assert "message" in tools["session_start"]["inputSchema"]["properties"]
 assert "message" in tools["session_start"]["inputSchema"]["required"]
 assert "by" in tools["session_start"]["inputSchema"]["properties"]
 assert "by" not in tools["session_start"]["inputSchema"]["required"]
+for name in ("agent", "model"):
+    assert name in tools["session_start"]["inputSchema"]["properties"], name
+    assert name not in tools["session_start"]["inputSchema"]["required"], name
 out = json.loads(r[3]["result"]["content"][0]["text"])
 assert [p["name"] for p in out["items"]] == ["proj"], out
 assert not r[3]["result"].get("isError")
@@ -396,6 +559,147 @@ assert "invalid_argument" in r[7]["result"]["content"][0]["text"], r[7]
 out = json.loads(r[8]["result"]["content"][0]["text"])
 assert "日本語の資料" in [t["title"] for t in out["items"]], out
 assert r[9]["error"]["message"] == "unknown tool", r[9]
+# session_start takes the agent and model as the CLI does.
+assert not r[10]["result"].get("isError"), r[10]
+assert json.loads(r[10]["result"]["content"][0]["text"])["agent"] == "codex", r[10]
+assert r[11]["result"]["isError"] is True, r[11]
+assert "invalid_argument" in r[11]["result"]["content"][0]["text"], r[11]
+assert "gpt-test" in r[11]["result"]["content"][0]["text"], r[11]
 EOF
+wait_for 'started "$HOME/codex-args-" "from mcp" True' \
+    "session_start over MCP did not start Codex"
+started "$HOME/codex-args-" "from mcp" 'a[a.index("-m") + 1] == "gpt-test"' ||
+	fail "session_start over MCP did not give Codex the model"
+started "$HOME/codex-args-" "never from mcp" True &&
+	fail "a refused session_start over MCP started Codex"
+
+# --- every agent picks its model per conversation, through CLI and MCP ---
+
+touch "$HOME/pi-models"
+$AMUX reload-settings || fail "reload-settings failed"
+wait_for 'printf "x\n" | $AMUX session start --project proj --about issue:7 \
+    --agent pi --model nope --message-stdin --json 2>/dev/null |
+    grep -q "prov/m1"' "Pi's model list was not read again"
+bad_start --agent pi --model nope
+bad_start --agent agy --model nope
+check "'agy-m1' in d['reason']" <"$DIR/err.json" ||
+	fail "the agy error does not name the models agy offers"
+
+# Start through $1 (cli or mcp) agent $2 with model $3 (empty: none) and the
+# message $4.
+start_with()
+{
+	if [ "$1" = cli ]; then
+		printf '%s\n' "$4" | $AMUX session start --project proj \
+		    --about issue:7 ${2:+--agent "$2"} ${3:+--model "$3"} \
+		    --message-stdin --json >"$DIR/start1.json" ||
+			fail "session start $2 $3 failed: $(cat "$DIR/start1.json")"
+		return
+	fi
+	python3 - "$2" "$3" "$4" >"$DIR/mcp1.in" <<'EOF'
+import json, sys
+agent, model, message = sys.argv[1:4]
+args = {"project": "proj", "about": "issue:7", "message": message}
+if agent:
+    args["agent"] = agent
+if model:
+    args["model"] = model
+print(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+    "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+    "clientInfo": {"name": "test", "version": "1"}}}))
+print(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+print(json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+    "params": {"name": "session_start", "arguments": args}}))
+EOF
+	env -u AMUX -u TMUX $AMUX mcp <"$DIR/mcp1.in" | python3 -c '
+import json, sys
+r = [m for m in map(json.loads, sys.stdin) if m.get("id") == 2][0]["result"]
+sys.exit(1 if r.get("isError") else 0)' ||
+		fail "session_start $2 $3 over MCP failed"
+}
+
+# Check what agent $1 (its argument files start with $2) got for message $3:
+# the Python expression $4 over its arguments "a".
+started_with()
+{
+	sw_files=$2
+	sw_message=$3
+	wait_for 'started "$HOME/$sw_files" "$sw_message" True' 	    "$1 was not started with: $3"
+	started "$HOME/$2" "$3" "$4" || fail "$1 got the wrong arguments for: $3"
+}
+
+for via in cli mcp; do
+	start_with $via claude sonnet "claude explicit $via"
+	started_with claude args- "claude explicit $via" \
+	    'a[a.index("--model") + 1] == "sonnet"'
+	start_with $via claude "" "claude default $via"
+	started_with claude args- "claude default $via" '"--model" not in a'
+
+	start_with $via codex gpt-test "codex explicit $via"
+	started_with codex codex-args- "codex explicit $via" \
+	    'a[a.index("-m") + 1] == "gpt-test"'
+	start_with $via codex "" "codex default $via"
+	started_with codex codex-args- "codex default $via" '"-m" not in a'
+
+	start_with $via pi prov/m1 "pi explicit $via"
+	started_with pi pi-args- "pi explicit $via" \
+	    'a[a.index("--model") + 1] == "prov/m1"'
+	start_with $via pi "" "pi default $via"
+	started_with pi pi-args- "pi default $via" '"--model" not in a'
+
+	start_with $via agy agy-m1 "agy explicit $via"
+	started_with agy agy-args- "--prompt-interactive=agy explicit $via" \
+	    'a[a.index("--model") + 1] == "agy-m1"'
+	start_with $via agy "" "agy default $via"
+	started_with agy agy-args- "--prompt-interactive=agy default $via" \
+	    '"--model" not in a'
+
+	for m in deepseek-official/deepseek-v4-pro deepseek-v4-pro; do
+		start_with $via dsh-tui $m "dsh explicit $via $m"
+		started_with dsh-tui dsh-tui-args- "dsh explicit $via $m" \
+		    'a[a.index("--backend") + 1] == "dsh" and a.count("--patch") == 2'
+		python3 - "$HOME" "dsh explicit $via $m" <<'EOF' ||
+import glob, os, sys
+home, message = sys.argv[1:3]
+for f in glob.glob(home + "/dsh-tui-args-*"):
+    a = open(f).read().split("\n")[:-1]
+    if message in a:
+        break
+run_home = open(f.replace("-args-", "-home-")).read().strip()
+assert run_home != home, run_home
+# model.json is a directory, so no /model in another conversation on this
+# route can put a model there before dsh-tui reads it.
+pref = run_home + "/.dsh-tui/model.json"
+assert os.path.isdir(pref) and not os.path.islink(pref), run_home
+assert os.path.realpath(run_home + "/.dsh-tui/effort.json") == \
+    os.path.realpath(home + "/.dsh-tui/effort.json"), run_home
+assert os.path.realpath(run_home + "/.codex") == \
+    os.path.realpath(home + "/.codex"), run_home
+patches = [a[i + 1] for i, x in enumerate(a) if x == "--patch"]
+route = [open(p).read() for p in patches if "deepseek" in open(p).read()]
+assert len(route) == 1, patches
+assert "provider: \"deepseek-official\"" in route[0], route
+assert "model: \"deepseek-v4-pro\"" in route[0], route
+assert "backend: \"dsh\"" in route[0], route
+EOF
+			fail "dsh-tui with $m did not run on its own HOME and model"
+	done
+	start_with $via dsh-tui "" "dsh default $via"
+	started_with dsh-tui dsh-tui-args- "dsh default $via" \
+	    '"--backend" not in a and a.count("--patch") == 1'
+	python3 - "$HOME" "dsh default $via" <<'EOF' ||
+import glob, sys
+home, message = sys.argv[1:3]
+for f in glob.glob(home + "/dsh-tui-args-*"):
+    if message in open(f).read().split("\n"):
+        assert open(f.replace("-args-", "-home-")).read().strip() == home
+        break
+else:
+    sys.exit(1)
+EOF
+		fail "dsh-tui without --model did not run on the real HOME"
+done
+grep -q deepseek-v4.1-flash "$HOME/.dsh-tui/model.json" ||
+	fail "a dsh-tui --model changed dsh-tui's own /model"
 
 exit 0

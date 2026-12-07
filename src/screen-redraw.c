@@ -279,6 +279,7 @@ struct redraw_draw_ctx {
 #define REDRAW_ISOLATES 0x1
 #define REDRAW_DEFAULT_SET 0x2
 #define REDRAW_STATUS_TOP 0x4
+#define REDRAW_PROMPT_TOP 0x8
 };
 
 /* Make redraw flags into a string. */
@@ -1931,6 +1932,9 @@ redraw_set_draw_context(struct redraw_draw_ctx *dctx,
 		dctx->flags |= REDRAW_STATUS_TOP;
 	dctx->status_lines = lines;
 
+	if (options_get_number(s->options, "status-position") == 0)
+		dctx->flags |= REDRAW_PROMPT_TOP;
+
 	if (status_side_at_column(c) == 0)
 		dctx->side_left = status_side_size(c);
 
@@ -2040,7 +2044,7 @@ redraw_draw_pane_prompt_line(struct redraw_draw_ctx *dctx,
 
 	if (wp->prompt == NULL || wp->sx == 0 || wp->sy == 0)
 		return;
-	if (dctx->flags & REDRAW_STATUS_TOP)
+	if (dctx->flags & REDRAW_PROMPT_TOP)
 		prompt_y = 0;
 	else
 		prompt_y = wp->sy - 1;
@@ -2085,10 +2089,10 @@ redraw_draw_pane_prompt(struct redraw_draw_ctx *dctx, struct window_pane *wp)
 	if (wp->prompt == NULL || wp->sx == 0 || wp->sy == 0)
 		return;
 
-	if (~dctx->flags & REDRAW_STATUS_TOP)
-		wy = wp->yoff + (int)wp->sy - 1;
-	else
+	if (dctx->flags & REDRAW_PROMPT_TOP)
 		wy = wp->yoff;
+	else
+		wy = wp->yoff + (int)wp->sy - 1;
 	if (wy < oy || wy >= oy + sy)
 		return;
 	line = wy - oy;
