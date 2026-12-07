@@ -1118,8 +1118,26 @@ fn conversations_come_in_the_order_they_were_recorded() {
         server.kill();
     }
     let server = env.start();
-    let l = server.connect().call(json!({"op": "list_conversations", "project_id": 1}));
+    let mut c = server.connect();
+    let l = c.call(json!({"op": "list_conversations", "project_id": 1}));
     assert_eq!(ids(&l["conversations"]), recorded, "after a restart: {l}");
+
+    // A TODO moved to another project keeps its conversations in both, so
+    // the order is a number amux can compare across projects.
+    let r = c.call(json!({"op": "add_conversation", "project_id": 2, "kind": "todo", "number": 4, "session_id": S4}));
+    assert_eq!(r["ok"], true, "{r}");
+    let orders = |project_id: i64, c: &mut Conn| -> Vec<u64> {
+        let l = c.call(json!({"op": "list_conversations", "project_id": project_id}));
+        l["conversations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["order"].as_u64().expect("each conversation has an order"))
+            .collect()
+    };
+    let mut all = orders(1, &mut c);
+    all.extend(orders(2, &mut c));
+    assert!(all.windows(2).all(|w| w[0] < w[1]), "recorded in this order: {all:?}");
 }
 
 fn project_names(list: &Value) -> Vec<String> {

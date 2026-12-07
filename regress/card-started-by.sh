@@ -7,6 +7,7 @@
 # it after amux restarts. A conversation started on the board shows nothing.
 # A PR card shows who started its linked Issue's conversation, as m lists it,
 # and of two conversations recorded in the same second the later one counts.
+# The home shows it on the cards it gathers too.
 
 PATH=/bin:/usr/bin
 TERM=screen
@@ -107,9 +108,9 @@ print([t["id"] for t in json.load(sys.stdin)["items"] if t["title"] == sys.argv[
 ' "$1"
 }
 
-# The row under a card's title, in the card's column only: its state and who
-# started it.
-card_status()
+# The row OFFSET rows below a card's title (-1 for above), in the card's
+# column only.
+card_row()
 {
 	screen | python3 -c '
 import re, sys, unicodedata
@@ -128,9 +129,15 @@ for i, line in enumerate(lines[:-1]):
     m = title.search(line)
     if m:
         col = width(line[:m.start()])
-        print(cut(lines[i + 1], col - 2, col + 30))
+        print(cut(lines[i + int(sys.argv[2])], col - 2, col + 30))
         break
-' "$1"
+' "$1" "$2"
+}
+
+# The row under a card's title: its state and who started it.
+card_status()
+{
+	card_row "$1" 1
 }
 
 shows_by()
@@ -218,7 +225,7 @@ $AMUX new-session -d -s main -x 170 -y 40 "exec sleep 100" || exit 1
 $AMUX set -g status-interval 0 || exit 1
 $AMUX project add "$HOME/proj" || fail "project add failed"
 wait_for '$AMUX has-session -t proj 2>/dev/null' "no proj session"
-for t in muse grok child mcp board late tie; do
+for t in muse grok child mcp board late tie other; do
 	amux-todo add 1 "task-$t" >/dev/null || fail "adding task-$t failed"
 done
 wait_for '$AMUX todo list --json | grep -q task-tie' "the todos did not arrive"
@@ -251,12 +258,24 @@ $AMUX kill-window -t "$OW" || exit 1
 wait_for 'shows_by task-grok "Grok Bot"' \
     "closing the newest conversation did not show who started the one before"
 
-CW=$(printf 'child task\n' | AMUX_PANE=$($AMUX display -p -t "$MW" '#{pane_id}') \
+SOCK=$($AMUX display -p '#{socket_path}')
+CW=$(printf 'child task\n' | env AMUX="$SOCK,1,0" \
+    AMUX_PANE=$($AMUX display -p -t "$MW" '#{pane_id}') \
     $AMUX session start --project proj --about "todo:$(todo_id task-child)" \
     --message-stdin --json | json id) ||
 	fail "session start from a card's window failed"
 wait_for "shows_by task-child '#$MUSE'" \
     "a conversation started from card $MUSE's window does not show by #$MUSE"
+
+# A pane of another amux server is no card here, even if a pane here has its
+# id.
+printf 'other task\n' | env AMUX="$SOCK-elsewhere,1,0" \
+    AMUX_PANE=$($AMUX display -p -t "$MW" '#{pane_id}') \
+    $AMUX session start --project proj --about "todo:$(todo_id task-other)" \
+    --message-stdin >/dev/null ||
+	fail "session start from another server's window failed"
+wait_for 'shows_by task-other CLI' \
+    "a conversation started from another amux server's window names a card here"
 
 cat >"$DIR/mcp.in" <<EOF
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test-client","version":"1"}}}
@@ -277,6 +296,14 @@ wait_for 'shows_by task-board CLI' "a conversation started from the CLI does not
 	fail "Claude Code was not told who started it"
 prompt_hook "$MW" "muse task"
 prompt_hook "$GW" "grok task"
+
+# The home gathers a replied conversation's card, with who started it.
+$AMUX set -w -t "$MW" @ai_state replied || fail "set @ai_state failed"
+$OUTER send-keys -t outer '[' || exit 1
+wait_for 'screen | grep -q "TODO（プロジェクトなし）"' "the home is not shown"
+wait_for 'card_row task-muse -1 | grep -q "by Muse"' \
+    "the home card does not show who started its conversation"
+attach
 
 # Two conversations recorded in the same second: the later one is the newest,
 # whatever their ids.
