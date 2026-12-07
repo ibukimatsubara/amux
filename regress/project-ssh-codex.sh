@@ -238,6 +238,26 @@ EOF
 start
 kept_and_card || fail "escaped quotes in another setting's text were read as its end"
 
+# Text on several lines inside an array, or under a dotted and quoted key,
+# is a value too, whatever its lines look like.
+cat >"$REMOTE/.codex/config.toml" <<'EOF'
+notify = ["sh", "-c", """
+  [ -n "$1" ] || exit 0
+""", "codex-notify"]
+developer_instructions = "Keep me."
+EOF
+start
+kept_and_card || fail "text on several lines in an array hid the instructions there"
+cat >"$REMOTE/.codex/config.toml" <<'EOF'
+mcp_servers."docs".env.PROMPT = """
+[Context]
+developer_instructions = "Not a setting."
+"""
+developer_instructions = "Keep me."
+EOF
+start
+kept_and_card || fail "text on several lines under a dotted key hid the instructions there"
+
 # Lines ending in CRLF, blanks after a line-ending backslash, and a quoted key
 # are TOML too.
 printf "developer_instructions = '''\r\nline one\r\nline two'''\r\n" \
