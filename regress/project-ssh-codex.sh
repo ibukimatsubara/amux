@@ -220,6 +220,24 @@ EOF
 start
 kept_and_card || fail "another setting's text was read as the instructions there"
 
+# Three quotes in a comment, or escaped in another setting's text, do not
+# start or end a string.
+cat >"$REMOTE/.codex/config.toml" <<'EOF'
+# Multiline strings use """
+developer_instructions = "Keep me."
+EOF
+start
+kept_and_card || fail "three quotes in a comment hid the instructions there"
+cat >"$REMOTE/.codex/config.toml" <<'EOF'
+compact_prompt = """
+Write \""" here
+"developer_instructions" = "Not a setting."
+"""
+developer_instructions = "Keep me."
+EOF
+start
+kept_and_card || fail "escaped quotes in another setting's text were read as its end"
+
 # Lines ending in CRLF, blanks after a line-ending backslash, and a quoted key
 # are TOML too.
 printf "developer_instructions = '''\r\nline one\r\nline two'''\r\n" \
