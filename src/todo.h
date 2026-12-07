@@ -738,7 +738,7 @@ void	todo_show_card(struct client *);
 
 void	todo_show(struct client *);
 
-void	todo_close_gone(struct session *);
+void	todo_close_finished(struct session *);
 
 int
 todo_preview_window(struct window *w);

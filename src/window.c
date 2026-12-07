@@ -2213,6 +2213,53 @@ window_pane_copy_key(struct window_pane *wp, key_code key)
 	}
 }
 
+/* Whether the pane is the one a card's keys go to. */
+static int
+window_pane_card_pane(struct window_pane *wp)
+{
+	struct options		*oo = wp->window->options;
+	const char		*value, *errstr;
+	u_int			 pane;
+
+	if (options_get_only(oo, "@card_pane") == NULL ||
+	    options_get_only(oo, "@card_agent") == NULL)
+		return (0);
+	value = options_get_string(oo, "@card_pane");
+	pane = strtonum(value, 0, UINT_MAX, &errstr);
+	return (errstr == NULL && pane == wp->id);
+}
+
+/* Remember whether the card's conversation has text typed and not sent. */
+static void
+window_pane_draft(struct window_pane *wp, int set)
+{
+	struct options		*oo = wp->window->options;
+	struct options_entry	*o;
+
+	if (!window_pane_card_pane(wp))
+		return;
+	if (set) {
+		if (options_get_only(oo, "@card_draft") == NULL)
+			options_set_string(oo, "@card_draft", 0, "1");
+		return;
+	}
+	if ((o = options_get_only(oo, "@card_draft")) != NULL)
+		options_remove_or_default(o, NULL, NULL);
+}
+
+/* Update the mark for a key: Enter and C-c clear it, typed text sets it. */
+static void
+window_pane_draft_key(struct window_pane *wp, key_code key)
+{
+	key_code	k = key & KEYC_MASK_KEY;
+
+	if (key == '\r' || key == ('c'|KEYC_CTRL))
+		window_pane_draft(wp, 0);
+	else if ((key & (KEYC_CTRL|KEYC_META)) == 0 &&
+	    ((k >= 0x20 && k <= 0x7e) || KEYC_IS_UNICODE(key)))
+		window_pane_draft(wp, 1);
+}
+
 void
 window_pane_paste(struct window_pane *wp, key_code key, char *buf, size_t len)
 {
@@ -2227,6 +2274,7 @@ window_pane_paste(struct window_pane *wp, key_code key, char *buf, size_t len)
 
 	log_debug("%s: %.*s", __func__, (int)len, buf);
 	bufferevent_write(wp->event, buf, len);
+	window_pane_draft(wp, 1);
 
 	if (options_get_number(wp->options, "synchronize-panes"))
 		window_pane_copy_paste(wp, buf, len);
@@ -2298,6 +2346,7 @@ window_pane_key(struct window_pane *wp, struct client *c, struct session *s,
 
 	if (key == '\033' || key == ('c'|KEYC_CTRL))
 		window_pane_interrupted(wp, s);
+	window_pane_draft_key(wp, key);
 
 	if (KEYC_IS_MOUSE(key))
 		return (0);

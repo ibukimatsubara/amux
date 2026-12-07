@@ -168,6 +168,8 @@ static struct todo_open_windows todo_open_windows =
     TAILQ_HEAD_INITIALIZER(todo_open_windows);
 static struct event		 todo_open_windows_step;
 
+static struct event		 todo_close_finished_timer;
+
 struct event		 todo_spin_timer;
 
 static int			 todo_fd = -1;
@@ -274,6 +276,8 @@ static void	todo_request_open_windows(void);
 static void	todo_open_windows_update(struct json_node *);
 static void	todo_open_windows_next(void);
 static void	todo_open_windows_step_callback(int, short, void *);
+static void	todo_close_finished_soon(void);
+static void	todo_close_finished_callback(int, short, void *);
 static void	todo_open_windows_soon(const char *, struct event_payload *,
 		    void *);
 static void	todo_open_windows_callback(int, short, void *);
@@ -1448,6 +1452,8 @@ todo_ai_state_changed(struct session *s, struct window *w, const char *state)
 		return;
 	if (state != NULL && strcmp(state, "working") == 0)
 		todo_ai_working(s, w);
+	else
+		todo_close_finished_soon();
 	todo_ai_state_reflect(s, w);
 }
 
@@ -1963,6 +1969,7 @@ todo_open_windows_step_callback(__unused int fd, __unused short events,
 	/* Nothing left to open, so the list of what is open now is complete. */
 	todo_open_windows_ready = 1;
 	todo_open_windows_changed();
+	todo_close_finished_soon();
 }
 
 static void
@@ -2777,12 +2784,38 @@ todo_close_project(int64_t project_id)
 
 	if (project_id == 0) {
 		if ((s = todo_home_session()) != NULL)
-			todo_close_gone(s);
+			todo_close_finished(s);
 		return;
 	}
 	RB_FOREACH_SAFE(s, sessions, &sessions, s1) {
 		if (todo_project_id(s, &id) && id == project_id)
-			todo_close_gone(s);
+			todo_close_finished(s);
+	}
+}
+
+/*
+ * Close finished cards from the event loop: @ai_state can change while a
+ * pane's output is parsed, and the pane cannot be destroyed then.
+ */
+static void
+todo_close_finished_soon(void)
+{
+	struct timeval	tv = { 0, 0 };
+
+	if (evtimer_pending(&todo_close_finished_timer, NULL))
+		return;
+	evtimer_add(&todo_close_finished_timer, &tv);
+}
+
+static void
+todo_close_finished_callback(__unused int fd, __unused short events,
+    __unused void *data)
+{
+	struct session	*s;
+
+	RB_FOREACH(s, sessions, &sessions) {
+		if (todo_is_board(s))
+			todo_close_finished(s);
 	}
 }
 
@@ -3025,9 +3058,9 @@ todo_back(struct client *c)
 	c->flags &= ~(CLIENT_TODO_WINDOW|CLIENT_TODO_FULL);
 	c->flags |= CLIENT_REDRAWSTATUS;
 	recalculate_sizes();
-	todo_close_gone(c->session);
+	todo_close_finished(c->session);
 	if (project_id >= 1)
-		todo_close_gone(todo_project_session(project_id));
+		todo_close_finished(todo_project_session(project_id));
 	todo_show_card(c);
 }
 
@@ -3436,6 +3469,8 @@ todo_start(void)
 	evtimer_set(&todo_done_timer, todo_done_callback, NULL);
 	evtimer_set(&todo_open_windows_timer, todo_open_windows_callback, NULL);
 	evtimer_set(&todo_open_windows_step, todo_open_windows_step_callback,
+	    NULL);
+	evtimer_set(&todo_close_finished_timer, todo_close_finished_callback,
 	    NULL);
 	todo_reload_settings(NULL);
 	todo_settings_watch_start();

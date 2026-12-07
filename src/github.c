@@ -621,8 +621,7 @@ github_update(int64_t project_id, const char *repo, const char *login,
 		TAILQ_REMOVE(&cards, c, entry);
 		TAILQ_INSERT_TAIL(&p->cards, c, entry);
 	}
-	if (loaded)
-		p->loaded = 1;
+	p->loaded = loaded;
 	free(p->banner);
 	p->banner = NULL;
 	if (banner != NULL)
