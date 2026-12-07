@@ -220,8 +220,9 @@ done
 [ "$before" != "$id" ] || fail "the window started with the resumed id"
 
 # Only the agent's own pane speaks for the conversation: what another pane in
-# the window prints does not change the one a restart resumes.
-other=$($AMUX split-window -d -P -F '#{pane_id}' -t "$w" \
+# the window prints, even the one selected, does not change the one a restart
+# resumes.
+other=$($AMUX split-window -P -F '#{pane_id}' -t "$w" \
     "printf '\\033]7501;conversation=not-this-one\\033\\\\'; exec cat") ||
 	fail "split-window failed"
 sleep 0.5
