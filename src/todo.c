@@ -727,13 +727,13 @@ todo_clamp_offset(struct client *c, struct session *s, u_int column,
 	}
 }
 
-void
-todo_redraw(int64_t project_id, int all)
+/* Follow each client's selection and draw, on the home cache as it is. */
+static void
+todo_redraw_loop(int64_t project_id, int all)
 {
 	struct client	*c;
 	int64_t		 id;
 
-	todo_home_sort(all ? -1 : project_id);
 	TAILQ_FOREACH(c, &clients, entry) {
 		if (c->session == NULL)
 			continue;
@@ -746,6 +746,13 @@ todo_redraw(int64_t project_id, int all)
 		c->flags |= CLIENT_REDRAWSTATUS;
 		todo_show(c);
 	}
+}
+
+void
+todo_redraw(int64_t project_id, int all)
+{
+	todo_home_sort(all ? -1 : project_id);
+	todo_redraw_loop(project_id, all);
 }
 
 /* The GitHub cards of a project changed. */
@@ -1669,11 +1676,10 @@ todo_update(int64_t project_id, struct json_node *todos)
 	    todo_project_session(project_id), p);
 	schedule_todos_changed(project_id);
 	todo_close_project(project_id);
-	/* The home's TODO column is read from its cache, so rebuild it first. */
-	if (project_id == 0)
-		todo_home_sort(0);
+	/* Rebuild the cache before A follows the new TODO on the home. */
+	todo_home_sort(project_id);
 	todo_quick_open(project_id);
-	todo_redraw(project_id, 0);
+	todo_redraw_loop(project_id, 0);
 }
 
 static void
@@ -2729,11 +2735,12 @@ todo_cycle(struct client *c)
 		todo_sel_save(c);
 	if ((p = todo_find_project(project_id)) != NULL)
 		todo_sort_todos(sp, p);
+	todo_home_sort(project_id);
 	todo_clamp_selection(c);
 	if (follow)
 		todo_sel_follow(c);
 	todo_sel_save(c);
-	todo_redraw(project_id, 0);
+	todo_redraw_loop(project_id, 0);
 }
 
 struct todo *
@@ -3171,9 +3178,10 @@ todo_set_card_state(struct client *c, const char *state)
 	}
 	todo_send_card_state(project_id, card.is_pr, card.number, state);
 	github_cards_resort(project_id);
+	todo_home_sort(project_id);
 	todo_clamp_selection(c);
 	todo_sel_save(c);
-	todo_redraw(project_id, 0);
+	todo_redraw_loop(project_id, 0);
 }
 
 /* Put the selected card under あとで判断, or back among the other cards. */
@@ -3202,9 +3210,10 @@ todo_set_deferred(struct client *c, int deferred)
 	}
 	todo_send_deferred(&card, project_id, deferred);
 	todo_deferred_resort();
+	todo_home_sort(-1);
 	todo_clamp_selection(c);
 	todo_sel_save(c);
-	todo_redraw(0, 1);
+	todo_redraw_loop(0, 1);
 }
 
 /*
