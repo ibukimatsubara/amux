@@ -432,6 +432,13 @@ void	todo_agent_models_free(struct todo_model *);
 
 const char *todo_agent_model_name(enum todo_agent, const char *);
 
+/*
+ * The agent and model a conversation starts with; the model is NULL when the
+ * agent starts on its own. Returns why they cannot start, or NULL.
+ */
+char	*todo_agent_resolve(const char *, const char *, enum todo_agent *,
+	    const char **);
+
 /* The effort levels for the model; NULL when the agent takes no effort. */
 u_int	todo_agent_efforts(enum todo_agent, const char *, const char ***);
 
