@@ -78,6 +78,10 @@ $TMUX2 kill-server 2>/dev/null
 $TMUX2 new -d -x40 -y12 "sh -c 'printf \"BIDI-BASE 12345\nBIDI-BASE 67890\"; exec sleep 100'" || exit 1
 $TMUX2 set -g status off || exit 1
 $TMUX2 set -g window-size manual || exit 1
+# Renaming a window redraws only the borders. That redraw writes another
+# U+2069 before each vertical border, and the outer pane joins it to the
+# unchanged cell on its left, so a rename after the attach would double it.
+$TMUX2 set -g automatic-rename off || exit 1
 # Add the Bidi capability before the client attaches.
 $TMUX2 set -ag terminal-overrides ",*:Bidi=\\E[8h" || exit 1
 
