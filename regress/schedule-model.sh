@@ -202,6 +202,11 @@ has_pair "$(run_args claude p-claude)" --model opus ||
 wait_for 'run_args codex p-codex >/dev/null' "the codex schedule did not start Codex with its prompt"
 has_pair "$(run_args codex p-codex)" -m codex-model-a ||
 	fail "Codex was not started with -m codex-model-a"
+# No one is there to answer Codex's hook review, which a schedule's Codex
+# meets when amux has just added its hooks to ~/.codex/hooks.json (#69).
+# It goes before the prompt, where Codex reads it as an option.
+[ "$(run_args codex p-codex | head -n 1)" = --dangerously-bypass-hook-trust ] ||
+	fail "the codex schedule did not start Codex with --dangerously-bypass-hook-trust first"
 wait_for 'run_args pi p-pi >/dev/null' "the pi schedule did not start Pi with its prompt"
 has_pair "$(run_args pi p-pi)" --model prov-b/pi-model-two ||
 	fail "Pi was not started with --model prov-b/pi-model-two"
