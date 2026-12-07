@@ -232,6 +232,8 @@ static struct todo_deferreds	 todo_deferreds =
     TAILQ_HEAD_INITIALIZER(todo_deferreds);
 
 static int	todo_project_cmp(struct todo_project *, struct todo_project *);
+static int	todo_conversation_index_cmp(struct todo_conversation *,
+		    struct todo_conversation *);
 static void	todo_schedule_retry(void);
 static void	todo_disconnect(void);
 static void	todo_clear(void);
@@ -309,6 +311,8 @@ static enum cmd_retval cmd_todo_exec(struct cmd *, struct cmdq_item *);
 static int	todo_home_order_cmp(const void *, const void *);
 
 RB_GENERATE(todo_projects, todo_project, entry, todo_project_cmp);
+RB_GENERATE(todo_conversation_index, todo_conversation, index_entry,
+    todo_conversation_index_cmp);
 
 const struct cmd_entry cmd_todo_entry = {
 	.name = "todo",
@@ -330,6 +334,19 @@ todo_project_cmp(struct todo_project *p1, struct todo_project *p2)
 	if (p1->project_id > p2->project_id)
 		return (1);
 	return (0);
+}
+
+static int
+todo_conversation_index_cmp(struct todo_conversation *tc1,
+    struct todo_conversation *tc2)
+{
+	if (tc1->kind != tc2->kind)
+		return (tc1->kind < tc2->kind ? -1 : 1);
+	if (tc1->number != tc2->number)
+		return (tc1->number < tc2->number ? -1 : 1);
+	if (tc1->order != tc2->order)
+		return (tc1->order < tc2->order ? -1 : 1);
+	return (strcmp(tc1->session_id, tc2->session_id));
 }
 
 static void
@@ -414,6 +431,7 @@ todo_project_get(int64_t project_id)
 	TAILQ_INIT(&p->todos);
 	TAILQ_INIT(&p->card_states);
 	TAILQ_INIT(&p->conversations);
+	RB_INIT(&p->conversation_index);
 	p->home_cards = NULL;
 	p->home_count = 0;
 	p->has_todos = 0;
@@ -1730,8 +1748,10 @@ todo_free_conversations(struct todo_project *p)
 		TAILQ_REMOVE(&p->conversations, tc, entry);
 		free(tc->session_id);
 		free(tc->title);
+		free(tc->started_by);
 		free(tc);
 	}
+	RB_INIT(&p->conversation_index);
 }
 
 static void
@@ -1741,8 +1761,9 @@ todo_conversations_update(int64_t project_id, struct json_node *array)
 	struct todo_conversation	*tc;
 	struct json_node		*node;
 	const char			*kind, *session_id, *title, *agent;
+	const char			*started_by;
 	enum todo_agent			 a;
-	int64_t				 number, created_at;
+	int64_t				 number, created_at, order;
 	u_int				 i;
 
 	todo_free_conversations(p);
@@ -1776,9 +1797,17 @@ todo_conversations_update(int64_t project_id, struct json_node *array)
 		tc->session_id = json_decode_string(session_id);
 		if (json_find_string(node, "title", &title, NULL) == 0)
 			tc->title = json_decode_string(title);
+		if (json_find_string(node, "started_by", &started_by, NULL) == 0)
+			tc->started_by = json_decode_string(started_by);
 		tc->created_at = created_at;
+		tc->order = 0;
+		if (json_find_number(node, "order", &order, NULL) == 0)
+			tc->order = order;
 		TAILQ_INSERT_TAIL(&p->conversations, tc, entry);
+		RB_INSERT(todo_conversation_index, &p->conversation_index, tc);
 	}
+	/* A TODO's conversations can be in any project: redraw every board. */
+	todo_redraw(0, 1);
 }
 
 /* Drop the states of cards that amux-github no longer has on the board. */

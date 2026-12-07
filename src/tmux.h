@@ -4600,7 +4600,7 @@ int64_t		 todo_todo_last_id(int64_t);
 int64_t		 todo_todo_find(int64_t, const char *, int64_t);
 const char	*todo_todo_title(int64_t, int64_t);
 int		 todo_schedule_run(int64_t, int, int64_t, const char *, int,
-		     const char *, const char *, int, u_int *);
+		     const char *, const char *, int, const char *, u_int *);
 int		 todo_github_order(struct session *, const struct github_card *,
 		     int64_t *);
 int		 todo_typing(struct client *);
@@ -4678,6 +4678,9 @@ char			*json_to_string_pretty(struct json_node *);
 struct json_node	*json_find(struct json_node *, const char *);
 struct json_node	*json_array_first(struct json_node *);
 struct json_node	*json_array_next(struct json_node *);
+struct json_node	*json_object_first(struct json_node *);
+struct json_node	*json_object_next(struct json_node *);
+const char		*json_get_key(struct json_node *);
 int			 json_get_string(struct json_node *, const char **);
 int			 json_get_number(struct json_node *, int64_t *);
 int			 json_get_boolean(struct json_node *, int *);
