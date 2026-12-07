@@ -3,9 +3,11 @@
 # A card whose work is over closes its conversations once they are idle: a TODO
 # set to done, an Issue or PR that left the board. A conversation that is
 # working or waiting for an answer stays until it replies, one with text typed
-# and not sent stays until the text is sent, and one a terminal is in stays
-# until the keys come back to the board. A shell opened for a done TODO stays.
-# A closed conversation is resumed from the done card's m dialog. A fake
+# and not sent stays until the text is sent and answered, and one a terminal is
+# in stays until the keys come back to the board. A conversation a schedule
+# opens stays until it answers. A shell opened for a done TODO stays. A closed
+# conversation is resumed from the done card's m dialog. A window linked into
+# another project's board is closed only by its own project. A fake
 # amux-github stands in for the real one.
 
 PATH=/bin:/usr/bin
@@ -268,16 +270,21 @@ keys C-]
 wait_for '! open "$WR"' "the resumed conversation did not close once the keys came back"
 
 # A done TODO's conversation that is working or waiting stays until it
-# replies. One with text typed and not sent stays; a new line in the text does
-# not send it, C-c clears it. Its shell stays.
+# replies. One with text typed or pasted and not sent stays; a new line in the
+# text does not send it. Text sent keeps it until claude takes it and answers;
+# C-c clears text not sent. Its shell stays.
 ID2=$($TEST_AMUX_TODO add 1 "second todo" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
 wait_for 'screen | grep -q "second todo"' "the second TODO is not shown"
 W=$(start "todo:$ID2") || fail "starting the working conversation failed"
 Q=$(start "todo:$ID2") || fail "starting the waiting conversation failed"
 D=$(start "todo:$ID2") || fail "starting the typed conversation failed"
+PA=$(start "todo:$ID2") || fail "starting the pasted conversation failed"
 $INNER set -w -t "$Q" @ai_state waiting || exit 1
 $INNER set -w -t "$D" @ai_state replied || exit 1
+$INNER set -w -t "$PA" @ai_state replied || exit 1
 $INNER send-keys -t "$D" -l "half" || exit 1
+$INNER set-buffer -b pasted "pasted text" || exit 1
+$INNER paste-buffer -b pasted -t "$PA" || exit 1
 keys k k k
 wait_for 'right | grep -q "second todo" || [ "$(shown)" = "todo $ID2" ]' \
 	"the second TODO is not selected"
@@ -296,19 +303,29 @@ sleep 0.3
 open "$W" || fail "the working conversation of a done TODO closed"
 open "$Q" || fail "the waiting conversation of a done TODO closed"
 open "$D" || fail "the conversation with text not sent closed"
+open "$PA" || fail "the conversation with text pasted and not sent closed"
 open "$S" || fail "the shell of a done TODO closed"
 $INNER set -w -t "$W" @ai_state replied || exit 1
 wait_for '! open "$W"' "the done TODO's conversation did not close when it replied"
-$INNER set -w -t "$Q" @ai_state working || exit 1
+# Keys answering the question are not text typed in the input.
+$INNER send-keys -t "$Q" 1 Enter || exit 1
 $INNER set -w -t "$Q" @ai_state replied || exit 1
 wait_for '! open "$Q"' "the done TODO's conversation did not close after the answer"
 $INNER send-keys -t "$D" S-Enter || exit 1
 $INNER set -w -t "$D" @ai_state replied || exit 1
 sleep 0.3
 open "$D" || fail "a new line in the text closed the conversation"
-$INNER send-keys -t "$D" C-c || exit 1
+$INNER send-keys -t "$D" Enter || exit 1
+$TEST_AMUX_TODO add 1 "poke" >/dev/null || fail "add failed"
+wait_for 'screen | grep -q "poke"' "the poke TODO is not shown"
+sleep 0.3
+open "$D" || fail "the conversation closed before claude took the text sent"
+$INNER set -w -t "$D" @ai_state working || exit 1
 $INNER set -w -t "$D" @ai_state replied || exit 1
-wait_for '! open "$D"' "the conversation did not close after C-c cleared its text"
+wait_for '! open "$D"' "the conversation did not close after the text sent was answered"
+$INNER send-keys -t "$PA" C-c || exit 1
+$INNER set -w -t "$PA" @ai_state replied || exit 1
+wait_for '! open "$PA"' "the conversation did not close after C-c cleared its text"
 sleep 0.3
 open "$S" || fail "the shell of a done TODO closed with its conversations"
 
@@ -337,5 +354,58 @@ $TEST_AMUX_TODO add 1 "third todo" >/dev/null || fail "add failed"
 wait_for 'screen | grep -q "third todo"' "the third TODO is not shown"
 sleep 0.3
 open "$K" || fail "a conversation closed before amux-github had the repo's data"
+
+# A window linked twice into its board closes once, and the server goes on.
+ID6=$($TEST_AMUX_TODO add 1 "linked twice" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+wait_for 'screen | grep -q "linked twice"' "the TODO linked twice is not shown"
+Y=$(start "todo:$ID6") || fail "starting the conversation linked twice failed"
+$INNER set -w -t "$Y" @ai_state replied || exit 1
+$INNER link-window -d -s "$Y" -t proj: || fail "link-window into the same board failed"
+$TEST_AMUX_TODO set "$ID6" done >/dev/null || fail "set done failed"
+wait_for '! open "$Y"' "the conversation linked twice did not close"
+sleep 0.3
+$INNER has-session -t proj || fail "the server stopped after closing a window linked twice"
+
+# A window linked into another project's board is not closed there: there
+# its TODO is not in the list, but it is not done in its own project.
+mkdir -p "$HOME/proj2"
+$INNER project add "$HOME/proj2" || fail "project add proj2 failed"
+wait_for '$INNER has-session -t proj2 2>/dev/null' "no proj2 session"
+$TEST_AMUX_TODO add 2 "other project" >/dev/null || fail "add to proj2 failed"
+wait_for '$INNER todo list --project proj2 --json 2>/dev/null | grep -q "other project"' \
+	"proj2's TODO did not arrive"
+ID5=$($TEST_AMUX_TODO add 1 "linked elsewhere" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+X=$(start "todo:$ID5") || fail "starting the conversation linked elsewhere failed"
+$INNER set -w -t "$X" @ai_state replied || exit 1
+$INNER link-window -d -s "$X" -t proj2: || fail "link-window into proj2 failed"
+$INNER set -w -t "$X" @ai_state replied || exit 1
+sleep 0.3
+open "$X" || fail "a conversation linked into another project's board closed"
+
+# A conversation a schedule opens on a done card stays until it answers.
+cat >"$HOME/.config/amux/schedules.json" <<'EOF'
+{"schedules": [
+ {"name": "返答のあとに", "projects": ["proj"],
+  "trigger": {"hook": "replied"}, "prompt": "after reply"}
+]}
+EOF
+$INNER reload-settings || fail "reload-settings failed"
+ID7=$($TEST_AMUX_TODO add 1 "scheduled" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+H=$(start "todo:$ID7") || fail "starting the scheduled TODO's conversation failed"
+$TEST_AMUX_TODO set "$ID7" done >/dev/null || fail "set done failed"
+sleep 0.3
+open "$H" || fail "the working conversation of a done TODO closed"
+$INNER set -w -t "$H" @ai_state replied || exit 1
+wait_for 'grep -q -x "after reply" "$HOME"/args-* 2>/dev/null' \
+	"the hook schedule did not start"
+wait_for '! open "$H"' "the replied conversation of the done TODO did not close"
+sleep 0.3
+G=$($INNER list-windows -t proj -F '#{window_id} #{@card_kind} #{@card_id}' |
+    awk -v id="$ID7" '$2 == "todo" && $3 == id { print $1 }')
+[ -n "$G" ] ||
+	fail "the conversation the schedule opened closed before it answered"
+$INNER set -w -t "$G" @ai_state working || exit 1
+$INNER set -w -t "$G" @ai_state replied || exit 1
+wait_for '! open "$G"' "the schedule's conversation did not close when it answered"
 
 exit 0

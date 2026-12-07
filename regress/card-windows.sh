@@ -365,11 +365,12 @@ keys C-]
 
 # Another terminal attaching, even read-only, keeps the window being typed in
 # on the right; the card leaving the board closes it only once the keys come
-# back.
+# back and the text sent there is answered.
 keys l j
 wait_for 'right | grep -q "Later"' "the Issue's details are not shown"
 keys Enter
 wait_for '[ "$(shown)" = "issue 7" ]' "Enter did not open the Issue's window"
+SENT=$(current '#{window_id}')
 $OUTER new-session -d -s other -x 160 -y 16 "$INNER attach -r -t proj" ||
 	exit 1
 wait_for '[ "$($INNER list-clients -t proj | wc -l)" -eq 2 ]' \
@@ -384,8 +385,13 @@ sleep 0.2
 [ "$(shown)" = "issue 7" ] || fail "the window being typed in was closed"
 keys Enter
 keys C-]
+sleep 0.2
+$INNER list-windows -t proj -F "#{@card_kind}" | grep -q issue ||
+	fail "the Issue's window closed before claude took the text sent"
+$INNER set -w -t "$SENT" @ai_state working || exit 1
+$INNER set -w -t "$SENT" @ai_state replied || exit 1
 wait_for '! $INNER list-windows -t proj -F "#{@card_kind}" | grep -q issue' \
-	"the Issue's window did not close after its text was sent and C-]"
+	"the Issue's window did not close after the text sent was answered"
 $OUTER kill-session -t other
 
 # A narrow terminal still shows a PR's number, state and linked Issue under a
