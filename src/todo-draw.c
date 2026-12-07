@@ -995,15 +995,19 @@ todo_home_due(const struct todo_home_item *item)
 	return (NULL);
 }
 
-/* A card gathered on the home: the AI mark, its project and its title. */
+/*
+ * A card gathered on the home: the AI mark, its project, who started its
+ * newest conversation and its title.
+ */
 static void
 todo_add_home_line(struct evbuffer *line, u_int column, u_int card, u_int row,
     u_int width)
 {
 	struct todo_home_item	 item;
 	struct todo_project	*p;
+	struct session		*s;
 	struct github_card	 gc = { 0 };
-	const char		*ai, *mark, *due = NULL;
+	const char		*ai, *by, *mark, *due = NULL;
 	enum todo_colour_role	 role;
 	u_int			 first_width, due_width, keep, name_width;
 
@@ -1014,8 +1018,11 @@ todo_add_home_line(struct evbuffer *line, u_int column, u_int card, u_int row,
 			github_card_find(item.project_id,
 			    item.card.kind == TODO_CARD_PR, item.card.id,
 			    &gc);
-		ai = todo_card_ai_state(todo_project_session(item.project_id),
-		    &item.card, item.card.kind == TODO_CARD_TODO ? NULL : &gc);
+		s = todo_project_session(item.project_id);
+		ai = todo_card_ai_state(s, &item.card,
+		    item.card.kind == TODO_CARD_TODO ? NULL : &gc);
+		by = todo_card_started_by(s, &item.card,
+		    item.card.kind == TODO_CARD_TODO ? NULL : &gc);
 		mark = "?";
 		role = TODO_ROLE_ATTENTION;
 		if (ai != NULL && strcmp(ai, "replied") == 0) {
@@ -1040,6 +1047,7 @@ todo_add_home_line(struct evbuffer *line, u_int column, u_int card, u_int row,
 		if (item.card.kind != TODO_CARD_TODO)
 			evbuffer_add_printf(line, " #%lld",
 			    (long long)item.card.id);
+		todo_add_started_by(line, by);
 		if (item.card.kind == TODO_CARD_ISSUE)
 			todo_add_card_due(line, gc.due, width, keep);
 		return;

@@ -1085,8 +1085,15 @@ todo_api_session_start(struct cmdq_item *item, struct api_call *call)
 		    "AMUX_BY")) != NULL && ee->value != NULL &&
 		    *ee->value != '\0')
 			by = ee->value;
+		/* A pane id means a card here only when AMUX is here too. */
 		if (by == NULL && c != NULL && (ee = environ_find(c->environ,
-		    "AMUX_PANE")) != NULL && (wp = window_pane_find_by_id_str(
+		    "AMUX")) != NULL && ee->value != NULL &&
+		    socket_path != NULL && (value = strchr(ee->value,
+		    ',')) != NULL && (size_t)(value - ee->value) ==
+		    strlen(socket_path) && memcmp(ee->value, socket_path,
+		    (size_t)(value - ee->value)) == 0 &&
+		    (ee = environ_find(c->environ, "AMUX_PANE")) != NULL &&
+		    (wp = window_pane_find_by_id_str(
 		    ee->value)) != NULL && options_get_only(wp->window->options,
 		    "@card_id") != NULL) {
 			value = options_get_string(wp->window->options,

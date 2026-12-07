@@ -355,11 +355,17 @@ struct todo_conversation {
 	char			*title;		/* NULL until the first prompt */
 	char			*started_by;	/* NULL when no one was named */
 	time_t			 created_at;
+	int64_t			 order;		/* recorded in this order */
 
 	TAILQ_ENTRY(todo_conversation) entry;
+	RB_ENTRY(todo_conversation) index_entry;
 };
 
 TAILQ_HEAD(todo_conversations, todo_conversation);
+
+RB_HEAD(todo_conversation_index, todo_conversation);
+RB_PROTOTYPE(todo_conversation_index, todo_conversation, index_entry,
+    todo_conversation_index_cmp);
 
 /* A card a project offers to the home, and the column it goes in. */
 struct todo_home_candidate {
@@ -385,6 +391,7 @@ struct todo_project {
 	struct todo_items	 todos;
 	struct todo_card_states	 card_states;
 	struct todo_conversations conversations;
+	struct todo_conversation_index conversation_index;
 	struct todo_home_candidate *home_cards;
 	u_int			 home_count;
 	int			 has_todos;

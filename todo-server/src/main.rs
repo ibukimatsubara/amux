@@ -228,9 +228,8 @@ struct Conversation {
     started_by: Option<String>,
     created_at: u64,
     agent: String,
-    // The order the conversation was recorded in. Not sent: amux tells two
-    // recorded in the same second apart by the order of the list.
-    #[serde(skip)]
+    // The order the conversation was recorded in, so amux can tell two
+    // recorded in the same second apart across projects.
     order: i64,
 }
 
