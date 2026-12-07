@@ -113,7 +113,7 @@ Claude Code の中では `Ctrl+]`・`Ctrl+q`・`Alt+q` で TODO 欄へ戻りま�
 完了した TODO は、完了から6時間たつと看板に出なくなります。プロジェクトごとに、完了した TODO は新しく完了したものから10件まで出します。どちらも設定画面の「表示」で変えられ、隠した TODO のウィンドウは閉じません。
 キーと TODO 欄の幅は `~/.config/amux/settings.json` で変えます。保存すると1秒以内に自動で読み直します（`amux reload-settings` でもすぐ読み直せます）。
 JSON として読めないときは前の設定のまま動き、いちばん上の行に「settings.json を読み込めません」と赤で出します。直して読み直せると消えます。
-`settings.json` の `started_by_colors` には、会話を始めた名前ごとの色を `{"Muse": "#d2a8ff", "Grok Bot": "colour200"}` のように書きます。色は tmux の色の書き方（`#rrggbb`・`colour200`・`magenta` など）で、読めない色は無視します。書いていない名前は種類ごとにテーマの役割の色になり、どの組み込みテーマでも作業中（`active`）の色とは重なりません。テーマファイルの `colors` で `by_agent`・`by_card`・`by_schedule` を変えられます。
+`settings.json` の `started_by_colors` には、会話を始めた名前ごとの色を `{"Muse": "#d2a8ff", "Grok Bot": "colour200"}` のように書きます。色は tmux の色の書き方（`#rrggbb`・`colour200`・`magenta`・`medium sea green` など）で、書いた色をそのまま使い、読めない色は無視します。書いていない名前は種類ごとにテーマの役割の色になり、どの組み込みテーマでも作業中（`active`）の色とは重なりません。テーマファイルの `colors` で `by_agent`・`by_card`・`by_schedule` を変えられます。
 
 | 名前の種類 | テーマの役割 | github-dark の既定 |
 |---|---|---|
