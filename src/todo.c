@@ -375,14 +375,13 @@ todo_disconnect(void)
 static void
 todo_clear(void)
 {
-	struct todo_project	*p, *p1;
+	struct todo_project	*p;
 	struct todo		*t;
 	struct todo_card_state	*cs;
 
 	todo_usage_clear();
 	todo_deferred_clear();
-	RB_FOREACH_SAFE(p, todo_projects, &todo_projects, p1) {
-		RB_REMOVE(todo_projects, &todo_projects, p);
+	RB_FOREACH(p, todo_projects, &todo_projects) {
 		while (!TAILQ_EMPTY(&p->todos)) {
 			t = TAILQ_FIRST(&p->todos);
 			TAILQ_REMOVE(&p->todos, t, entry);
@@ -398,12 +397,9 @@ todo_clear(void)
 		}
 		todo_free_conversations(p);
 		free(p->home_cards);
-		free(p->name);
-		free(p->dir);
-		free(p->ssh_host);
-		free(p->ssh_dir);
-		free(p->agent_dir);
-		free(p);
+		p->home_cards = NULL;
+		p->home_count = 0;
+		p->has_todos = 0;
 	}
 }
 

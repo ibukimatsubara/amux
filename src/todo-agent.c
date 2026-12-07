@@ -54,6 +54,7 @@ static char	*todo_agy_session_start(const char *);
 static void	todo_agy_hook_add(struct json_node *);
 static char	*todo_pi_extension(void);
 static char	*todo_pi_extension_text(void);
+static char	*todo_pi_remote_extension_text(void);
 static char	*todo_dsh_tui_patch(void);
 static int	todo_write_if_changed(const char *, const char *);
 static char *
@@ -780,13 +781,13 @@ todo_claude_settings(const char *amux, int64_t project_id,
 
 /*
  * Claude Code's settings when the conversation runs on another machine: there
- * is no amux or amux-todo there, so the hooks only report the state through
- * the terminal, which input.c turns into the card's state.
+ * is no amux or amux-todo there, so the hooks report the state and the
+ * conversation through the terminal, which input.c turns into the card's.
  */
 static char *
 todo_claude_remote_settings(void)
 {
-	char	*working, *blocked, *stop, *settings, *command;
+	char	*working, *blocked, *stop, *session_set, *settings, *command;
 
 	command = xstrdup("printf '\\033]7501;state=working:app=claude\\033"
 	    "\\\\' >\"$AMUX_TTY\"");
@@ -795,6 +796,17 @@ todo_claude_remote_settings(void)
 	command = xstrdup("printf '\\033]7501;state=blocked:app=claude\\033"
 	    "\\\\' >\"$AMUX_TTY\"");
 	blocked = todo_json_escape(command);
+	free(command);
+	command = xstrdup("input=$(cat); "
+	    "src=$(printf '%s\\n' \"$input\" | sed -n "
+	    "'s/.*\"source\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p'); "
+	    "case \"$src\" in startup|clear|resume) "
+	    "new=$(printf '%s\\n' \"$input\" | sed -n "
+	    "'s/.*\"session_id\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p'); "
+	    "if [ -n \"$new\" ]; then printf "
+	    "'\\033]7501;conversation=%s\\033\\\\' \"$new\" >\"$AMUX_TTY\"; "
+	    "fi;; esac; :");
+	session_set = todo_json_escape(command);
 	free(command);
 	command = xstrdup("if grep -q '\"background_tasks\":\\[{'; then "
 	    "s=working; else s=done; fi; printf "
@@ -806,12 +818,16 @@ todo_claude_remote_settings(void)
 	    "{\"hooks\":{"
 	    "\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\","
 	    "\"command\":\"%s\"}]}],"
+	    "\"SessionStart\":[{\"hooks\":[{\"type\":\"command\","
+	    "\"command\":\"%s\"}]}],"
 	    "\"Notification\":[{\"matcher\":\"permission_prompt\","
 	    "\"hooks\":[{\"type\":\"command\",\"command\":\"%s\"}]}],"
 	    "\"Stop\":[{\"hooks\":[{\"type\":\"command\","
-	    "\"command\":\"%s\"}]}]}}", working, blocked, stop);
+	    "\"command\":\"%s\"}]}]}}", working, session_set, blocked,
+	    stop);
 	free(working);
 	free(blocked);
+	free(session_set);
 	free(stop);
 	return (settings);
 }
@@ -1221,6 +1237,36 @@ todo_pi_extension_text(void)
 	    "}\n", escaped, escaped);
 	free(escaped);
 	return (extension);
+}
+
+/* The Pi extension written on another machine: it only reports the state,
+ * so it does not reach the amux-todo there. */
+static char *
+todo_pi_remote_extension_text(void)
+{
+	return (xstrdup(
+	    "function report(state) {\n"
+	    "\tprocess.stdout.write(`\\x1b]7501;state=${state}:app=pi"
+	    "\\x1b\\\\`);\n"
+	    "}\n"
+	    "\n"
+	    "export default function (pi) {\n"
+	    "\tlet running = false;\n"
+	    "\tpi.on(\"agent_start\", async () => {\n"
+	    "\t\trunning = true;\n"
+	    "\t\treport(\"working\");\n"
+	    "\t});\n"
+	    "\tpi.on(\"ui_prompt_start\", async () => {\n"
+	    "\t\treport(\"blocked\");\n"
+	    "\t});\n"
+	    "\tpi.on(\"ui_prompt_end\", async () => {\n"
+	    "\t\treport(running ? \"working\" : \"done\");\n"
+	    "\t});\n"
+	    "\tpi.on(\"agent_settled\", async () => {\n"
+	    "\t\trunning = false;\n"
+	    "\t\treport(\"done\");\n"
+	    "\t});\n"
+	    "}\n"));
 }
 
 /* Write the Pi extension next to amux, and return its path. */
@@ -1697,8 +1743,10 @@ todo_ssh_command(const char *dir, struct environ *env, char **argv, u_int argc,
 	else
 		cd_dir = NULL;
 	if (cd_dir != NULL && *cd_dir != '\0') {
+		/* A relative folder starting with - is not an option of cd. */
 		quoted = todo_ssh_quote(cd_dir);
-		evbuffer_add_printf(script, "cd %s || exit 1\n", quoted);
+		evbuffer_add_printf(script, "cd %s%s || exit 1\n",
+		    *cd_dir == '-' ? "./" : "", quoted);
 		free(quoted);
 	}
 
@@ -1846,31 +1894,64 @@ todo_spawn_card_common(struct session *s, struct client *c,
 		case TODO_AGENT_CODEX:
 			if (!remote)
 				todo_codex_hooks(c);
-			todo_argv_add(&argv, &argc, xstrdup("codex"));
-			if (resume != NULL) {
-				todo_argv_add(&argv, &argc, xstrdup("resume"));
-				todo_argv_add(&argv, &argc, xstrdup(resume));
-			}
-			if (context != NULL) {
+			if (remote && context != NULL) {
+				/* The instructions in the config there replace the
+				 * ones here, so sh reads them there. */
 				escaped = todo_toml_escape(context);
-				todo_codex_option(&option, escaped);
-				free(escaped);
+				todo_argv_add(&argv, &argc, xstrdup("sh"));
 				todo_argv_add(&argv, &argc, xstrdup("-c"));
-				todo_argv_add(&argv, &argc, option);
+				todo_argv_add(&argv, &argc, xstrdup(
+				    "f=$HOME/.codex/config.toml; kept=; "
+				    "if [ -r \"$f\" ]; then "
+				    "line=$(sed -n '/^\\[/q; "
+				    "/^developer_instructions/{p;q;}' \"$f\"); "
+				    "case $line in *'\"'*'\"'*) "
+				    "kept=${line#*'\"'}; kept=${kept%'\"'*};; "
+				    "esac; fi; "
+				    "if [ -n \"$kept\" ]; then "
+				    "opt=\"developer_instructions=\\\"$kept\\n\\n$1\\\"\"; "
+				    "else "
+				    "opt=\"developer_instructions=\\\"$1\\\"\"; "
+				    "fi; shift; exec codex -c \"$opt\" \"$@\""));
+				todo_argv_add(&argv, &argc, xstrdup("sh"));
+				todo_argv_add(&argv, &argc, escaped);
+				if (resume != NULL) {
+					todo_argv_add(&argv, &argc,
+					    xstrdup("resume"));
+					todo_argv_add(&argv, &argc,
+					    xstrdup(resume));
+				}
+			} else {
+				todo_argv_add(&argv, &argc, xstrdup("codex"));
+				if (resume != NULL) {
+					todo_argv_add(&argv, &argc,
+					    xstrdup("resume"));
+					todo_argv_add(&argv, &argc,
+					    xstrdup(resume));
+				}
+				if (context != NULL) {
+					escaped = todo_toml_escape(context);
+					todo_codex_option(&option, escaped);
+					free(escaped);
+					todo_argv_add(&argv, &argc,
+					    xstrdup("-c"));
+					todo_argv_add(&argv, &argc, option);
+				}
 			}
 			break;
 		case TODO_AGENT_PI:
 			/* The extension is written on that machine, so a small
 			 * sh writes it there before pi reads it. */
-			if (remote &&
-			    (extension = todo_pi_extension_text()) != NULL) {
+			if (remote && (extension =
+			    todo_pi_remote_extension_text()) != NULL) {
 				todo_argv_add(&argv, &argc, xstrdup("sh"));
 				todo_argv_add(&argv, &argc, xstrdup("-c"));
 				todo_argv_add(&argv, &argc, xstrdup(
 				    "d=$HOME/.local/state/amux; mkdir -p \"$d\""
-				    " && printf %s \"$1\" >\"$d/pi-extension.ts\""
+				    " && printf %s \"$1\""
+				    " >\"$d/ssh-pi-extension.ts\""
 				    " || exit 1; shift; exec pi -e "
-				    "\"$d/pi-extension.ts\" \"$@\""));
+				    "\"$d/ssh-pi-extension.ts\" \"$@\""));
 				todo_argv_add(&argv, &argc, xstrdup("sh"));
 				todo_argv_add(&argv, &argc, extension);
 			} else
