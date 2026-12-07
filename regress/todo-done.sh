@@ -2,7 +2,8 @@
 
 # Agents mark a TODO 完了 with "amux todo done ID" or the MCP tool todo_done
 # (#64). The board moves the card down to 完了 at once and amux-todo keeps
-# it. A cursor on the card stays at its row, as when amux-todo marks it 完了.
+# it. A cursor on the card stays at its row, as when amux-todo marks it 完了,
+# and its replied conversation closes, as with Space.
 # A TODO that is already 完了 stays as it is and the command still succeeds;
 # an id that no TODO has is todo_not_found, one that is not a number is
 # invalid_argument. A done TODO answers done even when a schedule marked it,
@@ -277,6 +278,22 @@ $INNER todo done "$E" | grep -q "$(printf 'done\tepsilon')" ||
 $INNER todo show "$E" --json | check "d['board']['status'] == 'done'" ||
 	fail "the home TODO is not done"
 wait_for '[ "$(kept 0 "$E")" = done ]' "amux-todo does not keep the home TODO done"
+
+# --- the replied conversation of a TODO done this way closes, as with Space ---
+
+H=$(add theta)
+wait_for 'board | grep -q theta' "theta is not shown"
+W=$($INNER new-window -d -P -F '#{window_id}' -t proj "exec sleep 1000") ||
+	fail "new-window failed"
+$INNER set -w -t "$W" @card_kind todo || fail "set @card_kind failed"
+$INNER set -w -t "$W" @card_id "$H" || fail "set @card_id failed"
+$INNER set -w -t "$W" @ai_state replied || fail "set @ai_state failed"
+sleep 0.2
+$INNER list-windows -t proj -F '#{window_id}' | grep -qx -- "$W" ||
+	fail "theta's conversation closed before it was done"
+$INNER todo done "$H" >/dev/null || fail "todo done of theta failed"
+wait_for '! $INNER list-windows -t proj -F "#{window_id}" | grep -qx -- "$W"' \
+	"the replied conversation of a TODO done with todo done did not close"
 
 # --- a TODO a schedule marked 実装中 answers done once it is done ---
 
