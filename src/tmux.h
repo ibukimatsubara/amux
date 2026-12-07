@@ -4586,6 +4586,7 @@ void		 todo_add_project(const char *);
 void		 todo_add(int64_t, const char *);
 void		 todo_add_due(int64_t, const char *, const char *);
 void		 todo_set_due(int64_t, const char *);
+void		 todo_set_done(int64_t);
 void		 todo_cards_changed(int64_t, int);
 void		 todo_ai_state_changed(struct session *, struct window *,
 		     const char *);
@@ -4629,6 +4630,7 @@ void		 todo_api_todo_list(struct cmdq_item *, struct api_call *);
 void		 todo_api_todo_show(struct cmdq_item *, struct api_call *);
 void		 todo_api_todo_add(struct cmdq_item *, struct api_call *);
 void		 todo_api_todo_due(struct cmdq_item *, struct api_call *);
+void		 todo_api_todo_done(struct cmdq_item *, struct api_call *);
 void		 todo_api_issue_list(struct cmdq_item *, struct api_call *);
 void		 todo_api_issue_show(struct cmdq_item *, struct api_call *);
 void		 todo_api_pr_list(struct cmdq_item *, struct api_call *);
