@@ -267,7 +267,7 @@ sleep 0.3
 # --- a TODO with no project, on the home ---
 
 $INNER todo add epsilon --json >/dev/null || fail "todo add failed"
-wait_for '$INNER todo list --json | check "\"epsilon\" in [t[\"title\"] for t in d[\"items\"]]"' \
+wait_for '$INNER todo list --json | check "\"epsilon\" in [t[\"title\"] for t in d[\"items\"]]" 2>/dev/null' \
 	"epsilon was not added"
 E=$($INNER todo list --json | python3 -c '
 import json, sys
@@ -288,7 +288,7 @@ cat >"$CONF/schedules.json" <<'EOF'
 EOF
 $INNER reload-settings || fail "reload-settings failed"
 wait_for '$INNER todo list --json | check "\"implementing\" in
-    [t[\"board\"][\"status\"] for t in d[\"items\"] if t[\"title\"] == \"zeta run\"]"' \
+    [t[\"board\"][\"status\"] for t in d[\"items\"] if t[\"title\"] == \"zeta run\"]" 2>/dev/null' \
 	"the schedule did not mark its TODO implementing"
 printf '{"schedules": []}\n' >"$CONF/schedules.json"
 $INNER reload-settings || fail "reload-settings failed"
