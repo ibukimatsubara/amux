@@ -1565,11 +1565,16 @@ todo_dsh_tui_home(const char *provider, const char *model, char **routep)
 		dir = NULL;
 	}
 	/*
-	 * A /model run in an earlier conversation on this HOME must not take
-	 * the route over.
+	 * A directory, not a file, so no /model in another conversation on
+	 * this HOME can put a model there before dsh-tui reads it.
 	 */
 	xasprintf(&dst, "%s/model.json", overdsh);
-	if (unlink(dst) != 0 && errno != ENOENT)
+	if (lstat(dst, &sb) == 0) {
+		if (!S_ISDIR(sb.st_mode) && unlink(dst) != 0)
+			goto out;
+	} else if (errno != ENOENT)
+		goto out;
+	if (mkdir(dst, 0700) != 0 && errno != EEXIST)
 		goto out;
 	free(dst);
 	dst = NULL;
