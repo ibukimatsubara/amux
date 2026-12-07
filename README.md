@@ -190,8 +190,18 @@ Add `--json` to get JSON output.
 amux help                                   # list commands
 amux session list --project myrepo          # list card conversations
 echo "Implement this issue" | amux session start --project myrepo --about issue:12 --message-stdin
+echo "Review this PR" | amux session start --project myrepo --about pr:34 --agent codex --model gpt-6.2-sol --by my-bot --message-stdin
 echo "Check dependencies" | amux schedule create --name dep-check --daily 08:00 --project myrepo --prompt-stdin
 ```
+
+`session start` uses Claude Code with its own default model.
+`--agent` (`claude`, `codex`, `pi`, `dsh-tui` or `agy`) and `--model` choose
+them for that one conversation, using the model names the settings screen
+lists; they do not change any setting.
+A model the agent does not offer is refused with the reason, and nothing
+starts.
+dsh-tui always runs on the model picked with its own `/model`, so `--model`
+for dsh-tui must name that model (for example `deepseek-v4.1-flash`).
 
 The same commands are also available as MCP tools (`session start` becomes
 `session_start`).
