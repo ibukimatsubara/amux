@@ -52,7 +52,8 @@ static void	todo_agy_hooks(struct client *);
 static char	*todo_agy_session_start(const char *);
 static void	todo_agy_hook_add(struct json_node *);
 static char	*todo_pi_extension(void);
-static char	*todo_dsh_tui_model_reason(const char *);
+static char	*todo_dsh_tui_route(const char *, char **, char **);
+static char	*todo_dsh_tui_home(const char *, const char *, char **);
 static char	*todo_dsh_tui_patch(void);
 static int	todo_write_if_changed(const char *, const char *);
 static char *
@@ -216,15 +217,30 @@ todo_agent_model_name(enum todo_agent agent, const char *id)
 	return (NULL);
 }
 
-/* Why dsh-tui cannot start with model, or NULL when it can. */
+/*
+ * Split dsh-tui's model into the provider and model of its route. A bare name
+ * takes the provider dsh-tui's own /model saved. Returns the reason the model
+ * cannot be used, or NULL with *providerp and *modelp set (the caller frees
+ * both).
+ */
 static char *
-todo_dsh_tui_model_reason(const char *model)
+todo_dsh_tui_route(const char *model, char **providerp, char **modelp)
 {
-	const char		*home, *provider, *chosen;
+	const char		*home, *slash, *provider;
 	struct json_node	*root;
-	char			*path, *input, *reason, *on;
-	int			 matched;
+	char			*path, *input;
 
+	*providerp = NULL;
+	*modelp = NULL;
+	if ((slash = strchr(model, '/')) != NULL) {
+		if (slash == model || slash[1] == '\0') {
+			return (xstrdup("dsh-tui models are provider/model, "
+			    "like deepseek-official/deepseek-v4.1-flash"));
+		}
+		*providerp = xstrndup(model, slash - model);
+		*modelp = xstrdup(slash + 1);
+		return (NULL);
+	}
 	home = find_home();
 	path = NULL;
 	if (home != NULL)
@@ -235,23 +251,18 @@ todo_dsh_tui_model_reason(const char *model)
 	free(input);
 	if (root == NULL ||
 	    json_find_string(root, "provider", &provider, NULL) != 0 ||
-	    json_find_string(root, "model", &chosen, NULL) != 0 ||
-	    *provider == '\0' || *chosen == '\0') {
+	    *provider == '\0') {
 		if (root != NULL)
 			json_destroy_node(root);
-		return (xstrdup("amux could not read which model "
-		    "dsh-tui's /model picked, so start without --model"));
+		return (xstrdup("amux could not read which provider "
+		    "dsh-tui's /model saved; give the model as "
+		    "provider/model, like "
+		    "deepseek-official/deepseek-v4.1-flash"));
 	}
-	xasprintf(&on, "%s/%s", provider, chosen);
-	matched = (strcmp(model, chosen) == 0 || strcmp(model, on) == 0);
-	if (!matched) {
-		xasprintf(&reason, "dsh-tui is on %s, set by its own "
-		    "/model, and a conversation cannot change it; start "
-		    "without --model or with %s", on, on);
-	}
-	free(on);
+	*providerp = xstrdup(provider);
+	*modelp = xstrdup(model);
 	json_destroy_node(root);
-	return (matched ? NULL : reason);
+	return (NULL);
 }
 
 char *
@@ -260,6 +271,7 @@ todo_agent_resolve(const char *name, const char *model,
 {
 	struct todo_model	*models;
 	char			*reason, *list, *next;
+	char			*provider, *chosen;
 	enum todo_agent		 agent;
 	u_int			 i, n;
 
@@ -282,8 +294,11 @@ todo_agent_resolve(const char *name, const char *model,
 		return (NULL);
 
 	if (agent == TODO_AGENT_DSH_TUI) {
-		if ((reason = todo_dsh_tui_model_reason(model)) != NULL)
+		if ((reason = todo_dsh_tui_route(model, &provider,
+		    &chosen)) != NULL)
 			return (reason);
+		free(provider);
+		free(chosen);
 		*modelp = model;
 		return (NULL);
 	}
@@ -1400,6 +1415,133 @@ todo_dsh_tui_patch(void)
 	return (patch);
 }
 
+/*
+ * A HOME for one dsh-tui conversation on the given route. dsh-tui reads the
+ * model its own ~/.dsh-tui/model.json names and takes it over the config, so
+ * the conversation gets a HOME with everything from the real home linked in
+ * but that one file, which the route patch replaces. Returns the HOME, or NULL
+ * if it cannot be made.
+ */
+static char *
+todo_dsh_tui_home(const char *provider, const char *model, char **routep)
+{
+	const char	*home;
+	struct dirent	*de;
+	DIR		*dir = NULL;
+	struct stat	 sb;
+	char		*key = NULL, *parent = NULL, *base = NULL;
+	char		*overlay = NULL, *realdsh = NULL, *overdsh = NULL;
+	char		*src = NULL, *dst = NULL;
+	char		*route = NULL, *contents = NULL, *result = NULL;
+	char		*escaped_provider, *escaped_model, *cp;
+
+	*routep = NULL;
+	if ((home = find_home()) == NULL)
+		return (NULL);
+
+	/* One HOME per route, shared by every conversation on it. */
+	xasprintf(&key, "%s__%s", provider, model);
+	for (cp = key; *cp != '\0'; cp++) {
+		if ((*cp >= 'A' && *cp <= 'Z') ||
+		    (*cp >= 'a' && *cp <= 'z') ||
+		    (*cp >= '0' && *cp <= '9') ||
+		    *cp == '.' || *cp == '_' || *cp == '-')
+			continue;
+		*cp = '_';
+	}
+	xasprintf(&parent, "%s/.local/state/amux/dsh-tui", home);
+	todo_make_dir(parent);
+	xasprintf(&base, "%s/%s", parent, key);
+	if (mkdir(base, 0700) != 0 && errno != EEXIST)
+		goto out;
+	xasprintf(&overlay, "%s/home", base);
+	if (mkdir(overlay, 0700) != 0 && errno != EEXIST)
+		goto out;
+
+	if ((dir = opendir(home)) == NULL)
+		goto out;
+	while ((de = readdir(dir)) != NULL) {
+		if (strcmp(de->d_name, ".") == 0 ||
+		    strcmp(de->d_name, "..") == 0 ||
+		    strcmp(de->d_name, ".dsh-tui") == 0)
+			continue;
+		xasprintf(&src, "%s/%s", home, de->d_name);
+		xasprintf(&dst, "%s/%s", overlay, de->d_name);
+		if (lstat(dst, &sb) != 0 && symlink(src, dst) != 0 &&
+		    errno != EEXIST)
+			goto out;
+		free(src);
+		free(dst);
+		src = dst = NULL;
+	}
+	closedir(dir);
+	dir = NULL;
+
+	xasprintf(&overdsh, "%s/.dsh-tui", overlay);
+	if (mkdir(overdsh, 0700) != 0 && errno != EEXIST)
+		goto out;
+	xasprintf(&realdsh, "%s/.dsh-tui", home);
+	if ((dir = opendir(realdsh)) != NULL) {
+		while ((de = readdir(dir)) != NULL) {
+			if (strcmp(de->d_name, ".") == 0 ||
+			    strcmp(de->d_name, "..") == 0 ||
+			    strcmp(de->d_name, "model.json") == 0)
+				continue;
+			xasprintf(&src, "%s/%s", realdsh, de->d_name);
+			xasprintf(&dst, "%s/%s", overdsh, de->d_name);
+			if (lstat(dst, &sb) != 0 && symlink(src, dst) != 0 &&
+			    errno != EEXIST)
+				goto out;
+			free(src);
+			free(dst);
+			src = dst = NULL;
+		}
+		closedir(dir);
+		dir = NULL;
+	}
+	/*
+	 * A /model run in an earlier conversation on this HOME must not take
+	 * the route over.
+	 */
+	xasprintf(&dst, "%s/model.json", overdsh);
+	if (unlink(dst) != 0 && errno != ENOENT)
+		goto out;
+	free(dst);
+	dst = NULL;
+
+	xasprintf(&route, "%s/route.yml", base);
+	escaped_provider = todo_json_escape(provider);
+	escaped_model = todo_json_escape(model);
+	xasprintf(&contents,
+	    "- id: dsh-tui\n"
+	    "  config:\n"
+	    "    provider: \"%s\"\n"
+	    "    model: \"%s\"\n", escaped_provider, escaped_model);
+	free(escaped_provider);
+	free(escaped_model);
+	if (todo_write_if_changed(route, contents) != 0)
+		goto out;
+
+	*routep = route;
+	route = NULL;
+	result = overlay;
+	overlay = NULL;
+out:
+	if (dir != NULL)
+		closedir(dir);
+	free(key);
+	free(parent);
+	free(base);
+	free(overlay);
+	free(realdsh);
+	free(overdsh);
+	free(src);
+	free(dst);
+	free(route);
+	free(contents);
+	return (result);
+}
+
 /* Give the client's keys to a card's window, and show it. */
 void
 todo_enter(struct client *c, struct winlink *wl)
@@ -1696,6 +1838,8 @@ todo_spawn_card_common(struct session *s, struct client *c,
 	char				*cause = NULL, **argv = NULL;
 	char				*context = NULL, *escaped, *option;
 	char				*conversation = NULL;
+	char				*provider = NULL, *route_model = NULL;
+	char				*route = NULL, *dsh_home = NULL, *reason = NULL;
 	const char			*login_shell, *title;
 	u_int				 argc = 0;
 
@@ -1777,8 +1921,25 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			break;
 		case TODO_AGENT_DSH_TUI:
 			todo_argv_add(&argv, &argc, xstrdup("dsh-tui"));
-			/* The model is DSH's, so open DSH, not /kernel's. */
 			if (model != NULL) {
+				if ((reason = todo_dsh_tui_route(model,
+				    &provider, &route_model)) != NULL) {
+					free(reason);
+					reason = NULL;
+					goto spawn_failed;
+				}
+				dsh_home = todo_dsh_tui_home(provider,
+				    route_model, &route);
+				free(provider);
+				provider = NULL;
+				free(route_model);
+				route_model = NULL;
+				if (dsh_home == NULL)
+					goto spawn_failed;
+				/*
+				 * The model is DSH's, so open DSH, not the
+				 * backend /kernel kept.
+				 */
 				todo_argv_add(&argv, &argc,
 				    xstrdup("--backend"));
 				todo_argv_add(&argv, &argc, xstrdup("dsh"));
@@ -1787,6 +1948,11 @@ todo_spawn_card_common(struct session *s, struct client *c,
 				todo_argv_add(&argv, &argc, xstrdup("--patch"));
 				todo_argv_add(&argv, &argc, extension);
 			}
+			if (route != NULL) {
+				todo_argv_add(&argv, &argc, xstrdup("--patch"));
+				todo_argv_add(&argv, &argc, route);
+				route = NULL;
+			}
 			if (resume != NULL) {
 				todo_argv_add(&argv, &argc, xstrdup("--resume"));
 				todo_argv_add(&argv, &argc, xstrdup(resume));
@@ -1794,6 +1960,11 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			if (context != NULL) {
 				environ_set(env, "DSH_TUI_PERSONA", 0,
 				    "You are a coding agent.\n\n%s", context);
+			}
+			if (dsh_home != NULL) {
+				environ_set(env, "HOME", 0, "%s", dsh_home);
+				free(dsh_home);
+				dsh_home = NULL;
 			}
 			break;
 		case TODO_AGENT_AGY:
@@ -1898,6 +2069,19 @@ todo_spawn_card_common(struct session *s, struct client *c,
 	todo_home_sort(project_id);
 	server_redraw_session_group(s);
 	return (wl);
+
+spawn_failed:
+	free(provider);
+	free(route_model);
+	free(route);
+	free(dsh_home);
+	free(reason);
+	cmd_free_argv(argc, argv);
+	environ_free(env);
+	free(context);
+	free(conversation);
+	free(amux);
+	return (NULL);
 }
 
 struct winlink *
