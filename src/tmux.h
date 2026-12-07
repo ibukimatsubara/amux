@@ -4625,6 +4625,7 @@ int		 todo_side_line_accent(struct client *);
 int		 todo_api_project_name(const char *, const char **);
 void		 todo_api_project_list(struct cmdq_item *, struct api_call *);
 void		 todo_api_project_add(struct cmdq_item *, struct api_call *);
+void		 todo_api_project_ssh(struct cmdq_item *, struct api_call *);
 void		 todo_api_todo_list(struct cmdq_item *, struct api_call *);
 void		 todo_api_todo_show(struct cmdq_item *, struct api_call *);
 void		 todo_api_todo_add(struct cmdq_item *, struct api_call *);

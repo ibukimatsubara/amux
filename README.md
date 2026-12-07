@@ -148,6 +148,7 @@ amux                             # open the board (also starts amux-todo and amu
 amux project add ~/Code/myrepo   # register a folder as a project
 amux todo add "Buy milk"         # add a TODO with no project (or pass --project)
 amux todo due 12 2026-12-24      # set a due date on TODO 12 (--clear removes it; add also takes --due)
+amux project ssh myrepo g5:~/Code/myrepo  # run myrepo's card conversations and shells on g5 (--clear runs them here)
 ```
 
 On first start, amux checks which agents are installed and offers to import
@@ -228,6 +229,47 @@ For Codex, add this to `~/.codex/config.toml`:
 command = "amux"
 args = ["mcp"]
 ```
+
+### Running a project on another machine
+
+You can keep the board on this machine and run a project's card
+conversations and shells on another machine over SSH.
+In the settings screen (`,`), go to Projects, press `s` on the project
+and enter `host:folder`, such as `g5:~/Code/myrepo` (leave it empty to run
+here again), or use `amux project ssh`.
+New conversations and shells on that project's cards then open with
+`ssh -t host`, in that folder, under that machine's login shell.
+
+- The board and the GitHub import still run here, from the project folder on
+  this machine, so keep the repository in both places.
+- Install the agents on that machine, and make sure `ssh host` logs in
+  (a password prompt shows in the card's pane). If ssh cannot connect, the
+  card's window closes at once; run `ssh host` in a terminal to see why.
+- The login shell there must be a POSIX shell (sh, bash, zsh and so on) or
+  fish.
+- Cards show the state (working, waiting for you, replied) of Claude Code and
+  Pi running there. Codex, agy and dsh-tui start there, but their cards show
+  no state.
+- Claude Code, Codex, Pi and dsh-tui get the card's target and the Issue and
+  PR steps there. Codex gets them after the `developer_instructions` in
+  `~/.codex/config.toml` on that machine. agy gets neither.
+- dsh-tui there starts with that machine's own dsh-tui settings: a model
+  chosen for one conversation (`amux session start --model`) is not applied.
+- Conversations there are not recorded on this machine: they appear under
+  the card's conversations only while open, so a closed one is resumed by
+  running `claude --resume` and so on there, and a TODO added with `A` keeps
+  its placeholder name.
+- Claude Code conversations open there when amux restarts are opened again on
+  that machine with `claude --resume`, the one now in the window after
+  `/clear` or `/resume` included.
+- Before Pi starts, an extension that only reports Pi's state is written to
+  `~/.local/state/amux/ssh-pi-extension.ts` on that machine. It leaves the
+  files of an amux running there alone.
+- While amux-todo restarts, the project keeps running on that machine.
+- Changing the machine leaves open windows where they are. A conversation
+  started on the previous machine cannot be resumed on the new one, and the
+  Claude Code conversations amux opens again at a restart are looked for on
+  the new machine.
 
 ## Settings and data
 

@@ -369,14 +369,13 @@ todo_disconnect(void)
 static void
 todo_clear(void)
 {
-	struct todo_project	*p, *p1;
+	struct todo_project	*p;
 	struct todo		*t;
 	struct todo_card_state	*cs;
 
 	todo_usage_clear();
 	todo_deferred_clear();
-	RB_FOREACH_SAFE(p, todo_projects, &todo_projects, p1) {
-		RB_REMOVE(todo_projects, &todo_projects, p);
+	RB_FOREACH(p, todo_projects, &todo_projects) {
 		while (!TAILQ_EMPTY(&p->todos)) {
 			t = TAILQ_FIRST(&p->todos);
 			TAILQ_REMOVE(&p->todos, t, entry);
@@ -392,10 +391,9 @@ todo_clear(void)
 		}
 		todo_free_conversations(p);
 		free(p->home_cards);
-		free(p->name);
-		free(p->dir);
-		free(p->agent_dir);
-		free(p);
+		p->home_cards = NULL;
+		p->home_count = 0;
+		p->has_todos = 0;
 	}
 }
 
@@ -410,6 +408,8 @@ todo_project_get(int64_t project_id)
 	p->project_id = project_id;
 	p->name = NULL;
 	p->dir = NULL;
+	p->ssh_host = NULL;
+	p->ssh_dir = NULL;
 	p->agent_dir = NULL;
 	TAILQ_INIT(&p->todos);
 	TAILQ_INIT(&p->card_states);
@@ -3125,7 +3125,8 @@ todo_window_closed(__unused const char *name, struct event_payload *ep,
 	if ((w = event_payload_get_window(ep, "window")) == NULL ||
 	    !todo_window_card(w, &card) || card.kind != TODO_CARD_TODO ||
 	    options_get_only(w->options, "@card_agent") == NULL ||
-	    options_get_only(w->options, "@ai_state") != NULL)
+	    options_get_only(w->options, "@ai_state") != NULL ||
+	    options_get_only(w->options, "@card_ssh") != NULL)
 		return;
 	todo_send("{\"op\":\"discard_waiting\",\"id\":%lld}\n",
 	    (long long)card.id);

@@ -140,6 +140,8 @@ enum todo_message {
 	MSG_SET_SCHEDULE_PROMPT,
 	MSG_SET_SCHEDULE_AGENT_SET,
 	MSG_SET_REMOVE_PROMPT,
+	MSG_SET_SSH_PROMPT,
+	MSG_SET_SSH_INVALID,
 	MSG_SET_SNIPPET_PROMPT,
 	MSG_SET_AGENT_DIR_PROMPT,
 	MSG_SET_AGENT_DIR_ROW,
@@ -379,6 +381,8 @@ struct todo_project {
 	int64_t			 project_id;
 	char			*name;
 	char			*dir;
+	char			*ssh_host;
+	char			*ssh_dir;
 	char			*agent_dir;	/* where conversations start */
 	struct todo_items	 todos;
 	struct todo_card_states	 card_states;
@@ -669,6 +673,10 @@ struct session *todo_ensure_session(int64_t, const char *,
 		    const char *);
 
 void	todo_project_update(struct json_node *);
+
+int	todo_project_ssh_split(const char *, char **, char **);
+
+void	todo_project_ssh_set(struct todo_project *, const char *, const char *);
 
 void	todo_usage_update(struct json_node *);
 

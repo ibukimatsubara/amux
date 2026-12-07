@@ -36,6 +36,7 @@ static char	*todo_amux_path(void);
 static char	*todo_hook_command(const char *, const char *);
 static char	*todo_claude_settings(const char *, int64_t,
 		    const struct todo_card *);
+static char	*todo_claude_remote_settings(void);
 static char	*todo_uuid(void);
 static char *
 todo_codex_hook_command(const char *state);
@@ -52,6 +53,8 @@ static void	todo_agy_hooks(struct client *);
 static char	*todo_agy_session_start(const char *);
 static void	todo_agy_hook_add(struct json_node *);
 static char	*todo_pi_extension(void);
+static char	*todo_pi_extension_text(void);
+static char	*todo_pi_remote_extension_text(void);
 static char	*todo_dsh_tui_route(const char *, char **, char **);
 static char	*todo_dsh_tui_home(const char *, const char *, char **);
 static char	*todo_dsh_tui_patch(void);
@@ -66,6 +69,8 @@ static void
 todo_codex_option(char **option, const char *escaped);
 static char	*todo_helper_path(const char *);
 static void	todo_login_shell_argv(const char *, u_int *, char ***);
+static char	*todo_ssh_command(const char *, struct environ *, char **, u_int,
+		    int);
 static u_int	todo_claude_listed_models(const struct todo_model **);
 static u_int	todo_claude_efforts(const char *, const char ***);
 static u_int	todo_pi_efforts(const char *, const char ***);
@@ -897,6 +902,59 @@ todo_claude_settings(const char *amux, int64_t project_id,
 	return (settings);
 }
 
+/*
+ * Claude Code's settings when the conversation runs on another machine: there
+ * is no amux or amux-todo there, so the hooks report the state and the
+ * conversation through the terminal, which input.c turns into the card's.
+ */
+static char *
+todo_claude_remote_settings(void)
+{
+	char	*working, *blocked, *stop, *session_set, *settings, *command;
+
+	command = xstrdup("printf '\\033]7501;state=working:app=claude\\033"
+	    "\\\\' >\"$AMUX_TTY\"");
+	working = todo_json_escape(command);
+	free(command);
+	command = xstrdup("printf '\\033]7501;state=blocked:app=claude\\033"
+	    "\\\\' >\"$AMUX_TTY\"");
+	blocked = todo_json_escape(command);
+	free(command);
+	command = xstrdup("input=$(cat); "
+	    "src=$(printf '%s\\n' \"$input\" | sed -n "
+	    "'s/.*\"source\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p'); "
+	    "case \"$src\" in startup|clear|resume) "
+	    "new=$(printf '%s\\n' \"$input\" | sed -n "
+	    "'s/.*\"session_id\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p'); "
+	    "if [ -n \"$new\" ]; then printf "
+	    "'\\033]7501;conversation=%s\\033\\\\' \"$new\" >\"$AMUX_TTY\"; "
+	    "fi;; esac; :");
+	session_set = todo_json_escape(command);
+	free(command);
+	command = xstrdup("if grep -q '\"background_tasks\":\\[{'; then "
+	    "s=working; else s=done; fi; printf "
+	    "'\\033]7501;state=%s:app=claude\\033\\\\' \"$s\" "
+	    ">\"$AMUX_TTY\"");
+	stop = todo_json_escape(command);
+	free(command);
+	xasprintf(&settings,
+	    "{\"hooks\":{"
+	    "\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\","
+	    "\"command\":\"%s\"}]}],"
+	    "\"SessionStart\":[{\"hooks\":[{\"type\":\"command\","
+	    "\"command\":\"%s\"}]}],"
+	    "\"Notification\":[{\"matcher\":\"permission_prompt\","
+	    "\"hooks\":[{\"type\":\"command\",\"command\":\"%s\"}]}],"
+	    "\"Stop\":[{\"hooks\":[{\"type\":\"command\","
+	    "\"command\":\"%s\"}]}]}}", working, session_set, blocked,
+	    stop);
+	free(working);
+	free(blocked);
+	free(session_set);
+	free(stop);
+	return (settings);
+}
+
 /* A random (version 4) UUID, the session id Claude Code is started with. */
 static char *
 todo_uuid(void)
@@ -1209,20 +1267,13 @@ out:
 	free(dir);
 }
 
-/* The Pi extension that reports the agent's state as OSC 7501 and asks Pi's
- * own model to name a TODO made with A. */
+/* The Pi extension text that reports the agent's state as OSC 7501 and asks
+ * Pi's own model to name a TODO made with A. */
 static char *
-todo_pi_extension(void)
+todo_pi_extension_text(void)
 {
-	const char *home = find_home();
-	char	*dir, *path, *bin, *escaped, *extension;
+	char	*bin, *escaped, *extension;
 
-	if (home == NULL)
-		return (NULL);
-	xasprintf(&dir, "%s/.local/state/amux", home);
-	todo_make_dir(dir);
-	xasprintf(&path, "%s/pi-extension.ts", dir);
-	free(dir);
 	if ((bin = todo_helper_path("amux-todo")) == NULL)
 		bin = xstrdup("amux-todo");
 	escaped = todo_json_escape(bin);
@@ -1308,6 +1359,54 @@ todo_pi_extension(void)
 	    "\t});\n"
 	    "}\n", escaped, escaped);
 	free(escaped);
+	return (extension);
+}
+
+/* The Pi extension written on another machine: it only reports the state,
+ * so it does not reach the amux-todo there. */
+static char *
+todo_pi_remote_extension_text(void)
+{
+	return (xstrdup(
+	    "function report(state) {\n"
+	    "\tprocess.stdout.write(`\\x1b]7501;state=${state}:app=pi"
+	    "\\x1b\\\\`);\n"
+	    "}\n"
+	    "\n"
+	    "export default function (pi) {\n"
+	    "\tlet running = false;\n"
+	    "\tpi.on(\"agent_start\", async () => {\n"
+	    "\t\trunning = true;\n"
+	    "\t\treport(\"working\");\n"
+	    "\t});\n"
+	    "\tpi.on(\"ui_prompt_start\", async () => {\n"
+	    "\t\treport(\"blocked\");\n"
+	    "\t});\n"
+	    "\tpi.on(\"ui_prompt_end\", async () => {\n"
+	    "\t\treport(running ? \"working\" : \"done\");\n"
+	    "\t});\n"
+	    "\tpi.on(\"agent_settled\", async () => {\n"
+	    "\t\trunning = false;\n"
+	    "\t\treport(\"done\");\n"
+	    "\t});\n"
+	    "}\n"));
+}
+
+/* Write the Pi extension next to amux, and return its path. */
+static char *
+todo_pi_extension(void)
+{
+	const char *home = find_home();
+	char	*dir, *path, *extension;
+
+	if (home == NULL)
+		return (NULL);
+	if ((extension = todo_pi_extension_text()) == NULL)
+		return (NULL);
+	xasprintf(&dir, "%s/.local/state/amux", home);
+	todo_make_dir(dir);
+	xasprintf(&path, "%s/pi-extension.ts", dir);
+	free(dir);
 	(void)todo_write_if_changed(path, extension);
 	free(extension);
 	return (path);
@@ -1728,7 +1827,10 @@ todo_card_context(struct session *s, struct todo_card *card)
 		return (NULL);
 	if ((p = todo_find_project(project_id)) == NULL || p->dir == NULL)
 		return (NULL);
-	dir = todo_short_dir(p->dir);
+	if (p->ssh_host != NULL)
+		dir = xstrdup(p->ssh_dir);
+	else
+		dir = todo_short_dir(p->dir);
 	out = NULL;
 	if (card->kind == TODO_CARD_TODO) {
 		title = todo_todo_title(project_id, card->id);
@@ -1861,6 +1963,156 @@ todo_login_shell_argv(const char *shell, u_int *argc, char ***argv)
 	*argc = n;
 }
 
+/*
+ * Quote one string so the remote login shell (a POSIX shell or fish) and the
+ * sh that runs the script read it back unchanged. Runs of ordinary characters
+ * stay inside single quotes; ' and \ go outside as \' and \\, which fish
+ * reads the same way.
+ */
+static char *
+todo_ssh_quote(const char *s)
+{
+	struct evbuffer	*buffer;
+	char		*out;
+	size_t		 i, start, len = strlen(s);
+
+	buffer = evbuffer_new();
+	if (buffer == NULL)
+		fatalx("out of memory");
+	if (len == 0)
+		evbuffer_add(buffer, "''", 2);
+	for (i = 0; i < len; ) {
+		if (s[i] == '\'') {
+			evbuffer_add(buffer, "\\'", 2);
+			i++;
+		} else if (s[i] == '\\') {
+			evbuffer_add(buffer, "\\\\", 2);
+			i++;
+		} else {
+			for (start = i; i < len && s[i] != '\'' &&
+			    s[i] != '\\'; i++)
+				;
+			evbuffer_add(buffer, "'", 1);
+			evbuffer_add(buffer, s + start, i - start);
+			evbuffer_add(buffer, "'", 1);
+		}
+	}
+	out = xmemdup(EVBUFFER_DATA(buffer), EVBUFFER_LENGTH(buffer));
+	evbuffer_free(buffer);
+	return (out);
+}
+
+/* The remote login shell wrapper, mirroring todo_login_shell_argv. */
+static void
+todo_ssh_shell_case(struct evbuffer *script)
+{
+	struct evbuffer	*posix;
+	const char	*fish = NULL;
+	u_int		 i, nposix = 0;
+
+	posix = evbuffer_new();
+	if (posix == NULL)
+		fatalx("out of memory");
+	for (i = 0; i < nitems(todo_shell_forms); i++) {
+		if (todo_shell_forms[i].form == TODO_SHELL_FISH) {
+			fish = todo_shell_forms[i].name;
+			continue;
+		}
+		if (todo_shell_forms[i].form != TODO_SHELL_POSIX)
+			continue;
+		evbuffer_add_printf(posix, "%s%s", nposix == 0 ? "" : "|",
+		    todo_shell_forms[i].name);
+		nposix++;
+	}
+	evbuffer_add_printf(script, "case ${SHELL##*/} in ");
+	if (fish != NULL)
+		evbuffer_add_printf(script, "%s) exec \"$SHELL\" -lic "
+		    "'exec $argv' \"$@\";; ", fish);
+	evbuffer_add_printf(script, "%.*s) exec \"$SHELL\" -lic "
+	    "'exec \"$@\"' \"${SHELL##*/}\" \"$@\";; *) exec \"$@\";; "
+	    "esac", (int)EVBUFFER_LENGTH(posix), EVBUFFER_DATA(posix));
+	evbuffer_free(posix);
+}
+
+/*
+ * The script ssh runs on the other machine: go to the folder, carry the
+ * environment the window would have had, and run the agent there under its
+ * login shell, or a plain shell. Nothing runs on this machine.
+ */
+static char *
+todo_ssh_command(const char *dir, struct environ *env, char **argv, u_int argc,
+    int shell)
+{
+	struct evbuffer		*script, *buffer;
+	struct environ_entry	*entry;
+	const char		*cd_dir;
+	char			*quoted, *out;
+	u_int			 i;
+
+	script = evbuffer_new();
+	buffer = evbuffer_new();
+	if (script == NULL || buffer == NULL)
+		fatalx("out of memory");
+
+	/* ssh starts in the remote home, so "~/x" is relative to it. */
+	if (dir != NULL && strncmp(dir, "~/", 2) == 0)
+		cd_dir = dir + 2;
+	else if (dir != NULL && strcmp(dir, "~") != 0)
+		cd_dir = dir;
+	else
+		cd_dir = NULL;
+	if (cd_dir != NULL && *cd_dir != '\0') {
+		/*
+		 * A relative folder must be read as one under the home there,
+		 * not as an option of cd nor through that machine's CDPATH.
+		 */
+		quoted = todo_ssh_quote(cd_dir);
+		evbuffer_add_printf(script, "cd %s%s || exit 1\n",
+		    *cd_dir == '/' ? "" : "./", quoted);
+		free(quoted);
+	}
+
+	/* sc.environ does not cross ssh, so it is set again there. */
+	for (entry = environ_first(env); entry != NULL;
+	    entry = environ_next(entry)) {
+		if (strcmp(entry->name, "AMUX_BIN") == 0)
+			continue;
+		quoted = todo_ssh_quote(entry->value == NULL ? "" :
+		    entry->value);
+		evbuffer_add_printf(script, "export %s=%s\n", entry->name,
+		    quoted);
+		free(quoted);
+	}
+
+	if (shell)
+		evbuffer_add_printf(script, "exec \"${SHELL:-/bin/sh}\" -l\n");
+	else {
+		/* A hook has no controlling terminal, so it reports to the
+		 * pty this script runs on. */
+		evbuffer_add_printf(script,
+		    "AMUX_TTY=$(tty) && export AMUX_TTY\n");
+		evbuffer_add_printf(script, "set --");
+		for (i = 0; i < argc; i++) {
+			quoted = todo_ssh_quote(argv[i]);
+			evbuffer_add_printf(script, " %s", quoted);
+			free(quoted);
+		}
+		evbuffer_add_printf(script, "\n");
+		todo_ssh_shell_case(script);
+		evbuffer_add_printf(script, "\n");
+	}
+
+	out = xmemdup(EVBUFFER_DATA(script), EVBUFFER_LENGTH(script));
+	quoted = todo_ssh_quote(out);
+	free(out);
+	evbuffer_add_printf(buffer, "sh -c %s", quoted);
+	free(quoted);
+	out = xmemdup(EVBUFFER_DATA(buffer), EVBUFFER_LENGTH(buffer));
+	evbuffer_free(buffer);
+	evbuffer_free(script);
+	return (out);
+}
+
 static void
 todo_argv_add(char ***argv, u_int *argc, char *arg)
 {
@@ -1890,6 +2142,389 @@ todo_agent_options(char ***argv, u_int *argc, enum todo_agent agent,
 }
 
 /*
+ * The developer_instructions in the config on the machine ssh reaches, as the
+ * inside of a one-line TOML basic string. That value can be any of the four
+ * kinds of TOML string, so sh cannot read it line by line. POSIX awk only.
+ */
+static const char todo_codex_awk[] =
+	"{\n"
+	"\tline[NR] = $0\n"
+	"\tif (length(line[NR]) > 0 && substr(line[NR], length(line[NR]), 1) == \"\\r\")\n"
+	"\t\tline[NR] = substr(line[NR], 1, length(line[NR]) - 1)\n"
+	"}\n"
+	"function skipline(p,    c) {\n"
+	"\twhile (p <= n) {\n"
+	"\t\tc = substr(text, p, 1)\n"
+	"\t\tif (c == \"\\n\")\n"
+	"\t\t\treturn p\n"
+	"\t\tp++\n"
+	"\t}\n"
+	"\treturn p\n"
+	"}\n"
+	"function skipbasic(p,    c) {\n"
+	"\twhile (p <= n) {\n"
+	"\t\tc = substr(text, p, 1)\n"
+	"\t\tif (c == \"\\\\\")\n"
+	"\t\t\tp += 2\n"
+	"\t\telse if (c == \"\\\"\")\n"
+	"\t\t\treturn p + 1\n"
+	"\t\telse if (c == \"\\n\")\n"
+	"\t\t\treturn p\n"
+	"\t\telse\n"
+	"\t\t\tp++\n"
+	"\t}\n"
+	"\treturn p\n"
+	"}\n"
+	"function skipbasicml(p,    c, k) {\n"
+	"\twhile (p <= n) {\n"
+	"\t\tc = substr(text, p, 1)\n"
+	"\t\tif (c == \"\\\\\")\n"
+	"\t\t\tp += 2\n"
+	"\t\telse if (c == \"\\\"\") {\n"
+	"\t\t\tk = 1\n"
+	"\t\t\twhile (substr(text, p + k, 1) == \"\\\"\")\n"
+	"\t\t\t\tk++\n"
+	"\t\t\tif (k >= 3)\n"
+	"\t\t\t\treturn p + k\n"
+	"\t\t\tp += k\n"
+	"\t\t} else\n"
+	"\t\t\tp++\n"
+	"\t}\n"
+	"\treturn p\n"
+	"}\n"
+	"function skipliteral(p,    c) {\n"
+	"\twhile (p <= n) {\n"
+	"\t\tc = substr(text, p, 1)\n"
+	"\t\tif (c == sq)\n"
+	"\t\t\treturn p + 1\n"
+	"\t\telse if (c == \"\\n\")\n"
+	"\t\t\treturn p\n"
+	"\t\telse\n"
+	"\t\t\tp++\n"
+	"\t}\n"
+	"\treturn p\n"
+	"}\n"
+	"function skipliteralml(p,    c, k) {\n"
+	"\twhile (p <= n) {\n"
+	"\t\tc = substr(text, p, 1)\n"
+	"\t\tif (c == sq) {\n"
+	"\t\t\tk = 1\n"
+	"\t\t\twhile (substr(text, p + k, 1) == sq)\n"
+	"\t\t\t\tk++\n"
+	"\t\t\tif (k >= 3)\n"
+	"\t\t\t\treturn p + k\n"
+	"\t\t\tp += k\n"
+	"\t\t} else\n"
+	"\t\t\tp++\n"
+	"\t}\n"
+	"\treturn p\n"
+	"}\n"
+	"function skiparray(p,    c, d) {\n"
+	"\td = 1\n"
+	"\twhile (p <= n) {\n"
+	"\t\tc = substr(text, p, 1)\n"
+	"\t\tif (c == \"\\\"\" || c == sq)\n"
+	"\t\t\tp = skipvalue(p)\n"
+	"\t\telse if (c == \"[\") {\n"
+	"\t\t\td++\n"
+	"\t\t\tp++\n"
+	"\t\t} else if (c == \"]\") {\n"
+	"\t\t\td--\n"
+	"\t\t\tp++\n"
+	"\t\t\tif (d == 0)\n"
+	"\t\t\t\treturn p\n"
+	"\t\t} else if (c == \"{\")\n"
+	"\t\t\tp = skipinline(p + 1)\n"
+	"\t\telse if (c == \"#\")\n"
+	"\t\t\tp = skipline(p)\n"
+	"\t\telse\n"
+	"\t\t\tp++\n"
+	"\t}\n"
+	"\treturn p\n"
+	"}\n"
+	"function skipinline(p,    c, d) {\n"
+	"\td = 1\n"
+	"\twhile (p <= n) {\n"
+	"\t\tc = substr(text, p, 1)\n"
+	"\t\tif (c == \"\\\"\" || c == sq)\n"
+	"\t\t\tp = skipvalue(p)\n"
+	"\t\telse if (c == \"{\") {\n"
+	"\t\t\td++\n"
+	"\t\t\tp++\n"
+	"\t\t} else if (c == \"}\") {\n"
+	"\t\t\td--\n"
+	"\t\t\tp++\n"
+	"\t\t\tif (d == 0)\n"
+	"\t\t\t\treturn p\n"
+	"\t\t} else if (c == \"[\")\n"
+	"\t\t\tp = skiparray(p + 1)\n"
+	"\t\telse if (c == \"#\")\n"
+	"\t\t\tp = skipline(p)\n"
+	"\t\telse\n"
+	"\t\t\tp++\n"
+	"\t}\n"
+	"\treturn p\n"
+	"}\n"
+	"function skipvalue(p,    c) {\n"
+	"\tc = substr(text, p, 1)\n"
+	"\tif (c == dq) {\n"
+	"\t\tif (substr(text, p, 3) == dq dq dq)\n"
+	"\t\t\treturn skipbasicml(p + 3)\n"
+	"\t\treturn skipbasic(p + 1)\n"
+	"\t}\n"
+	"\tif (c == sq) {\n"
+	"\t\tif (substr(text, p, 3) == sq sq sq)\n"
+	"\t\t\treturn skipliteralml(p + 3)\n"
+	"\t\treturn skipliteral(p + 1)\n"
+	"\t}\n"
+	"\tif (c == \"[\")\n"
+	"\t\treturn skiparray(p + 1)\n"
+	"\tif (c == \"{\")\n"
+	"\t\treturn skipinline(p + 1)\n"
+	"\twhile (p <= n) {\n"
+	"\t\tc = substr(text, p, 1)\n"
+	"\t\tif (c == \" \" || c == \"\\t\" || c == \"\\n\" || c == \",\" ||\n"
+	"\t\t    c == \"]\" || c == \"}\" || c == \"#\")\n"
+	"\t\t\tbreak\n"
+	"\t\tp++\n"
+	"\t}\n"
+	"\treturn p\n"
+	"}\n"
+	"function parsekey(p,    c, matched, start, esc) {\n"
+	"\tmatched = 1\n"
+	"\twhile (substr(text, p, 1) == \" \" || substr(text, p, 1) == \"\\t\")\n"
+	"\t\tp++\n"
+	"\twhile (1) {\n"
+	"\t\tc = substr(text, p, 1)\n"
+	"\t\tesc = 0\n"
+	"\t\tif (c == dq) {\n"
+	"\t\t\tstart = p + 1\n"
+	"\t\t\tp++\n"
+	"\t\t\twhile (p <= n) {\n"
+	"\t\t\t\tc = substr(text, p, 1)\n"
+	"\t\t\t\tif (c == \"\\\\\") {\n"
+	"\t\t\t\t\tesc = 1\n"
+	"\t\t\t\t\tp += 2\n"
+	"\t\t\t\t} else if (c == dq)\n"
+	"\t\t\t\t\tbreak\n"
+	"\t\t\t\telse if (c == \"\\n\")\n"
+	"\t\t\t\t\treturn 0\n"
+	"\t\t\t\telse\n"
+	"\t\t\t\t\tp++\n"
+	"\t\t\t}\n"
+	"\t\t\tif (p > n)\n"
+	"\t\t\t\treturn 0\n"
+	"\t\t\tif (esc || p - start != length(bare) ||\n"
+	"\t\t\t    substr(text, start, p - start) != bare)\n"
+	"\t\t\t\tmatched = 0\n"
+	"\t\t\tp++\n"
+	"\t\t} else if (c == sq) {\n"
+	"\t\t\tstart = p + 1\n"
+	"\t\t\tp++\n"
+	"\t\t\twhile (p <= n && substr(text, p, 1) != sq) {\n"
+	"\t\t\t\tif (substr(text, p, 1) == \"\\n\")\n"
+	"\t\t\t\t\treturn 0\n"
+	"\t\t\t\tp++\n"
+	"\t\t\t}\n"
+	"\t\t\tif (p > n)\n"
+	"\t\t\t\treturn 0\n"
+	"\t\t\tif (p - start != length(bare) ||\n"
+	"\t\t\t    substr(text, start, p - start) != bare)\n"
+	"\t\t\t\tmatched = 0\n"
+	"\t\t\tp++\n"
+	"\t\t} else {\n"
+	"\t\t\tstart = p\n"
+	"\t\t\twhile (p <= n && index(barechar, substr(text, p, 1)) > 0)\n"
+	"\t\t\t\tp++\n"
+	"\t\t\tif (p == start)\n"
+	"\t\t\t\treturn 0\n"
+	"\t\t\tif (p - start != length(bare) ||\n"
+	"\t\t\t    substr(text, start, p - start) != bare)\n"
+	"\t\t\t\tmatched = 0\n"
+	"\t\t}\n"
+	"\t\twhile (substr(text, p, 1) == \" \" || substr(text, p, 1) == \"\\t\")\n"
+	"\t\t\tp++\n"
+	"\t\tif (substr(text, p, 1) != \".\")\n"
+	"\t\t\tbreak\n"
+	"\t\tmatched = 0\n"
+	"\t\tp++\n"
+	"\t\twhile (substr(text, p, 1) == \" \" || substr(text, p, 1) == \"\\t\")\n"
+	"\t\t\tp++\n"
+	"\t}\n"
+	"\tkeymatch = matched\n"
+	"\treturn p\n"
+	"}\n"
+	"END {\n"
+	"\tsq = \"\\047\"\n"
+	"\tdq = \"\\\"\"\n"
+	"\tbare = \"developer_instructions\"\n"
+	"\tbarechar = \"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-\"\n"
+	"\ttext = \"\"\n"
+	"\tfor (i = 1; i <= NR; i++)\n"
+	"\t\ttext = (i == 1) ? line[i] : text \"\\n\" line[i]\n"
+	"\tn = length(text)\n"
+	"\tvpos = 0\n"
+	"\tp = 1\n"
+	"\twhile (p <= n) {\n"
+	"\t\tc = substr(text, p, 1)\n"
+	"\t\tif (c == \" \" || c == \"\\t\" || c == \"\\n\") {\n"
+	"\t\t\tp++\n"
+	"\t\t\tcontinue\n"
+	"\t\t}\n"
+	"\t\tif (c == \"#\") {\n"
+	"\t\t\tp = skipline(p) + 1\n"
+	"\t\t\tcontinue\n"
+	"\t\t}\n"
+	"\t\tif (c == \"[\")\n"
+	"\t\t\texit\n"
+	"\t\tstart = p\n"
+	"\t\tp = parsekey(p)\n"
+	"\t\tif (p == 0) {\n"
+	"\t\t\tp = skipline(start) + 1\n"
+	"\t\t\tcontinue\n"
+	"\t\t}\n"
+	"\t\twhile (substr(text, p, 1) == \" \" || substr(text, p, 1) == \"\\t\")\n"
+	"\t\t\tp++\n"
+	"\t\tif (substr(text, p, 1) != \"=\") {\n"
+	"\t\t\tp = skipline(p) + 1\n"
+	"\t\t\tcontinue\n"
+	"\t\t}\n"
+	"\t\tp++\n"
+	"\t\twhile (substr(text, p, 1) == \" \" || substr(text, p, 1) == \"\\t\")\n"
+	"\t\t\tp++\n"
+	"\t\tif (keymatch) {\n"
+	"\t\t\tvpos = p\n"
+	"\t\t\tbreak\n"
+	"\t\t}\n"
+	"\t\tp = skipvalue(p)\n"
+	"\t}\n"
+	"\tif (vpos == 0)\n"
+	"\t\texit\n"
+	"\tv = substr(text, vpos)\n"
+	"\tn = length(v)\n"
+	"\tif (n == 0)\n"
+	"\t\texit\n"
+	"\tif (substr(v, 1, 3) == \"\\\"\\\"\\\"\") {\n"
+	"\t\tout = \"\"\n"
+	"\t\ti = 4\n"
+	"\t\tif (substr(v, i, 1) == \"\\n\")\n"
+	"\t\t\ti++\n"
+	"\t\twhile (i <= n) {\n"
+	"\t\t\tch = substr(v, i, 1)\n"
+	"\t\t\tif (ch == \"\\\\\") {\n"
+	"\t\t\t\tk = i + 1\n"
+	"\t\t\t\twhile (k <= n && (substr(v, k, 1) == \" \" || substr(v, k, 1) == \"\\t\"))\n"
+	"\t\t\t\t\tk++\n"
+	"\t\t\t\tif (k <= n && substr(v, k, 1) == \"\\n\") {\n"
+	"\t\t\t\t\ti = k + 1\n"
+	"\t\t\t\t\twhile (i <= n && (substr(v, i, 1) == \" \" || substr(v, i, 1) == \"\\t\" || substr(v, i, 1) == \"\\n\"))\n"
+	"\t\t\t\t\t\ti++\n"
+	"\t\t\t\t} else {\n"
+	"\t\t\t\t\tout = out ch substr(v, i + 1, 1)\n"
+	"\t\t\t\t\ti += 2\n"
+	"\t\t\t\t}\n"
+	"\t\t\t} else if (ch == \"\\\"\") {\n"
+	"\t\t\t\tk = 0\n"
+	"\t\t\t\twhile (substr(v, i + k, 1) == \"\\\"\")\n"
+	"\t\t\t\t\tk++\n"
+	"\t\t\t\tq = (k >= 3) ? k - 3 : k\n"
+	"\t\t\t\tfor (j = 1; j <= q; j++)\n"
+	"\t\t\t\t\tout = out \"\\\\\\\"\"\n"
+	"\t\t\t\tif (k >= 3) {\n"
+	"\t\t\t\t\ti += k\n"
+	"\t\t\t\t\tbreak\n"
+	"\t\t\t\t}\n"
+	"\t\t\t\ti += k\n"
+	"\t\t\t} else if (ch == \"\\n\") {\n"
+	"\t\t\t\tout = out \"\\\\n\"\n"
+	"\t\t\t\ti++\n"
+	"\t\t\t} else {\n"
+	"\t\t\t\tout = out ch\n"
+	"\t\t\t\ti++\n"
+	"\t\t\t}\n"
+	"\t\t}\n"
+	"\t\tprint out\n"
+	"\t\texit\n"
+	"\t}\n"
+	"\tif (substr(v, 1, 3) == sq sq sq) {\n"
+	"\t\tout = \"\"\n"
+	"\t\ti = 4\n"
+	"\t\tif (substr(v, i, 1) == \"\\n\")\n"
+	"\t\t\ti++\n"
+	"\t\twhile (i <= n) {\n"
+	"\t\t\tch = substr(v, i, 1)\n"
+	"\t\t\tif (ch == sq) {\n"
+	"\t\t\t\tk = 0\n"
+	"\t\t\t\twhile (substr(v, i + k, 1) == sq)\n"
+	"\t\t\t\t\tk++\n"
+	"\t\t\t\tq = (k >= 3) ? k - 3 : k\n"
+	"\t\t\t\tfor (j = 1; j <= q; j++)\n"
+	"\t\t\t\t\tout = out sq\n"
+	"\t\t\t\tif (k >= 3) {\n"
+	"\t\t\t\t\ti += k\n"
+	"\t\t\t\t\tbreak\n"
+	"\t\t\t\t}\n"
+	"\t\t\t\ti += k\n"
+	"\t\t\t} else if (ch == \"\\\\\") {\n"
+	"\t\t\t\tout = out \"\\\\\\\\\"\n"
+	"\t\t\t\ti++\n"
+	"\t\t\t} else if (ch == \"\\\"\") {\n"
+	"\t\t\t\tout = out \"\\\\\\\"\"\n"
+	"\t\t\t\ti++\n"
+	"\t\t\t} else if (ch == \"\\n\") {\n"
+	"\t\t\t\tout = out \"\\\\n\"\n"
+	"\t\t\t\ti++\n"
+	"\t\t\t} else {\n"
+	"\t\t\t\tout = out ch\n"
+	"\t\t\t\ti++\n"
+	"\t\t\t}\n"
+	"\t\t}\n"
+	"\t\tprint out\n"
+	"\t\texit\n"
+	"\t}\n"
+	"\tif (substr(v, 1, 1) == \"\\\"\") {\n"
+	"\t\tout = \"\"\n"
+	"\t\ti = 2\n"
+	"\t\twhile (i <= n) {\n"
+	"\t\t\tch = substr(v, i, 1)\n"
+	"\t\t\tif (ch == \"\\\\\") {\n"
+	"\t\t\t\tout = out ch substr(v, i + 1, 1)\n"
+	"\t\t\t\ti += 2\n"
+	"\t\t\t} else if (ch == \"\\\"\") {\n"
+	"\t\t\t\tbreak\n"
+	"\t\t\t} else {\n"
+	"\t\t\t\tout = out ch\n"
+	"\t\t\t\ti++\n"
+	"\t\t\t}\n"
+	"\t\t}\n"
+	"\t\tprint out\n"
+	"\t\texit\n"
+	"\t}\n"
+	"\tif (substr(v, 1, 1) == sq) {\n"
+	"\t\tout = \"\"\n"
+	"\t\ti = 2\n"
+	"\t\twhile (i <= n) {\n"
+	"\t\t\tch = substr(v, i, 1)\n"
+	"\t\t\tif (ch == sq) {\n"
+	"\t\t\t\tbreak\n"
+	"\t\t\t} else if (ch == \"\\\\\") {\n"
+	"\t\t\t\tout = out \"\\\\\\\\\"\n"
+	"\t\t\t\ti++\n"
+	"\t\t\t} else if (ch == \"\\\"\") {\n"
+	"\t\t\t\tout = out \"\\\\\\\"\"\n"
+	"\t\t\t\ti++\n"
+	"\t\t\t} else {\n"
+	"\t\t\t\tout = out ch\n"
+	"\t\t\t\ti++\n"
+	"\t\t\t}\n"
+	"\t\t}\n"
+	"\t\tprint out\n"
+	"\t\texit\n"
+	"\t}\n"
+	"\texit\n"
+	"}\n";
+
+/*
  * A new window for a card: an agent, or a shell when told to. Claude Code
  * starts a new conversation with a session id of its own, or resumes the one
  * given. flags is TODO_SPAWN_DETACHED and TODO_SPAWN_DSH_ROUTE.
@@ -1908,14 +2543,17 @@ todo_spawn_card_common(struct session *s, struct client *c,
 	char				*amux, *settings, *extension;
 	char				*cause = NULL, **argv = NULL;
 	char				*context = NULL, *escaped, *option;
-	char				*conversation = NULL;
+	char				*conversation = NULL, *command;
 	char				*provider = NULL, *route_model = NULL;
 	char				*route = NULL, *dsh_home = NULL, *reason = NULL;
 	char				*dsh_backend = NULL;
 	const char			*login_shell, *title;
 	u_int				 argc = 0;
+	int				 remote;
 
 	todo_project_id(s, &project_id);
+	p = todo_find_project(project_id);
+	remote = (p != NULL && p->ssh_host != NULL);
 	env = environ_create();
 	amux = todo_amux_path();
 	environ_set(env, "AMUX_BIN", 0, "%s", amux);
@@ -1941,7 +2579,8 @@ todo_spawn_card_common(struct session *s, struct client *c,
 		context = todo_card_context(s, card);
 		switch (agent) {
 		case TODO_AGENT_CLAUDE:
-			settings = todo_claude_settings(amux, project_id, card);
+			settings = remote ? todo_claude_remote_settings() :
+			    todo_claude_settings(amux, project_id, card);
 			if (resume != NULL)
 				conversation = xstrdup(resume);
 			else
@@ -1961,27 +2600,74 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			}
 			break;
 		case TODO_AGENT_CODEX:
-			todo_codex_hooks(c);
-			todo_argv_add(&argv, &argc, xstrdup("codex"));
-			if (resume != NULL) {
-				todo_argv_add(&argv, &argc, xstrdup("resume"));
-				todo_argv_add(&argv, &argc, xstrdup(resume));
-			}
-			if (context != NULL) {
+			if (!remote)
+				todo_codex_hooks(c);
+			if (remote && context != NULL) {
+				/* The config there replaces developer_instructions,
+				 * so sh reads the value there and adds the card. */
 				escaped = todo_toml_escape(context);
-				todo_codex_option(&option, escaped);
-				free(escaped);
+				todo_argv_add(&argv, &argc, xstrdup("sh"));
 				todo_argv_add(&argv, &argc, xstrdup("-c"));
+				xasprintf(&option,
+				    "f=$HOME/.codex/config.toml; kept=; "
+				    "if [ -r \"$f\" ]; then "
+				    "kept=$(awk '%s' \"$f\"); fi; "
+				    "if [ -n \"$kept\" ]; then "
+				    "opt=\"developer_instructions=\\\"$kept\\n\\n$1\\\"\"; "
+				    "else "
+				    "opt=\"developer_instructions=\\\"$1\\\"\"; "
+				    "fi; shift; exec codex -c \"$opt\" \"$@\"",
+				    todo_codex_awk);
 				todo_argv_add(&argv, &argc, option);
+				todo_argv_add(&argv, &argc, xstrdup("sh"));
+				todo_argv_add(&argv, &argc, escaped);
+				if (resume != NULL) {
+					todo_argv_add(&argv, &argc,
+					    xstrdup("resume"));
+					todo_argv_add(&argv, &argc,
+					    xstrdup(resume));
+				}
+			} else {
+				todo_argv_add(&argv, &argc, xstrdup("codex"));
+				if (resume != NULL) {
+					todo_argv_add(&argv, &argc,
+					    xstrdup("resume"));
+					todo_argv_add(&argv, &argc,
+					    xstrdup(resume));
+				}
+				if (context != NULL) {
+					escaped = todo_toml_escape(context);
+					todo_codex_option(&option, escaped);
+					free(escaped);
+					todo_argv_add(&argv, &argc,
+					    xstrdup("-c"));
+					todo_argv_add(&argv, &argc, option);
+				}
 			}
 			break;
 		case TODO_AGENT_PI:
-			todo_argv_add(&argv, &argc, xstrdup("pi"));
+			/* The extension is written on that machine, so a small
+			 * sh writes it there before pi reads it. */
+			if (remote && (extension =
+			    todo_pi_remote_extension_text()) != NULL) {
+				todo_argv_add(&argv, &argc, xstrdup("sh"));
+				todo_argv_add(&argv, &argc, xstrdup("-c"));
+				todo_argv_add(&argv, &argc, xstrdup(
+				    "d=$HOME/.local/state/amux; mkdir -p \"$d\""
+				    " && printf %s \"$1\""
+				    " >\"$d/ssh-pi-extension.ts\""
+				    " || exit 1; shift; exec pi -e "
+				    "\"$d/ssh-pi-extension.ts\" \"$@\""));
+				todo_argv_add(&argv, &argc, xstrdup("sh"));
+				todo_argv_add(&argv, &argc, extension);
+			} else
+				todo_argv_add(&argv, &argc, xstrdup("pi"));
 			if (resume != NULL) {
 				todo_argv_add(&argv, &argc, xstrdup("--session"));
 				todo_argv_add(&argv, &argc, xstrdup(resume));
 			}
-			if ((extension = todo_pi_extension()) != NULL) {
+			if (!remote &&
+			    (extension = todo_pi_extension()) != NULL) {
 				todo_argv_add(&argv, &argc, xstrdup("-e"));
 				todo_argv_add(&argv, &argc, extension);
 			}
@@ -1993,7 +2679,7 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			break;
 		case TODO_AGENT_DSH_TUI:
 			todo_argv_add(&argv, &argc, xstrdup("dsh-tui"));
-			if ((flags & TODO_SPAWN_DSH_ROUTE) != 0 &&
+			if (!remote && (flags & TODO_SPAWN_DSH_ROUTE) != 0 &&
 			    model != NULL) {
 				if ((reason = todo_dsh_tui_route(model,
 				    &provider, &route_model)) != NULL) {
@@ -2010,7 +2696,8 @@ todo_spawn_card_common(struct session *s, struct client *c,
 				if (dsh_home == NULL)
 					goto spawn_failed;
 			}
-			if (resume != NULL && todo_dsh_tui_keeps(resume)) {
+			if (!remote && resume != NULL &&
+			    todo_dsh_tui_keeps(resume)) {
 				dsh_backend = todo_dsh_tui_backend_patch();
 				if (dsh_backend == NULL)
 					goto spawn_failed;
@@ -2034,7 +2721,8 @@ todo_spawn_card_common(struct session *s, struct client *c,
 				todo_argv_add(&argv, &argc, dsh_backend);
 				dsh_backend = NULL;
 			}
-			if ((extension = todo_dsh_tui_patch()) != NULL) {
+			if (!remote &&
+			    (extension = todo_dsh_tui_patch()) != NULL) {
 				todo_argv_add(&argv, &argc, xstrdup("--patch"));
 				todo_argv_add(&argv, &argc, extension);
 			}
@@ -2053,8 +2741,9 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			}
 			break;
 		case TODO_AGENT_AGY:
-			todo_agy_hooks(c);
-			if (context != NULL) {
+			if (!remote)
+				todo_agy_hooks(c);
+			if (context != NULL && !remote) {
 				escaped = todo_agy_session_start(context);
 				environ_set(env, "AMUX_AGY_SESSION_START", 0,
 				    "%s", escaped);
@@ -2085,7 +2774,17 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			todo_argv_add(&argv, &argc, xstrdup(prompt));
 		}
 	}
-	if (!shell && argc != 0) {
+	if (remote) {
+		command = todo_ssh_command(p->ssh_dir, env, argv, argc, shell);
+		cmd_free_argv(argc, argv);
+		argv = xcalloc(5, sizeof *argv);
+		argv[0] = xstrdup("ssh");
+		argv[1] = xstrdup("-t");
+		argv[2] = xstrdup("--");
+		argv[3] = xstrdup(p->ssh_host);
+		argv[4] = command;
+		argc = 5;
+	} else if (!shell && argc != 0) {
 		login_shell = options_get_string(s->options, "default-shell");
 		if (!checkshell(login_shell))
 			login_shell = _PATH_BSHELL;
@@ -2127,6 +2826,9 @@ todo_spawn_card_common(struct session *s, struct client *c,
 	    wl->window->active->id);
 	options_set_string(wl->window->options, "@card_project", 0, "%lld",
 	    (long long)project_id);
+	if (remote)
+		options_set_string(wl->window->options, "@card_ssh", 0, "%s",
+		    p->ssh_host);
 	if (shell)
 		options_set_string(wl->window->options, "@card_shell", 0, "1");
 	else {

@@ -2940,12 +2940,67 @@ input_card_ai_state(struct window_pane *wp, const char *state)
 	free(old);
 }
 
+/* A conversation id from an agent on another machine. */
+static int
+input_conversation_valid(const char *value)
+{
+	size_t	len = strlen(value), i;
+
+	if (len == 0 || len > 128)
+		return (0);
+	for (i = 0; i < len; i++) {
+		if ((value[i] >= 'a' && value[i] <= 'z') ||
+		    (value[i] >= 'A' && value[i] <= 'Z') ||
+		    (value[i] >= '0' && value[i] <= '9') ||
+		    value[i] == '.' || value[i] == '_' || value[i] == '-')
+			continue;
+		return (0);
+	}
+	return (1);
+}
+
+/* A conversation id reported for a card's agent window. */
+static void
+input_card_conversation(struct window_pane *wp, const char *conversation)
+{
+	struct options	*oo;
+	const char	*value, *errstr;
+	u_int		 pane;
+
+	if (wp->window == NULL ||
+	    options_get_only(wp->window->options, "@card_agent") == NULL ||
+	    options_get_only(wp->window->options, "@card_shell") != NULL ||
+	    options_get_only(wp->window->options, "@card_ssh") == NULL)
+		return;
+	/*
+	 * Only the pane the agent was started in speaks for the conversation;
+	 * another pane in the window may print anything.
+	 */
+	if (options_get_only(wp->window->options, "@card_pane") == NULL)
+		return;
+	value = options_get_string(wp->window->options, "@card_pane");
+	pane = strtonum(value, 0, UINT_MAX, &errstr);
+	if (errstr != NULL || pane != wp->id)
+		return;
+	if (!input_conversation_valid(conversation))
+		return;
+	oo = wp->window->options;
+	if (options_get_only(oo, "@conversation") != NULL &&
+	    strcmp(options_get_string(oo, "@conversation"), conversation) == 0)
+		return;
+	options_set_string(oo, "@conversation", 0, "%s", conversation);
+	if (options_get_only(oo, "@started_by") != NULL)
+		options_remove_or_default(
+		    options_get_only(oo, "@started_by"), NULL, NULL);
+	todo_open_windows_changed();
+}
+
 /* Parse program status. */
 static void
 input_program_status(struct window_pane *wp, const char *p)
 {
 	char	*copy, *next, *key, *value, *end, *state = NULL, *name = NULL;
-	char	*message = NULL;
+	char	*message = NULL, *conversation = NULL;
 	int	 changed = 0;
 
 	copy = next = xstrdup(p);
@@ -2980,9 +3035,14 @@ input_program_status(struct window_pane *wp, const char *p)
 			message = input_program_message(value);
 			if (message == NULL)
 				goto out;
+		} else if (strcmp(key, "conversation") == 0) {
+			free(conversation);
+			conversation = xstrdup(value);
 		}
 	}
 
+	if (conversation != NULL)
+		input_card_conversation(wp, conversation);
 	if (state == NULL)
 		goto out;
 	if (strcmp(state, "idle") != 0 &&
@@ -3034,6 +3094,7 @@ out:
 	free(state);
 	free(name);
 	free(message);
+	free(conversation);
 	free(copy);
 }
 

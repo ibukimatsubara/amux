@@ -386,6 +386,8 @@ todo_settings_remove_callback(struct client *c, void *data, const char *s,
 static void
 todo_settings_remove(struct client *c);
 static void
+todo_settings_ssh_prompt(struct client *c, u_int index);
+static void
 todo_settings_change(struct client *c, struct todo_settings_row *row);
 static void
 todo_settings_snippet_prompt(struct client *c, u_int index, int add);
@@ -1218,7 +1220,12 @@ todo_settings_rows(u_int category, struct client *c,
 		for (i = 0; i < count; i++) {
 			dir = todo_short_dir(list[i]->dir == NULL ? "" :
 			    list[i]->dir);
-			if (list[i]->agent_dir != NULL) {
+			/* An SSH project's conversations start in its folder there. */
+			if (list[i]->ssh_host != NULL) {
+				xasprintf(&label, "%u  %s  %s  ssh %s:%s", i + 1,
+				    list[i]->name, dir, list[i]->ssh_host,
+				    list[i]->ssh_dir);
+			} else if (list[i]->agent_dir != NULL) {
 				agent_dir = todo_short_dir(list[i]->agent_dir);
 				xasprintf(&value, tr(MSG_SET_AGENT_DIR_ROW),
 				    agent_dir);
@@ -2450,6 +2457,60 @@ todo_settings_remove(struct client *c)
 }
 
 static enum prompt_result
+todo_settings_ssh_callback(struct client *c, void *data, const char *s,
+    __unused enum prompt_key_result key)
+{
+	int64_t			*project_id = data;
+	struct todo_project	*p;
+	char			*host, *dir;
+
+	if ((c->flags & CLIENT_DEAD) || s == NULL ||
+	    (p = todo_find_project(*project_id)) == NULL)
+		return (PROMPT_CLOSE);
+	if (*s == '\0') {
+		todo_project_ssh_set(p, NULL, NULL);
+		todo_redraw(0, 1);
+		return (PROMPT_CLOSE);
+	}
+	if (!todo_project_ssh_split(s, &host, &dir)) {
+		todo_settings_message(tr(MSG_SET_SSH_INVALID));
+		return (PROMPT_CLOSE);
+	}
+	todo_project_ssh_set(p, host, dir);
+	free(host);
+	free(dir);
+	todo_redraw(0, 1);
+	return (PROMPT_CLOSE);
+}
+
+static void
+todo_settings_ssh_prompt(struct client *c, u_int index)
+{
+	struct todo_project	**list, *p;
+	int64_t			*project_id;
+	char			*input;
+	u_int			 n;
+
+	n = todo_ordered_projects(&list);
+	if (index >= n) {
+		free(list);
+		return;
+	}
+	p = list[index];
+	project_id = xmalloc(sizeof *project_id);
+	*project_id = p->project_id;
+	if (p->ssh_host != NULL)
+		xasprintf(&input, "%s:%s", p->ssh_host, p->ssh_dir);
+	else
+		input = xstrdup("");
+	status_prompt_set(c, NULL, tr(MSG_SET_SSH_PROMPT), input,
+	    todo_settings_ssh_callback, free, project_id, PROMPT_NOFORMAT,
+	    PROMPT_TYPE_COMMAND);
+	free(input);
+	free(list);
+}
+
+static enum prompt_result
 todo_settings_snippet_callback(struct client *c, void *data, const char *s,
     __unused enum prompt_key_result key)
 {
@@ -3116,6 +3177,9 @@ todo_settings_key(struct client *c, key_code key)
 	else if (c->todo_settings_category == TODO_SETTINGS_PROJECTS &&
 	    key == 'd')
 		todo_settings_remove(c);
+	else if (c->todo_settings_category == TODO_SETTINGS_PROJECTS &&
+	    key == 's')
+		todo_settings_ssh_prompt(c, rows[row].index);
 	else if (c->todo_settings_category == TODO_SETTINGS_SNIPPETS &&
 	    key == 'd') {
 		todo_settings_remove_snippet(rows[row].index);

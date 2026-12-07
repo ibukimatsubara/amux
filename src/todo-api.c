@@ -135,6 +135,15 @@ todo_api_add_project(struct evbuffer *evb, struct todo_project *p, int full)
 	if (full) {
 		evbuffer_add(evb, ",\"workspace\":", 13);
 		api_string(evb, p->dir);
+		evbuffer_add(evb, ",\"ssh\":", 7);
+		if (p->ssh_host != NULL) {
+			evbuffer_add(evb, "{\"host\":", 8);
+			api_string(evb, p->ssh_host);
+			evbuffer_add(evb, ",\"dir\":", 7);
+			api_string(evb, p->ssh_dir);
+			evbuffer_add(evb, "}", 1);
+		} else
+			evbuffer_add(evb, "null", 4);
 	}
 	evbuffer_add(evb, "}", 1);
 }
@@ -733,8 +742,13 @@ todo_api_project_list(__unused struct cmdq_item *item, struct api_call *call)
 		if (comma++)
 			evbuffer_add(call->json, ",", 1);
 		todo_api_add_project(call->json, p, 1);
-		todo_api_add_text(call->text, "%lld\t%s\t%s",
-		    (long long)p->project_id, p->name, p->dir);
+		if (p->ssh_host != NULL)
+			todo_api_add_text(call->text, "%lld\t%s\t%s\t%s:%s",
+			    (long long)p->project_id, p->name, p->dir,
+			    p->ssh_host, p->ssh_dir);
+		else
+			todo_api_add_text(call->text, "%lld\t%s\t%s",
+			    (long long)p->project_id, p->name, p->dir);
 	}
 	evbuffer_add(call->json, "],\"next_cursor\":null}", 21);
 }
@@ -772,6 +786,42 @@ todo_api_project_add(struct cmdq_item *item, struct api_call *call)
 		    p == NULL ? "true" : "false");
 	}
 	free(path);
+}
+
+/* Run a project's conversations and shells here or on another machine. */
+void
+todo_api_project_ssh(struct cmdq_item *item, struct api_call *call)
+{
+	struct todo_project	*p;
+	const char		*value = api_get(call, "P");
+	const char		*spec = api_get(call, "HOST:DIR");
+	const char		*clear = api_get(call, "--clear");
+	char			*host, *dir;
+
+	if ((p = todo_api_find_project(value)) == NULL) {
+		api_error(item, call, "project_not_found", "no project: %s",
+		    value);
+		return;
+	}
+	if ((spec == NULL) == (clear == NULL)) {
+		api_error(item, call, "invalid_argument",
+		    "a HOST:DIR or --clear is needed");
+		return;
+	}
+	if (clear != NULL) {
+		todo_project_ssh_set(p, NULL, NULL);
+		todo_redraw(0, 1);
+		return;
+	}
+	if (!todo_project_ssh_split(spec, &host, &dir)) {
+		api_error(item, call, "invalid_argument", "not HOST:DIR: %s",
+		    spec);
+		return;
+	}
+	todo_project_ssh_set(p, host, dir);
+	free(host);
+	free(dir);
+	todo_redraw(0, 1);
 }
 
 void

@@ -60,10 +60,10 @@ static const char *todo_messages[MSG_COUNT][LANG_COUNT] = {
 	[MSG_KEYS_SETTINGS_LEFT]	= { "j/k category  l enter  Esc board",
 					    "j/k 分類  l 中へ  Esc 看板へ" },
 	[MSG_KEYS_SETTINGS_PROJECTS]	= { "j/k select  J/K reorder  "
-					    "Enter start folder  d remove  "
+					    "Enter start folder  s ssh  d remove  "
 					    "h category  Esc board",
 					    "j/k 選ぶ  J/K 並べ替え  "
-					    "Enter 会話の開始フォルダ  "
+					    "Enter 会話の開始フォルダ  s SSH先  "
 					    "d 一覧から除く  h 分類へ  Esc 看板へ" },
 	[MSG_KEYS_SETTINGS_ROWS]	= { "j/k select  Enter change  "
 					    "h category  Esc board",
@@ -124,6 +124,12 @@ static const char *todo_messages[MSG_COUNT][LANG_COUNT] = {
 					    "conversations close too (y/n) ",
 					    "%s を一覧から外す？ 会話も"
 					    "閉じます (y/n) " },
+	[MSG_SET_SSH_PROMPT]		= { "Run on (host:folder, empty for this "
+					    "machine): ",
+					    "実行するマシン（ホスト:フォルダ、"
+					    "空ならこのマシン）: " },
+	[MSG_SET_SSH_INVALID]		= { "Enter the machine as host:folder",
+					    "ホスト:フォルダの形で入力してください" },
 	[MSG_SET_SNIPPET_PROMPT]	= { "Snippet: ", "スニペット: " },
 	[MSG_SET_AGENT_DIR_PROMPT]	= { "Start conversations in (empty for "
 					    "the project folder): ",
