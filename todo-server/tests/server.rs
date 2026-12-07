@@ -1114,6 +1114,39 @@ fn project_order_is_listed_and_survives_restart() {
 }
 
 #[test]
+fn project_agent_dir_is_set_cleared_and_survives_restart() {
+    let env = Env::new("projagentdir");
+    let id;
+    {
+        let mut server = env.start();
+        let mut c = server.connect();
+        let a = c.call(json!({"op": "add_project", "dir": "/tmp/projagentdir/app"}));
+        assert_eq!(a["project"]["agent_dir"], "", "{a}");
+        id = a["project"]["id"].clone();
+        let r = c.call(json!({"op": "set_project_agent_dir", "project_id": id,
+            "agent_dir": "/tmp/projagentdir"}));
+        assert_eq!(r["ok"], true, "{r}");
+        let l = c.call(json!({"op": "list_projects"}));
+        assert_eq!(l["projects"][0]["agent_dir"], "/tmp/projagentdir", "{l}");
+        assert_eq!(l["projects"][0]["dir"], "/tmp/projagentdir/app", "{l}");
+        thread::sleep(Duration::from_millis(300));
+        server.kill();
+    }
+    let server = env.start();
+    let mut c = server.connect();
+    let l = c.call(json!({"op": "list_projects"}));
+    assert_eq!(l["projects"][0]["agent_dir"], "/tmp/projagentdir", "{l}");
+    let r = c.call(json!({"op": "set_project_agent_dir", "project_id": id,
+        "agent_dir": ""}));
+    assert_eq!(r["ok"], true, "{r}");
+    let l = c.call(json!({"op": "list_projects"}));
+    assert_eq!(l["projects"][0]["agent_dir"], "", "{l}");
+    let r = c.call(json!({"op": "set_project_agent_dir", "project_id": 99,
+        "agent_dir": "/tmp"}));
+    assert_eq!(r["ok"], false, "{r}");
+}
+
+#[test]
 fn archived_project_comes_back_last_with_its_id() {
     let env = Env::new("projarchive");
     let server = env.start();
@@ -1157,6 +1190,7 @@ fn projects_table_without_order_columns_gets_them() {
     assert_eq!(l["projects"][0]["name"], "old", "{l}");
     assert_eq!(l["projects"][0]["position"], 0, "{l}");
     assert_eq!(l["projects"][0]["archived"], false, "{l}");
+    assert_eq!(l["projects"][0]["agent_dir"], "", "{l}");
     let r = c.call(json!({"op": "archive_project", "project_id": 1}));
     assert_eq!(r["ok"], true, "{r}");
 }

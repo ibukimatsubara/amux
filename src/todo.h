@@ -143,6 +143,9 @@ enum todo_message {
 	MSG_SET_SCHEDULE_AGENT_SET,
 	MSG_SET_REMOVE_PROMPT,
 	MSG_SET_SNIPPET_PROMPT,
+	MSG_SET_AGENT_DIR_PROMPT,
+	MSG_SET_AGENT_DIR_ROW,
+	MSG_SET_AGENT_DIR_BAD,
 	MSG_SET_SNIPPETS_EMPTY,
 	MSG_SET_SNIPPETS_KEYS,
 	MSG_SET_SNIPPETS_USE,
@@ -235,6 +238,7 @@ enum todo_message {
 	MSG_DUE_TODAY,
 	MSG_DUE_IN,
 	MSG_DUE_LATE,
+	MSG_SETTINGS_BROKEN,
 	MSG_COUNT
 };
 
@@ -376,6 +380,7 @@ struct todo_project {
 	int64_t			 project_id;
 	char			*name;
 	char			*dir;
+	char			*agent_dir;	/* where conversations start */
 	struct todo_items	 todos;
 	struct todo_card_states	 card_states;
 	struct todo_conversations conversations;
@@ -555,6 +560,8 @@ enum todo_settings_category {
 };
 
 extern struct event		 todo_save_timer;
+
+extern int			 todo_settings_broken;
 
 extern char			**todo_pending_projects;
 
