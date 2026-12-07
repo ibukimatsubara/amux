@@ -751,6 +751,15 @@ struct winlink *todo_link_window(struct session *, struct winlink *);
 
 void	todo_enter_card(struct client *, struct session *, struct winlink *);
 
+/*
+ * Flags for todo_spawn_card_common: TODO_SPAWN_DETACHED starts the window
+ * without switching to it, and TODO_SPAWN_DSH_ROUTE lets session start give
+ * dsh-tui the route its model names; without the latter a dsh-tui model stays
+ * unused.
+ */
+#define TODO_SPAWN_DETACHED 0x1
+#define TODO_SPAWN_DSH_ROUTE 0x2
+
 struct winlink *todo_spawn_card_common(struct session *,
 		    struct client *, struct cmdq_item *, struct todo_card *, int,
 		    enum todo_agent, const char *, const char *, const char *,

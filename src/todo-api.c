@@ -1087,7 +1087,8 @@ todo_api_session_start(struct cmdq_item *item, struct api_call *call)
 		return;
 	}
 	wl = todo_spawn_card_common(s, NULL, NULL, &card, 0, agent,
-	    call->input, model, NULL, NULL, 1);
+	    call->input, model, NULL, NULL,
+	    TODO_SPAWN_DETACHED|TODO_SPAWN_DSH_ROUTE);
 	if (wl == NULL) {
 		api_error(item, call, "unexpected", "could not start %s", about);
 		return;

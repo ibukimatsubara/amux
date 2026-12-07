@@ -55,6 +55,8 @@ static char	*todo_pi_extension(void);
 static char	*todo_dsh_tui_route(const char *, char **, char **);
 static char	*todo_dsh_tui_home(const char *, const char *, char **);
 static char	*todo_dsh_tui_patch(void);
+static char	*todo_dsh_tui_backend_patch(void);
+static int	todo_dsh_tui_keeps(const char *);
 static int	todo_write_if_changed(const char *, const char *);
 static char *
 todo_toml_escape(const char *s);
@@ -1415,6 +1417,69 @@ todo_dsh_tui_patch(void)
 	return (patch);
 }
 
+/* The dsh-tui patch that opens DSH for a conversation DSH kept. */
+static char *
+todo_dsh_tui_backend_patch(void)
+{
+	const char	*home = find_home();
+	char		*dir, *path;
+
+	if (home == NULL)
+		return (NULL);
+	xasprintf(&dir, "%s/.local/state/amux", home);
+	todo_make_dir(dir);
+	xasprintf(&path, "%s/dsh-backend.yml", dir);
+	free(dir);
+	if (todo_write_if_changed(path,
+	    "- id: dsh-tui\n"
+	    "  config:\n"
+	    "    backend: \"dsh\"\n") != 0) {
+		free(path);
+		return (NULL);
+	}
+	return (path);
+}
+
+/*
+ * Whether DSH keeps the conversation with this id: it is a directory under
+ * <dsh home>/sessions/<workspace>.
+ */
+static int
+todo_dsh_tui_keeps(const char *id)
+{
+	struct environ_entry	*value;
+	const char		*home;
+	struct dirent		*de;
+	DIR			*dirp;
+	struct stat		 sb;
+	char			*base, *dir, *path;
+	int			 keeps = 0;
+
+	if ((value = environ_find(global_environ, "DSH_HOME")) != NULL &&
+	    value->value != NULL && *value->value != '\0')
+		base = xstrdup(value->value);
+	else if ((home = find_home()) != NULL)
+		xasprintf(&base, "%s/.dsh", home);
+	else
+		return (0);
+
+	xasprintf(&dir, "%s/sessions", base);
+	if ((dirp = opendir(dir)) != NULL) {
+		while (!keeps && (de = readdir(dirp)) != NULL) {
+			if (strcmp(de->d_name, ".") == 0 ||
+			    strcmp(de->d_name, "..") == 0)
+				continue;
+			xasprintf(&path, "%s/%s/%s", dir, de->d_name, id);
+			keeps = stat(path, &sb) == 0 && S_ISDIR(sb.st_mode);
+			free(path);
+		}
+		closedir(dirp);
+	}
+	free(dir);
+	free(base);
+	return (keeps);
+}
+
 /*
  * A HOME for one dsh-tui conversation on the given route. dsh-tui reads the
  * model its own ~/.dsh-tui/model.json names and takes it over the config, so
@@ -1516,7 +1581,8 @@ todo_dsh_tui_home(const char *provider, const char *model, char **routep)
 	    "- id: dsh-tui\n"
 	    "  config:\n"
 	    "    provider: \"%s\"\n"
-	    "    model: \"%s\"\n", escaped_provider, escaped_model);
+	    "    model: \"%s\"\n"
+	    "    backend: \"dsh\"\n", escaped_provider, escaped_model);
 	free(escaped_provider);
 	free(escaped_model);
 	if (todo_write_if_changed(route, contents) != 0)
@@ -1821,13 +1887,13 @@ todo_agent_options(char ***argv, u_int *argc, enum todo_agent agent,
 /*
  * A new window for a card: an agent, or a shell when told to. Claude Code
  * starts a new conversation with a session id of its own, or resumes the one
- * given.
+ * given. flags is TODO_SPAWN_DETACHED and TODO_SPAWN_DSH_ROUTE.
  */
 struct winlink *
 todo_spawn_card_common(struct session *s, struct client *c,
     struct cmdq_item *item, struct todo_card *card, int shell,
     enum todo_agent agent, const char *prompt, const char *model,
-    const char *effort, const char *resume, int detached)
+    const char *effort, const char *resume, int flags)
 {
 	struct spawn_context		 sc = { 0 };
 	struct todo_project		*p;
@@ -1840,6 +1906,7 @@ todo_spawn_card_common(struct session *s, struct client *c,
 	char				*conversation = NULL;
 	char				*provider = NULL, *route_model = NULL;
 	char				*route = NULL, *dsh_home = NULL, *reason = NULL;
+	char				*dsh_backend = NULL;
 	const char			*login_shell, *title;
 	u_int				 argc = 0;
 
@@ -1921,7 +1988,8 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			break;
 		case TODO_AGENT_DSH_TUI:
 			todo_argv_add(&argv, &argc, xstrdup("dsh-tui"));
-			if (model != NULL) {
+			if ((flags & TODO_SPAWN_DSH_ROUTE) != 0 &&
+			    model != NULL) {
 				if ((reason = todo_dsh_tui_route(model,
 				    &provider, &route_model)) != NULL) {
 					free(reason);
@@ -1936,22 +2004,34 @@ todo_spawn_card_common(struct session *s, struct client *c,
 				route_model = NULL;
 				if (dsh_home == NULL)
 					goto spawn_failed;
+			}
+			if (resume != NULL && todo_dsh_tui_keeps(resume)) {
+				dsh_backend = todo_dsh_tui_backend_patch();
+				if (dsh_backend == NULL)
+					goto spawn_failed;
+			}
+			if (dsh_home != NULL || dsh_backend != NULL) {
 				/*
-				 * The model is DSH's, so open DSH, not the
-				 * backend /kernel kept.
+				 * The conversation is DSH's, so open DSH, not
+				 * the backend /kernel or a profile kept.
 				 */
 				todo_argv_add(&argv, &argc,
 				    xstrdup("--backend"));
 				todo_argv_add(&argv, &argc, xstrdup("dsh"));
 			}
-			if ((extension = todo_dsh_tui_patch()) != NULL) {
-				todo_argv_add(&argv, &argc, xstrdup("--patch"));
-				todo_argv_add(&argv, &argc, extension);
-			}
 			if (route != NULL) {
 				todo_argv_add(&argv, &argc, xstrdup("--patch"));
 				todo_argv_add(&argv, &argc, route);
 				route = NULL;
+			}
+			if (dsh_backend != NULL) {
+				todo_argv_add(&argv, &argc, xstrdup("--patch"));
+				todo_argv_add(&argv, &argc, dsh_backend);
+				dsh_backend = NULL;
+			}
+			if ((extension = todo_dsh_tui_patch()) != NULL) {
+				todo_argv_add(&argv, &argc, xstrdup("--patch"));
+				todo_argv_add(&argv, &argc, extension);
 			}
 			if (resume != NULL) {
 				todo_argv_add(&argv, &argc, xstrdup("--resume"));
@@ -2019,7 +2099,7 @@ todo_spawn_card_common(struct session *s, struct client *c,
 	if (!shell && (p = todo_find_project(project_id)) != NULL &&
 	    p->agent_dir != NULL)
 		sc.cwd = p->agent_dir;
-	if (detached)
+	if ((flags & TODO_SPAWN_DETACHED) != 0)
 		sc.flags = SPAWN_DETACHED;
 	wl = spawn_window(&sc, &cause);
 	cmd_free_argv(sc.argc, sc.argv);
@@ -2075,6 +2155,7 @@ spawn_failed:
 	free(route_model);
 	free(route);
 	free(dsh_home);
+	free(dsh_backend);
 	free(reason);
 	cmd_free_argv(argc, argv);
 	environ_free(env);
