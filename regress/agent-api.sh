@@ -667,7 +667,10 @@ for f in glob.glob(home + "/dsh-tui-args-*"):
         break
 run_home = open(f.replace("-args-", "-home-")).read().strip()
 assert run_home != home, run_home
-assert not os.path.lexists(run_home + "/.dsh-tui/model.json"), run_home
+# model.json is a directory, so no /model in another conversation on this
+# route can put a model there before dsh-tui reads it.
+pref = run_home + "/.dsh-tui/model.json"
+assert os.path.isdir(pref) and not os.path.islink(pref), run_home
 assert os.path.realpath(run_home + "/.dsh-tui/effort.json") == \
     os.path.realpath(home + "/.dsh-tui/effort.json"), run_home
 assert os.path.realpath(run_home + "/.codex") == \
