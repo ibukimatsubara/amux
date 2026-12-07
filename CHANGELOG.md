@@ -13,7 +13,7 @@ tmux 本家の変更は [CHANGES](CHANGES) にある。
 
 ### 修正
 
-- スケジュールで起動した Codex が、hook の信頼確認（Hooks need review）で止まって進まないことがあった。amux が起動の直前に `~/.codex/hooks.json` へ自分の hook を足したとき、新しい hook を信頼するかを答える人がいないため。スケジュールの Codex は `--dangerously-bypass-hook-trust` 付きで起動する。カードから始める会話には付けない。スケジュールで Codex を使うには Codex 0.135.0 以降が要る（#69）。
+- スケジュールで起動した Codex が、hook の信頼確認（Hooks need review）で止まって進まないことがあった。amux が起動の直前に `~/.codex/hooks.json` へ自分の hook を足したとき、新しい hook を信頼するかを答える人がいないため。スケジュールの Codex は `--dangerously-bypass-hook-trust` 付きで起動する。カードから始める会話には付けない。このオプションは有効な hook をすべて確認なしで動かす。スケジュールで Codex を使うには Codex 0.135.0 以降が要る（#69）。
 - dsh-tui の `/kernel` やプロファイルで DSH 以外のバックエンドを選んでいると、DSH が記録した会話をカードから再開しようとして、そのバックエンドで開いて失敗していた。DSH の会話は DSH のバックエンドで再開するようにした（#67）。
 - Claude Code の会話の中から amux を起動すると、看板の A で作った TODO が「指示待ち」のまま名前が付かないことがあった。名前を付ける `claude -p`（Codex は `codex exec`）が、amux を起動したときの環境変数で動いていて、その会話が終わると使えなくなる `ANTHROPIC_BASE_URL` などをそのまま使っていたため。名前付けは、最初の指示を受けた会話と同じ環境で動くようにした（#50）。
 
