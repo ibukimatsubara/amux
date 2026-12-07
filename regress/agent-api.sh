@@ -348,8 +348,8 @@ wait_for 'started "$HOME/args-" "claude opus" True' \
 started "$HOME/args-" "claude opus" 'a[a.index("--model") + 1] == "opus"' ||
 	fail "Claude Code was not given the model"
 
-# dsh-tui runs on the model its own /model picked, so --model must name that
-# one; dsh-tui gets no model on its command line.
+# dsh-tui takes no model on its command line and runs on the one its own /model
+# saved, so --model is accepted only when it names that one.
 for m in deepseek-v4.1-flash deepseek-official/deepseek-v4.1-flash; do
 	printf 'widget %s\n' "$m" | $AMUX session start --project proj \
 	    --about issue:7 --agent dsh-tui --model "$m" --message-stdin \
@@ -387,6 +387,8 @@ check "'claude' in d['reason']" <"$DIR/err.json" ||
 	fail "a --model without --agent does not say it is Claude Code's"
 bad_start --agent nope
 bad_start --agent pi --model prov/m
+check "'reload-settings' in d['reason']" <"$DIR/err.json" ||
+	fail "an empty model list does not say how to read it again"
 mv "$HOME/.dsh-tui/model.json" "$HOME/.dsh-tui/model.json.away"
 bad_start --agent dsh-tui --model deepseek-v4.1-flash
 mv "$HOME/.dsh-tui/model.json.away" "$HOME/.dsh-tui/model.json"
