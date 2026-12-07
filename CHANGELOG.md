@@ -14,6 +14,7 @@ tmux 本家の変更は [CHANGES](CHANGES) にある。
 ### 修正
 
 - Claude Code の会話の中から amux を起動すると、看板の A で作った TODO が「指示待ち」のまま名前が付かないことがあった。名前を付ける `claude -p`（Codex は `codex exec`）が、amux を起動したときの環境変数で動いていて、その会話が終わると使えなくなる `ANTHROPIC_BASE_URL` などをそのまま使っていたため。名前付けは、最初の指示を受けた会話と同じ環境で動くようにした（#50）。
+- スケジュールが印（`marks` の implementing など）を付けた TODO は、完了にしても `amux todo show`・`todo list` が印のほうの状態を返していた。完了した TODO は `done` を返す（#64）。
 
 ## [0.2.0] - 2026-12-03
 
