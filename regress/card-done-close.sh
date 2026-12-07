@@ -382,6 +382,30 @@ $INNER set -w -t "$X" @ai_state replied || exit 1
 sleep 0.3
 open "$X" || fail "a conversation linked into another project's board closed"
 
+# Text sent from the CLI, or pasted with a new line that sends it, keeps the
+# conversation until claude takes it and answers, even when the TODO is done
+# meanwhile.
+ID8=$($TEST_AMUX_TODO add 1 "sent elsewhere" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+V=$(start "todo:$ID8") || fail "starting the CLI's conversation failed"
+PB=$(start "todo:$ID8") || fail "starting the pasted conversation failed"
+$INNER set -w -t "$V" @ai_state replied || exit 1
+$INNER set -w -t "$PB" @ai_state replied || exit 1
+printf 'and test it\n' | $INNER session send "$V" --message-stdin >/dev/null ||
+	fail "session send failed"
+printf 'one line\n' >"$DIR/line.txt"
+$INNER load-buffer -b line "$DIR/line.txt" || exit 1
+$INNER paste-buffer -b line -t "$PB" || exit 1
+$TEST_AMUX_TODO set "$ID8" done >/dev/null || fail "set done failed"
+sleep 0.3
+open "$V" || fail "the conversation closed before claude took the text sent from the CLI"
+open "$PB" || fail "the conversation closed before claude took the pasted text"
+for w in "$V" "$PB"; do
+	$INNER set -w -t "$w" @ai_state working || exit 1
+	$INNER set -w -t "$w" @ai_state replied || exit 1
+done
+wait_for '! open "$V" && ! open "$PB"' \
+	"the conversations did not close after the text sent was answered"
+
 # A conversation a schedule opens on a done card stays until it answers.
 cat >"$HOME/.config/amux/schedules.json" <<'EOF'
 {"schedules": [
