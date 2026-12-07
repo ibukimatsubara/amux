@@ -351,12 +351,19 @@ struct todo_conversation {
 	enum todo_agent		 agent;
 	char			*session_id;
 	char			*title;		/* NULL until the first prompt */
+	char			*started_by;	/* NULL when no one was named */
 	time_t			 created_at;
+	int64_t			 order;		/* recorded in this order */
 
 	TAILQ_ENTRY(todo_conversation) entry;
+	RB_ENTRY(todo_conversation) index_entry;
 };
 
 TAILQ_HEAD(todo_conversations, todo_conversation);
+
+RB_HEAD(todo_conversation_index, todo_conversation);
+RB_PROTOTYPE(todo_conversation_index, todo_conversation, index_entry,
+    todo_conversation_index_cmp);
 
 /* A card a project offers to the home, and the column it goes in. */
 struct todo_home_candidate {
@@ -383,6 +390,7 @@ struct todo_project {
 	struct todo_items	 todos;
 	struct todo_card_states	 card_states;
 	struct todo_conversations conversations;
+	struct todo_conversation_index conversation_index;
 	struct todo_home_candidate *home_cards;
 	u_int			 home_count;
 	int			 has_todos;
@@ -485,6 +493,12 @@ enum todo_card_icons {
 	TODO_CARD_ICONS_NONE
 };
 
+/* A colour settings.json gives to one name that starts a conversation. */
+struct todo_started_colour {
+	char		*name;
+	char		*colour;
+};
+
 /* TODO settings from settings.json. */
 struct todo_settings {
 	key_code	keys[TODO_ACTION_COUNT][TODO_KEYS_MAX];
@@ -503,6 +517,8 @@ struct todo_settings {
 	u_int		nsnippets;
 	char		**webhooks;	/* where a state change is POSTed */
 	u_int		nwebhooks;
+	struct todo_started_colour *started_by_colours;	/* by name */
+	u_int		nstarted_by_colours;
 	struct todo_model *claude_models;	/* what claude_command adds */
 	u_int		nclaude_models;
 	char		*claude_command;	/* NULL is claude */
@@ -532,6 +548,9 @@ enum todo_colour_role {
 	TODO_ROLE_ERROR,
 	TODO_ROLE_OK,
 	TODO_ROLE_IDLE,
+	TODO_ROLE_BY_AGENT,
+	TODO_ROLE_BY_CARD,
+	TODO_ROLE_BY_SCHEDULE,
 	TODO_ROLE_COUNT
 };
 
@@ -644,6 +663,9 @@ struct winlink *todo_card_ai_window(struct session *,
 const char *todo_card_ai_state(struct session *, struct todo_card *,
 		    const struct github_card *);
 
+const char *todo_card_started_by(struct session *, struct todo_card *,
+		    const struct github_card *);
+
 void	todo_add_escaped(struct evbuffer *, const char *);
 
 u_int	todo_add_formatted(struct evbuffer *, struct evbuffer *, u_int);
@@ -704,6 +726,8 @@ void	todo_connect(void);
 
 const char *todo_colour(enum todo_colour_role);
 
+const char *todo_started_by_custom(const char *);
+
 void	todo_make_dir(const char *);
 
 char	*todo_json_escape(const char *);
@@ -753,17 +777,19 @@ void	todo_enter_card(struct client *, struct session *, struct winlink *);
 
 /*
  * Flags for todo_spawn_card_common: TODO_SPAWN_DETACHED starts the window
- * without switching to it, and TODO_SPAWN_DSH_ROUTE lets session start give
- * dsh-tui the route its model names; without the latter a dsh-tui model stays
- * unused.
+ * without switching to it, TODO_SPAWN_DSH_ROUTE lets session start give
+ * dsh-tui the route its model names, and TODO_SPAWN_SCHEDULE marks a
+ * schedule's window, where no one is there to answer Codex's hook review;
+ * without TODO_SPAWN_DSH_ROUTE a dsh-tui model stays unused.
  */
 #define TODO_SPAWN_DETACHED 0x1
 #define TODO_SPAWN_DSH_ROUTE 0x2
+#define TODO_SPAWN_SCHEDULE 0x4
 
 struct winlink *todo_spawn_card_common(struct session *,
 		    struct client *, struct cmdq_item *, struct todo_card *, int,
 		    enum todo_agent, const char *, const char *, const char *,
-		    const char *, int);
+		    const char *, int, const char *);
 
 struct winlink *todo_spawn_card(struct session *, struct client *,
 		    struct cmdq_item *, struct todo_card *, int);

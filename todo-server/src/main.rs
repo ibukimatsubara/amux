@@ -224,8 +224,13 @@ struct Conversation {
     number: i64,
     session_id: String,
     title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    started_by: Option<String>,
     created_at: u64,
     agent: String,
+    // The order the conversation was recorded in, so amux can tell two
+    // recorded in the same second apart across projects.
+    order: i64,
 }
 
 fn default_agent() -> String {
@@ -295,6 +300,8 @@ enum Request {
         #[serde(default = "default_agent")]
         agent: String,
         title: Option<String>,
+        #[serde(default)]
+        started_by: Option<String>,
     },
     ListConversations { project_id: i64 },
     SetOpenWindows {
@@ -462,11 +469,13 @@ impl Serialize for ProjectConversations<'_> {
     where
         S: serde::Serializer,
     {
-        serializer.collect_seq(
-            self.conversations
-                .values()
-                .filter(|conversation| conversation.project_id == self.project_id),
-        )
+        let mut list: Vec<&Conversation> = self
+            .conversations
+            .values()
+            .filter(|conversation| conversation.project_id == self.project_id)
+            .collect();
+        list.sort_by_key(|conversation| conversation.order);
+        serializer.collect_seq(list)
     }
 }
 
@@ -530,6 +539,7 @@ struct State {
     card_states: BTreeMap<(i64, CardKind, i64), CardState>,
     deferred_cards: BTreeSet<DeferredCard>,
     conversations: BTreeMap<String, Conversation>,
+    next_conversation_order: i64,
     open_windows: BTreeMap<String, Vec<OpenWindow>>,
     received_prompt: BTreeSet<i64>,
     waiting: BTreeSet<i64>,
@@ -661,12 +671,15 @@ fn conversation_title(project_id: i64, kind: &str, number: i64, agent: &str) -> 
     if title.is_empty() {
         return 0;
     }
-    run_client(
-        json!({"op": "add_conversation", "project_id": project_id,
-            "kind": kind, "number": number, "session_id": hook.session_id,
-            "agent": agent, "title": title}),
-        false,
-    )
+    let mut request = json!({"op": "add_conversation", "project_id": project_id,
+        "kind": kind, "number": number, "session_id": hook.session_id,
+        "agent": agent, "title": title});
+    if let Ok(started_by) = env::var("AMUX_STARTED_BY") {
+        if !started_by.is_empty() {
+            request["started_by"] = json!(started_by);
+        }
+    }
+    run_client(request, false)
 }
 
 // The SessionStart hook of Claude Code: /clear or /resume starts another
@@ -844,6 +857,7 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
             number INTEGER NOT NULL,
             agent TEXT NOT NULL DEFAULT 'claude',
             title TEXT,
+            started_by TEXT,
             created_at INTEGER NOT NULL
         );
         CREATE TABLE IF NOT EXISTS open_windows (
@@ -865,7 +879,7 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let (projects, next_project_id) = load_projects(&conn)?;
     let card_states = load_card_states(&conn)?;
     let deferred_cards = load_deferred_cards(&conn)?;
-    let conversations = load_conversations(&conn)?;
+    let (conversations, next_conversation_order) = load_conversations(&conn)?;
     let open_windows = load_open_windows(&conn)?;
 
     let (save_tx, save_rx) = mpsc::channel();
@@ -879,6 +893,7 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
         card_states,
         deferred_cards,
         conversations,
+        next_conversation_order,
         open_windows,
         received_prompt: BTreeSet::new(),
         waiting: BTreeSet::new(),
@@ -993,14 +1008,18 @@ fn add_project_columns(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-// A database made before the conversations knew their agent keeps its table,
-// so the agent column CREATE TABLE IF NOT EXISTS would not add is added here.
+// A database made before the conversations knew their agent or who started
+// them keeps its table, so the columns CREATE TABLE IF NOT EXISTS would not
+// add are added here.
 fn add_conversation_columns(conn: &Connection) -> rusqlite::Result<()> {
     let mut stmt = conn.prepare("SELECT name FROM pragma_table_info('conversations')")?;
     let columns: Vec<String> = stmt
         .query_map([], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    for (column, definition) in [("agent", "agent TEXT NOT NULL DEFAULT 'claude'")] {
+    for (column, definition) in [
+        ("agent", "agent TEXT NOT NULL DEFAULT 'claude'"),
+        ("started_by", "started_by TEXT"),
+    ] {
         if !columns.iter().any(|c| c == column) {
             conn.execute_batch(&format!("ALTER TABLE conversations ADD COLUMN {definition}"))?;
         }
@@ -1074,28 +1093,36 @@ fn load_deferred_cards(conn: &Connection) -> rusqlite::Result<BTreeSet<DeferredC
     Ok(cards)
 }
 
-fn load_conversations(conn: &Connection) -> rusqlite::Result<BTreeMap<String, Conversation>> {
+fn load_conversations(
+    conn: &Connection,
+) -> rusqlite::Result<(BTreeMap<String, Conversation>, i64)> {
     let mut conversations = BTreeMap::new();
+    let mut max_order = 0;
+    // rowid is the order the rows were inserted in, so conversations come
+    // back recording order after a restart.
     let mut stmt = conn.prepare(
-        "SELECT session_id, project_id, kind, number, agent, title, created_at FROM conversations",
+        "SELECT rowid, session_id, project_id, kind, number, agent, title, started_by, created_at FROM conversations ORDER BY rowid",
     )?;
     let rows = stmt.query_map([], |row| {
-        let kind: String = row.get(2)?;
+        let kind: String = row.get(3)?;
         Ok(Conversation {
-            session_id: row.get(0)?,
-            project_id: row.get(1)?,
+            order: row.get(0)?,
+            session_id: row.get(1)?,
+            project_id: row.get(2)?,
             kind: ConversationKind::from_db(&kind),
-            number: row.get(3)?,
-            agent: row.get(4)?,
-            title: row.get(5)?,
-            created_at: row.get(6)?,
+            number: row.get(4)?,
+            agent: row.get(5)?,
+            title: row.get(6)?,
+            started_by: row.get(7)?,
+            created_at: row.get(8)?,
         })
     })?;
     for row in rows {
         let conversation = row?;
+        max_order = max_order.max(conversation.order);
         conversations.insert(conversation.session_id.clone(), conversation);
     }
-    Ok(conversations)
+    Ok((conversations, max_order + 1))
 }
 
 fn load_open_windows(
@@ -1235,8 +1262,9 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
             Change::Conversation(conversation) => {
                 tx.execute(
                     "INSERT INTO conversations
-                        (session_id, project_id, kind, number, agent, title, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                        (session_id, project_id, kind, number, agent, title,
+                         started_by, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                      ON CONFLICT(session_id) DO UPDATE SET
                         title = COALESCE(conversations.title, excluded.title)",
                     params![
@@ -1246,6 +1274,7 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
                         conversation.number,
                         &conversation.agent,
                         &conversation.title,
+                        &conversation.started_by,
                         conversation.created_at
                     ],
                 )?;
@@ -1716,6 +1745,7 @@ fn handle_connection(
                 session_id,
                 agent,
                 title,
+                started_by,
             } => {
                 let result = {
                     let mut guard = state.lock().unwrap();
@@ -1738,8 +1768,11 @@ fn handle_connection(
                                     session_id: session_id.clone(),
                                     agent,
                                     title,
+                                    started_by,
                                     created_at: now(),
+                                    order: guard.next_conversation_order,
                                 };
+                                guard.next_conversation_order += 1;
                                 guard.conversations
                                     .insert(session_id, conversation.clone());
                                 Some(Change::Conversation(conversation))
@@ -1808,7 +1841,7 @@ fn handle_connection(
                 }
             }
             Request::ListConversations { project_id } => {
-                let conversations: Vec<Conversation> = {
+                let mut conversations: Vec<Conversation> = {
                     let guard = state.lock().unwrap();
                     guard
                         .conversations
@@ -1817,6 +1850,7 @@ fn handle_connection(
                         .cloned()
                         .collect()
                 };
+                conversations.sort_by_key(|conversation| conversation.order);
                 reply(
                     &mut writer,
                     &ConversationsResponse {

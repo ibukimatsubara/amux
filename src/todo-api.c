@@ -1030,13 +1030,16 @@ todo_api_session_start(struct cmdq_item *item, struct api_call *call)
 	struct winlink		*wl;
 	struct todo_card	 card;
 	struct options		*oo;
+	struct client		*c = cmdq_get_client(item);
+	struct environ_entry	*ee;
+	struct window_pane	*wp;
 	const char		*about = api_get(call, "--about"), *errstr;
 	const char		*by = api_get(call, "--by");
 	const char		*name = api_get(call, "--agent");
 	const char		*model;
-	const char		*error;
+	const char		*error, *value;
 	enum todo_agent		 agent;
-	char			*kind, *reason;
+	char			*kind, *reason, *card_by = NULL;
 	u_int			 i;
 
 	kind = xstrndup(about, strcspn(about, ":"));
@@ -1086,9 +1089,39 @@ todo_api_session_start(struct cmdq_item *item, struct api_call *call)
 		api_error(item, call, error, "no %s in %s", about, p->name);
 		return;
 	}
+	if (by == NULL || *by == '\0') {
+		by = NULL;
+		if (c != NULL && (ee = environ_find(c->environ,
+		    "AMUX_BY")) != NULL && ee->value != NULL &&
+		    *ee->value != '\0')
+			by = ee->value;
+		/* A pane id means a card here only when AMUX is here too. */
+		if (by == NULL && c != NULL && (ee = environ_find(c->environ,
+		    "AMUX")) != NULL && ee->value != NULL &&
+		    socket_path != NULL && (value = strchr(ee->value,
+		    ',')) != NULL && (size_t)(value - ee->value) ==
+		    strlen(socket_path) && memcmp(ee->value, socket_path,
+		    (size_t)(value - ee->value)) == 0 &&
+		    (ee = environ_find(c->environ, "AMUX_PANE")) != NULL &&
+		    (wp = window_pane_find_by_id_str(
+		    ee->value)) != NULL && options_get_only(wp->window->options,
+		    "@card_id") != NULL) {
+			value = options_get_string(wp->window->options,
+			    "@card_id");
+			xasprintf(&card_by, "#%s", value);
+			by = card_by;
+		}
+		if (by == NULL && c != NULL && (ee = environ_find(c->environ,
+		    "AMUX_MCP_CLIENT")) != NULL && ee->value != NULL &&
+		    *ee->value != '\0')
+			by = ee->value;
+		if (by == NULL)
+			by = "CLI";
+	}
 	wl = todo_spawn_card_common(s, NULL, NULL, &card, 0, agent,
 	    call->input, model, NULL, NULL,
-	    TODO_SPAWN_DETACHED|TODO_SPAWN_DSH_ROUTE);
+	    TODO_SPAWN_DETACHED|TODO_SPAWN_DSH_ROUTE, by);
+	free(card_by);
 	if (wl == NULL) {
 		api_error(item, call, "unexpected", "could not start %s", about);
 		return;
@@ -1097,9 +1130,6 @@ todo_api_session_start(struct cmdq_item *item, struct api_call *call)
 	oo = wl->window->options;
 	options_set_string(oo, "@ai_state", 0, "working");
 	window_ai_state_changed(oo, s, wl->window, NULL, "working", 1);
-	if (by == NULL || *by == '\0')
-		by = "CLI";
-	options_set_string(oo, "@started_by", 0, "%s", by);
 	todo_api_add_session(call->json, wl, NULL);
 	todo_api_add_text(call->text, "@%u", wl->window->id);
 }

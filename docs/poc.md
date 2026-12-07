@@ -93,7 +93,8 @@ settings.json では、エージェントを選んだスニペットは `{"text"
 `新しい会話を始める` は settings.json の `agent` のエージェントで始めます。
 続く `会話` には、そのカードの会話を新しい順に並べます。Claude Code の会話は最初の依頼を受けた時点から amux-todo が覚え、終わった会話も並んで、選ぶと `claude --resume` で続きから再開します。依頼を送らずに終えた会話は残りません。Codex・Pi・dsh-tui の会話も最初の依頼から覚え、選ぶと `codex resume`・`pi --session`・`dsh-tui --resume` で続きから再開します。Antigravity CLI（`agy`）の会話は、開いている間だけ並びます。
 会話の名前は最初に送った依頼の1行目で、開いている会話には 作業中・確認待ち・返答済み を出します。
-`amux session start`（MCP の `session_start`）で始めた会話には、開いている間、誰が始めたかを `--by` の名前で `by my-bot` のように出し、`--by` が無ければ `by CLI` と出します。看板から始めた会話には出しません。
+`amux session start`（MCP の `session_start`）とスケジュールで始めた会話には、誰が始めたかを `by my-bot` のように出します。名前は `--by`、環境変数 `AMUX_BY`、別のカードの会話の中から呼んだときはそのカードの番号（`by #12`）、MCP の接続元が名乗った名前（`initialize` の `clientInfo.name`）の順に決め、どれも無ければ `by CLI` です。スケジュールは `by schedule:<スケジュール名>` です。看板から始めた会話には出しません。
+名前は amux-todo が会話と一緒に覚えるので、amux を再起動しても残ります。看板のカードにも、最新の会話を始めた名前を状態の行に色付きで出します（最新の会話が看板から始めたものなら出しません）。状態の後ろに入りきらないときは名前を次の行に出し、列の幅にも入りきらない名前は折り返して全部出します。最新の会話は、この一覧の先頭の会話です（シェルは除きます。PR は紐づく Issue の会話も含みます）。同じ秒に覚えた会話は、後に覚えたほうを新しいとします。ホームに集めたカードにも、同じように出します。
 `amux session start` は、何も指定しなければ Claude Code を Claude Code 自身の既定のモデルで始めます。`--agent`（`claude`・`codex`・`pi`・`dsh-tui`・`agy`）と `--model` を付けると、その会話だけをそのエージェントとモデルで始めます（MCP では `agent`・`model`）。モデルの名前は設定画面の一覧と同じです。設定は変わりません。そのエージェントの一覧に無いモデルは、理由を返して会話を始めません。dsh-tui の `--model` は `deepseek-official/deepseek-v4-pro` のようなプロバイダー付きの名前で、プロバイダーを省くと dsh-tui の `/model` に保存されたプロバイダーを使います。dsh-tui には起動時にモデルを渡す手段が無いので、amux は本物のホームの中身をリンクし `~/.dsh-tui/model.json` だけを除いた会話用のホーム（`~/.local/state/amux/dsh-tui/`）で dsh-tui を起動し、patch でモデルを渡して、DSH のバックエンド（`--backend dsh`）で開きます。プロファイルや `/kernel` で別のバックエンドを選んでいても DSH で開きます。本人の `/model` の設定は変わりません。モデルの確認は dsh-tui 自身が行い、プロバイダーに無いモデルは別のモデルで答えずに最初の依頼で失敗します。その会話の中で `/model` を使うと、その会話だけが切り替わり、dsh-tui は保存できないと表示します。DSH が記録している会話は、カードから再開するときも DSH で開きます。スケジュールとスニペットの dsh-tui は、これまでどおり dsh-tui 自身のモデルで始めます。
 新しい5件のあとに `すべての会話（N件）…` があり、選ぶとすべての会話を並べ直して開きます。PR のカードは、紐づく Issue の会話も並べます。
 Issue・PR のカードは、最後の `操作` に Approve・マージ・クローズ（Issue はクローズだけ）とその列の状態が並びます。
@@ -116,12 +117,20 @@ Claude Code の中では `Ctrl+]`・`Ctrl+q`・`Alt+q` で TODO 欄へ戻りま�
 完了した TODO は、完了から6時間たつと看板に出なくなります。プロジェクトごとに、完了した TODO は新しく完了したものから10件まで出します。どちらも設定画面の「表示」で変えられます。隠れた TODO の会話を再開するときは、ここで完了した TODO を出します。
 キーと TODO 欄の幅は `~/.config/amux/settings.json` で変えます。保存すると1秒以内に自動で読み直します（`amux reload-settings` でもすぐ読み直せます）。
 JSON として読めないときは前の設定のまま動き、いちばん上の行に「settings.json を読み込めません」と赤で出します。直して読み直せると消えます。
+`settings.json` の `started_by_colors` には、会話を始めた名前ごとの色を `{"Muse": "#d2a8ff", "Grok Bot": "colour200"}` のように書きます。色は tmux の色の書き方（`#rrggbb`・`colour200`・`magenta`・`medium sea green` など）で、書いた色をそのまま使い、読めない色は無視します。書いていない名前は種類ごとにテーマの役割の色になり、RGB か256色の端末なら、どの組み込みテーマでも作業中（`active`）の色とは重なりません（16色の端末では近い色に寄ることがあります）。テーマファイルの `colors` で `by_agent`・`by_card`・`by_schedule` を変えられます。
+
+| 名前の種類 | テーマの役割 | github-dark の既定 |
+|---|---|---|
+| エージェント名（`Muse` など） | `by_agent` | `#d2a8ff` |
+| 別のカードの番号（`#12`） | `by_card` | `#f778ba` |
+| スケジュール（`schedule:夜の点検`） | `by_schedule` | `#ffa657` |
+| `CLI` | `text_dim` | `#7d8590` |
 
 `,` の設定画面では、左の TODO 欄が左に分類、右にその分類の行の2段に変わります。
 左で `j`/`k` を押すと分類が変わり、`l`・`Enter` で右の行へ移り、`h` で左へ戻ります。`Esc` で看板へ戻ります。
 右の行で `Enter` を押すと、その場で値が変わってすぐ保存され、`reload-settings` をしなくても画面に出ます。
 スケジュールでは、`e` で選んだ行のスケジュールを、`a` で新しいスケジュールを `$EDITOR` で編集します。エディタを何も変えずに閉じたときや 0 以外で終わったときは保存しません。名前・きっかけ・prompt が欠けた編集も保存せず、理由と、編集内容を残した一時ファイルのパスを出します。
-`schedules.json` のスケジュールには `agent`（`claude`・`codex`・`pi`・`agy`・`dsh-tui`）と `model` と `effort` を書けます。`agent` を省くと Claude Code、`model` を省くとそのエージェントの既定のモデル、`effort` を省くとそのエージェントの既定の reasoning で動きます。エージェントごとにモデルと effort の渡し方が違い、Claude Code は `--effort`、Codex は `-c model_reasoning_effort="..."`、Pi は `--thinking`、agy は `--effort` で渡し、dsh-tui には渡しません。
+`schedules.json` のスケジュールには `agent`（`claude`・`codex`・`pi`・`agy`・`dsh-tui`）と `model` と `effort` を書けます。`agent` を省くと Claude Code、`model` を省くとそのエージェントの既定のモデル、`effort` を省くとそのエージェントの既定の reasoning で動きます。エージェントごとにモデルと effort の渡し方が違い、Claude Code は `--effort`、Codex は `-c model_reasoning_effort="..."`、Pi は `--thinking`、agy は `--effort` で渡し、dsh-tui には渡しません。スケジュールの Codex は、hook の信頼確認で止まらないように `--dangerously-bypass-hook-trust` 付きで起動します。答える人がいないためで、カードから始める会話には付けません。このため、スケジュールで Codex を使うには Codex 0.135.0 以降が要ります。このオプションは amux の hook に限らず、有効な hook をすべて確認なしで動かすので、スケジュールで Codex を使う前に `~/.codex/hooks.json` などの hook の出所を確かめてください。
 `settings.json` に `claude_command`（文字列）を書くと、amux が Claude Code を起動するすべての場面で `claude` の代わりにそのコマンドで起動します。あわせて `claude_models`（`{"id": "...", "name": "..."}` の配列）を書くと、そのコマンドのモデルとして Claude Code 自身の一覧のあとに並びます。
 
 | 分類 | 右の行で変えられるもの |

@@ -1937,13 +1937,15 @@ todo_agent_options(char ***argv, u_int *argc, enum todo_agent agent,
 /*
  * A new window for a card: an agent, or a shell when told to. Claude Code
  * starts a new conversation with a session id of its own, or resumes the one
- * given. flags is TODO_SPAWN_DETACHED and TODO_SPAWN_DSH_ROUTE.
+ * given. flags is TODO_SPAWN_DETACHED, TODO_SPAWN_DSH_ROUTE and
+ * TODO_SPAWN_SCHEDULE. by names who started it, or is NULL for a
+ * conversation opened from the board.
  */
 struct winlink *
 todo_spawn_card_common(struct session *s, struct client *c,
     struct cmdq_item *item, struct todo_card *card, int shell,
     enum todo_agent agent, const char *prompt, const char *model,
-    const char *effort, const char *resume, int flags)
+    const char *effort, const char *resume, int flags, const char *by)
 {
 	struct spawn_context		 sc = { 0 };
 	struct todo_project		*p;
@@ -1974,6 +1976,10 @@ todo_spawn_card_common(struct session *s, struct client *c,
 		}
 	}
 	if (!shell) {
+		if (by != NULL)
+			environ_set(env, "AMUX_STARTED_BY", 0, "%s", by);
+		else
+			environ_clear(env, "AMUX_STARTED_BY");
 		environ_set(env, "AMUX_CARD_PROJECT", 0, "%lld",
 		    (long long)project_id);
 		environ_set(env, "AMUX_CARD_KIND", 0, "%s",
@@ -2008,6 +2014,11 @@ todo_spawn_card_common(struct session *s, struct client *c,
 		case TODO_AGENT_CODEX:
 			todo_codex_hooks(c);
 			todo_argv_add(&argv, &argc, xstrdup("codex"));
+			if ((flags & TODO_SPAWN_SCHEDULE) != 0) {
+				/* No one is there to answer a schedule's review. */
+				todo_argv_add(&argv, &argc,
+				    xstrdup("--dangerously-bypass-hook-trust"));
+			}
 			if (resume != NULL) {
 				todo_argv_add(&argv, &argc, xstrdup("resume"));
 				todo_argv_add(&argv, &argc, xstrdup(resume));
@@ -2175,6 +2186,9 @@ todo_spawn_card_common(struct session *s, struct client *c,
 	if (shell)
 		options_set_string(wl->window->options, "@card_shell", 0, "1");
 	else {
+		if (by != NULL)
+			options_set_string(wl->window->options, "@started_by", 0,
+			    "%s", by);
 		if (conversation != NULL) {
 			options_set_string(wl->window->options, "@conversation",
 			    0, "%s", conversation);
@@ -2224,7 +2238,7 @@ todo_spawn_card(struct session *sp, struct client *c, struct cmdq_item *item,
 {
 	return (todo_spawn_card_common(sp, c, item, card, shell,
 	    todo_settings.agent, NULL, todo_settings.model,
-	    todo_settings.effort, NULL, sp != c->session));
+	    todo_settings.effort, NULL, sp != c->session, NULL));
 }
 
 struct winlink *
@@ -2233,7 +2247,7 @@ todo_spawn_card_agent(struct session *sp, struct client *c,
 {
 	return (todo_spawn_card_common(sp, c, item, card, 0, agent,
 	    NULL, todo_settings.model, todo_settings.effort, NULL,
-	    sp != c->session));
+	    sp != c->session, NULL));
 }
 
 /* Open a card's conversation again after the amux server restarted. */
@@ -2251,7 +2265,7 @@ todo_reopen_card(int64_t project_id, enum todo_card_kind kind, int64_t number,
 	card.kind = kind;
 	card.id = number;
 	wl = todo_spawn_card_common(s, NULL, NULL, &card, 0, TODO_AGENT_CLAUDE,
-	    prompt, NULL, NULL, resume, 1);
+	    prompt, NULL, NULL, resume, 1, NULL);
 	if (wl == NULL || state == NULL)
 		return;
 	/*
@@ -2268,18 +2282,23 @@ todo_reopen_card(int64_t project_id, enum todo_card_kind kind, int64_t number,
 int
 todo_schedule_run(int64_t project_id, int kind, int64_t id,
     const char *prompt, int agent, const char *model, const char *effort,
-    int hook, u_int *window_id)
+    int hook, const char *name, u_int *window_id)
 {
 	struct session	*s;
 	struct todo_card	 card;
 	struct winlink	*wl;
+	char		*by = NULL;
 
 	if ((s = todo_project_session(project_id)) == NULL || prompt == NULL)
 		return (0);
+	if (name != NULL)
+		xasprintf(&by, "schedule:%s", name);
 	card.kind = (enum todo_card_kind)kind;
 	card.id = id;
 	wl = todo_spawn_card_common(s, NULL, NULL, &card, 0,
-	    (enum todo_agent)agent, prompt, model, effort, NULL, 1);
+	    (enum todo_agent)agent, prompt, model, effort, NULL,
+	    TODO_SPAWN_DETACHED|TODO_SPAWN_SCHEDULE, by);
+	free(by);
 	if (wl == NULL)
 		return (0);
 	options_set_string(wl->window->options, "@schedule_run", 0, "%d",

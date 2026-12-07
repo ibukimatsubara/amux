@@ -225,6 +225,34 @@ json_array_next(struct json_node *member)
 	return (TAILQ_NEXT(member, aentry));
 }
 
+/* Returns the first field of an object node. */
+struct json_node *
+json_object_first(struct json_node *jn)
+{
+	if (jn->type != NODE_OBJECT)
+		return (NULL);
+
+	return (RB_MIN(json_fields, &jn->fields));
+}
+
+/* Returns the next field of an object's field node. */
+struct json_node *
+json_object_next(struct json_node *field)
+{
+	if (field == NULL ||
+	    field->parent == NULL ||
+	    field->parent->type != NODE_OBJECT)
+		return (NULL);
+	return (RB_NEXT(json_fields, &field->parent->fields, field));
+}
+
+/* Returns the key of an object's field node. */
+const char *
+json_get_key(struct json_node *field)
+{
+	return (field->key);
+}
+
 /* Returns the string value from a node. */
 int
 json_get_string(struct json_node *jn, const char **s)
