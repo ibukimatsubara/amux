@@ -118,7 +118,7 @@ JSON として読めないときは前の設定のまま動き、いちばん上
 左で `j`/`k` を押すと分類が変わり、`l`・`Enter` で右の行へ移り、`h` で左へ戻ります。`Esc` で看板へ戻ります。
 右の行で `Enter` を押すと、その場で値が変わってすぐ保存され、`reload-settings` をしなくても画面に出ます。
 スケジュールでは、`e` で選んだ行のスケジュールを、`a` で新しいスケジュールを `$EDITOR` で編集します。エディタを何も変えずに閉じたときや 0 以外で終わったときは保存しません。名前・きっかけ・prompt が欠けた編集も保存せず、理由と、編集内容を残した一時ファイルのパスを出します。
-`schedules.json` のスケジュールには `agent`（`claude`・`codex`・`pi`・`agy`・`dsh-tui`）と `model` と `effort` を書けます。`agent` を省くと Claude Code、`model` を省くとそのエージェントの既定のモデル、`effort` を省くとそのエージェントの既定の reasoning で動きます。エージェントごとにモデルと effort の渡し方が違い、Claude Code は `--effort`、Codex は `-c model_reasoning_effort="..."`、Pi は `--thinking`、agy は `--effort` で渡し、dsh-tui には渡しません。
+`schedules.json` のスケジュールには `agent`（`claude`・`codex`・`pi`・`agy`・`dsh-tui`）と `model` と `effort` を書けます。`agent` を省くと Claude Code、`model` を省くとそのエージェントの既定のモデル、`effort` を省くとそのエージェントの既定の reasoning で動きます。エージェントごとにモデルと effort の渡し方が違い、Claude Code は `--effort`、Codex は `-c model_reasoning_effort="..."`、Pi は `--thinking`、agy は `--effort` で渡し、dsh-tui には渡しません。スケジュールの Codex は、hook の信頼確認で止まらないように `--dangerously-bypass-hook-trust` 付きで起動します。答える人がいないためで、カードから始める会話には付けません。このため、スケジュールで Codex を使うには Codex 0.135.0 以降が要ります（0.134.0 より前はこのオプションを受け付けず起動に失敗し、0.134.0 は起動時の確認が残ります）。
 `settings.json` に `claude_command`（文字列）を書くと、amux が Claude Code を起動するすべての場面で `claude` の代わりにそのコマンドで起動します。あわせて `claude_models`（`{"id": "...", "name": "..."}` の配列）を書くと、そのコマンドのモデルとして Claude Code 自身の一覧のあとに並びます。
 
 | 分類 | 右の行で変えられるもの |
