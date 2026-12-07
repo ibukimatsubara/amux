@@ -1,7 +1,7 @@
 #!/bin/sh
 
-# Status menus are displayed in the visible window and target the clicked
-# window.
+# Status menus are displayed in the visible window, target the clicked
+# window, and are placed beside the clicked row on either side status line.
 
 PATH=/bin:/usr/bin
 TERM=screen
@@ -96,15 +96,44 @@ $TMUX2 set -g status off || exit 1
 $TMUX2 respawn-pane -k -t outer:0.0 "$TMUX attach -t inner" || exit 1
 sleep 1
 
-$TMUX set -g status off || exit 1
-$TMUX set -g side-status left || exit 1
+# amux sizes the side status line from the board width, so the window list
+# starts at column 1 on the left and column 29 on the right of 80 columns.
 $TMUX set -g side-status-format \
     '#{W:#[range=window|#{window_index}]#I:#W#[norange]#[nl]}' || exit 1
-sleep 0.5
-check_menu 2 1 0 '2 56'
-check_menu 2 2 1 '3 56'
-$TMUX set -g side-status off || exit 1
+for side in left right; do
+	$TMUX set -g side-status "$side" || exit 1
+	if [ "$side" = left ]; then
+		column=2
+		text_column=56
+	else
+		column=30
+		text_column=12
+	fi
+	for status in off bottom top; do
+		offset=0
+		if [ "$status" = off ]; then
+			$TMUX set -g status off || exit 1
+		else
+			$TMUX set -g status 2 || exit 1
+			$TMUX set -g status-position "$status" || exit 1
+			[ "$status" = top ] && offset=2
+		fi
+		sleep 0.5
+		for window in 0 1; do
+			row=$((window + offset + 1))
+			check_menu "$column" "$row" "$window" \
+			    "$((row + 1)) $text_column"
+		done
+	done
+done
 
+# A noncurrent window's dimensions must not constrain the visible menu.
+$TMUX resize-window -t inner:1 -x 10 -y 5 || exit 1
+check_menu 30 4 1 '5 12'
+$TMUX resize-window -t inner:1 -x 80 -y 24 || exit 1
+
+# The same target/display distinction applies to the horizontal status line.
+$TMUX set -g side-status off || exit 1
 $TMUX set -g status 2 || exit 1
 $TMUX set -g 'status-format[0]' \
     '#[range=window|0]0:zero#[norange] #[range=window|1]1:one#[norange]' || \
@@ -122,6 +151,6 @@ for position in top bottom; do
 done
 
 $TMUX resize-window -t inner:1 -x 10 -y 5 || exit 1
-check_menu 9 23 1 ''
+check_menu 9 23 1 '11 10'
 
 exit 0
