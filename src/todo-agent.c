@@ -30,8 +30,15 @@
 #include "tmux.h"
 #include "todo.h"
 
+enum todo_card_work {
+	TODO_CARD_ACTIVE,
+	TODO_CARD_DONE,
+	TODO_CARD_GONE
+};
+
 static struct winlink *todo_view_window(struct session *, struct client *);
-static int	todo_card_exists(struct session *, struct todo_card *);
+static enum todo_card_work todo_card_work(struct session *,
+		    struct todo_card *);
 static char	*todo_amux_path(void);
 static char	*todo_hook_command(const char *, const char *);
 static char	*todo_claude_settings(const char *, int64_t,
@@ -52,7 +59,11 @@ static void	todo_agy_hooks(struct client *);
 static char	*todo_agy_session_start(const char *);
 static void	todo_agy_hook_add(struct json_node *);
 static char	*todo_pi_extension(void);
+static char	*todo_dsh_tui_route(const char *, char **, char **);
+static char	*todo_dsh_tui_home(const char *, const char *, char **);
 static char	*todo_dsh_tui_patch(void);
+static char	*todo_dsh_tui_backend_patch(void);
+static int	todo_dsh_tui_keeps(const char *);
 static int	todo_write_if_changed(const char *, const char *);
 static char *
 todo_toml_escape(const char *s);
@@ -215,6 +226,127 @@ todo_agent_model_name(enum todo_agent agent, const char *id)
 	return (NULL);
 }
 
+/*
+ * Split dsh-tui's model into the provider and model of its route. A bare name
+ * takes the provider dsh-tui's own /model saved. Returns the reason the model
+ * cannot be used, or NULL with *providerp and *modelp set (the caller frees
+ * both).
+ */
+static char *
+todo_dsh_tui_route(const char *model, char **providerp, char **modelp)
+{
+	const char		*home, *slash, *provider;
+	struct json_node	*root;
+	char			*path, *input;
+
+	*providerp = NULL;
+	*modelp = NULL;
+	if ((slash = strchr(model, '/')) != NULL) {
+		if (slash == model || slash[1] == '\0') {
+			return (xstrdup("dsh-tui models are provider/model, "
+			    "like deepseek-official/deepseek-v4.1-flash"));
+		}
+		*providerp = xstrndup(model, slash - model);
+		*modelp = xstrdup(slash + 1);
+		return (NULL);
+	}
+	home = find_home();
+	path = NULL;
+	if (home != NULL)
+		xasprintf(&path, "%s/.dsh-tui/model.json", home);
+	input = (path == NULL) ? NULL : todo_read_file(path);
+	free(path);
+	root = (input == NULL) ? NULL : json_parse_extended(input, NULL);
+	free(input);
+	if (root == NULL ||
+	    json_find_string(root, "provider", &provider, NULL) != 0 ||
+	    *provider == '\0') {
+		if (root != NULL)
+			json_destroy_node(root);
+		return (xstrdup("amux could not read which provider "
+		    "dsh-tui's /model saved; give the model as "
+		    "provider/model, like "
+		    "deepseek-official/deepseek-v4.1-flash"));
+	}
+	*providerp = xstrdup(provider);
+	*modelp = xstrdup(model);
+	json_destroy_node(root);
+	return (NULL);
+}
+
+char *
+todo_agent_resolve(const char *name, const char *model,
+    enum todo_agent *agentp, const char **modelp)
+{
+	struct todo_model	*models;
+	char			*reason, *list, *next;
+	char			*provider, *chosen;
+	enum todo_agent		 agent;
+	u_int			 i, n;
+
+	if (name == NULL || *name == '\0')
+		agent = TODO_AGENT_CLAUDE;
+	else {
+		for (agent = 0; agent < TODO_AGENT_COUNT; agent++) {
+			if (strcmp(name, todo_agent_names[agent]) == 0)
+				break;
+		}
+		if (agent == TODO_AGENT_COUNT) {
+			xasprintf(&reason, "unknown agent: %s; use claude, "
+			    "codex, pi, dsh-tui or agy", name);
+			return (reason);
+		}
+	}
+	*agentp = agent;
+	*modelp = NULL;
+	if (model == NULL || *model == '\0')
+		return (NULL);
+
+	if (agent == TODO_AGENT_DSH_TUI) {
+		if ((reason = todo_dsh_tui_route(model, &provider,
+		    &chosen)) != NULL)
+			return (reason);
+		free(provider);
+		free(chosen);
+		*modelp = model;
+		return (NULL);
+	}
+
+	n = todo_agent_models(agent, &models);
+	for (i = 0; i < n; i++) {
+		if (strcmp(model, models[i].id) == 0) {
+			*modelp = model;
+			break;
+		}
+	}
+	if (i != n) {
+		todo_agent_models_free(models);
+		return (NULL);
+	}
+	list = NULL;
+	for (i = 0; i < n; i++) {
+		xasprintf(&next, "%s%s%s", list == NULL ? "" : list,
+		    list == NULL ? "" : ", ", models[i].id);
+		free(list);
+		list = next;
+	}
+	if (n == 0) {
+		xasprintf(&reason, "amux has no model list for %s yet; it "
+		    "is read when the server starts and on amux "
+		    "reload-settings, so run that%s or start without --model",
+		    todo_agent_names[agent], agent == TODO_AGENT_CODEX ?
+		    " (after Codex has written its cache)" : "");
+	} else {
+		xasprintf(&reason, "%s has no model %s; it offers %s%s",
+		    todo_agent_names[agent], model, list,
+		    (name == NULL || *name == '\0') ? " (no --agent, so it "
+		    "was checked as claude)" : "");
+	}
+	todo_agent_models_free(models);
+	free(list);
+	return (reason);
+}
+
 u_int
 todo_agent_efforts(enum todo_agent agent, const char *model,
     const char ***listp)
@@ -339,17 +471,6 @@ todo_selected_card(struct client *c, struct todo_card *card, struct todo **tp,
 		*sp = c->session;
 	if (c->session == NULL)
 		return (0);
-	if (c->todo_column == 0) {
-		if ((t = todo_selected(c)) == NULL)
-			return (0);
-		*tp = t;
-		card->kind = TODO_CARD_TODO;
-		card->id = t->id;
-		if (todo_board_project(c->session, &board_project) &&
-		    project_id != NULL)
-			*project_id = board_project;
-		return (1);
-	}
 	todo_clamp_selection(c);
 	if (todo_is_home(c->session)) {
 		if (!todo_home_card(c->todo_column, c->todo_row, &item))
@@ -371,6 +492,17 @@ todo_selected_card(struct client *c, struct todo_card *card, struct todo **tp,
 				*sp = (s != NULL) ? s : c->session;
 			}
 		}
+		return (1);
+	}
+	if (c->todo_column == 0) {
+		if ((t = todo_selected(c)) == NULL)
+			return (0);
+		*tp = t;
+		card->kind = TODO_CARD_TODO;
+		card->id = t->id;
+		if (todo_board_project(c->session, &board_project) &&
+		    project_id != NULL)
+			*project_id = board_project;
 		return (1);
 	}
 	if (!github_card_at(c->session, c->todo_column, c->todo_row, gc))
@@ -495,8 +627,6 @@ todo_show_card(struct client *c)
 
 	if (s == NULL || !todo_is_board(s) || todo_others_typing(s, c))
 		return;
-	if (todo_is_home(s) && column > 0)
-		column--;
 	found = todo_selected_card(c, &card, &t, &gc, &sp, &project_id);
 	wl = NULL;
 	if (found && sp != NULL) {
@@ -527,68 +657,106 @@ todo_show(struct client *c)
 		todo_show_card(c);
 }
 
-static int
-todo_card_exists(struct session *s, struct todo_card *card)
+/*
+ * Until amux-todo or amux-github sends the list, a card is still on the
+ * board.
+ */
+static enum todo_card_work
+todo_card_work(struct session *s, struct todo_card *card)
 {
 	struct todo_project	*p;
 	struct todo		*t;
 	int64_t			 project_id;
 
-	if (card->kind != TODO_CARD_TODO)
-		return (github_card_exists(s, card->kind == TODO_CARD_PR,
-		    card->id));
-	if (todo_is_home(s)) {
-		/* Until amux-todo sends the list, keep every TODO's window. */
-		if ((p = todo_find_project(0)) == NULL || !p->has_todos)
-			return (1);
-		return (todo_todo_exists(card->id));
+	if (card->kind != TODO_CARD_TODO) {
+		if (!todo_project_id(s, &project_id) ||
+		    !github_cards_loaded(project_id) ||
+		    github_card_exists(s, card->kind == TODO_CARD_PR,
+		    card->id))
+			return (TODO_CARD_ACTIVE);
+		return (TODO_CARD_GONE);
 	}
-	/* Until amux-todo sends the list, keep every TODO's window. */
+	if (todo_is_home(s)) {
+		if ((p = todo_find_project(0)) == NULL || !p->has_todos)
+			return (TODO_CARD_ACTIVE);
+		RB_FOREACH(p, todo_projects, &todo_projects) {
+			if ((t = todo_item_find(&p->todos, card->id)) != NULL)
+				return (t->status == TODO_STATUS_DONE ?
+				    TODO_CARD_DONE : TODO_CARD_ACTIVE);
+		}
+		return (TODO_CARD_GONE);
+	}
 	if (!todo_project_id(s, &project_id) ||
 	    (p = todo_find_project(project_id)) == NULL || !p->has_todos)
-		return (1);
-	TAILQ_FOREACH(t, &p->todos, entry) {
-		if (t->id == card->id)
-			return (1);
-	}
-	return (0);
+		return (TODO_CARD_ACTIVE);
+	if ((t = todo_item_find(&p->todos, card->id)) == NULL)
+		return (TODO_CARD_GONE);
+	return (t->status == TODO_STATUS_DONE ? TODO_CARD_DONE :
+	    TODO_CARD_ACTIVE);
 }
 
 /*
- * Close the windows of cards that left the board. A window a client entered
+ * Close the windows of cards whose work is over. A conversation that is
+ * working or waiting, or has text typed and not sent, stays until it settles.
+ * A shell stays while its card is on the board. A window a client entered
  * stays until that client's keys come back to the board.
  */
 void
-todo_close_gone(struct session *s)
+todo_close_finished(struct session *s)
 {
 	struct winlink		 *wl;
 	struct client		 *c;
 	struct todo_card	  card;
 	struct window		**gone = NULL;
-	const char		 *value;
+	enum todo_card_work	  work;
+	const char		 *state, *value;
+	int64_t			  project_id;
 	u_int			  n = 0, i;
 
-	if (s == NULL || !todo_is_board(s))
+	if (s == NULL || !todo_board_project(s, &project_id))
 		return;
 	RB_FOREACH(wl, winlinks, &s->windows) {
 		if (!todo_window_card(wl->window, &card))
 			continue;
-		if (todo_is_home(s) &&
-		    options_get_only(wl->window->options,
+		if (options_get_only(wl->window->options,
 		    "@card_project") != NULL) {
 			value = options_get_string(wl->window->options,
 			    "@card_project");
-			if (strtoll(value, NULL, 10) != 0)
+			if (strtoll(value, NULL, 10) != project_id)
 				continue;
 		}
-		if (todo_card_exists(s, &card))
-			continue;
+		work = todo_card_work(s, &card);
+		if (options_get_only(wl->window->options,
+		    "@card_shell") != NULL) {
+			if (work != TODO_CARD_GONE)
+				continue;
+		} else {
+			if (work == TODO_CARD_ACTIVE)
+				continue;
+			if (options_get_only(wl->window->options,
+			    "@ai_state") != NULL) {
+				state = options_get_string(wl->window->options,
+				    "@ai_state");
+				if (strcmp(state, "working") == 0 ||
+				    strcmp(state, "waiting") == 0)
+					continue;
+			}
+			if (options_get_only(wl->window->options,
+			    "@card_draft") != NULL)
+				continue;
+		}
 		TAILQ_FOREACH(c, &clients, entry) {
 			if ((c->flags & CLIENT_TODO_WINDOW) &&
 			    c->todo_window == wl->window->id)
 				break;
 		}
 		if (c != NULL)
+			continue;
+		for (i = 0; i < n; i++) {
+			if (gone[i] == wl->window)
+				break;
+		}
+		if (i != n)
 			continue;
 		gone = xreallocarray(gone, n + 1, sizeof *gone);
 		gone[n++] = wl->window;
@@ -1294,6 +1462,202 @@ todo_dsh_tui_patch(void)
 	return (patch);
 }
 
+/* The dsh-tui patch that opens DSH for a conversation DSH kept. */
+static char *
+todo_dsh_tui_backend_patch(void)
+{
+	const char	*home = find_home();
+	char		*dir, *path;
+
+	if (home == NULL)
+		return (NULL);
+	xasprintf(&dir, "%s/.local/state/amux", home);
+	todo_make_dir(dir);
+	xasprintf(&path, "%s/dsh-backend.yml", dir);
+	free(dir);
+	if (todo_write_if_changed(path,
+	    "- id: dsh-tui\n"
+	    "  config:\n"
+	    "    backend: \"dsh\"\n") != 0) {
+		free(path);
+		return (NULL);
+	}
+	return (path);
+}
+
+/*
+ * Whether DSH keeps the conversation with this id: it is a directory under
+ * <dsh home>/sessions/<workspace>.
+ */
+static int
+todo_dsh_tui_keeps(const char *id)
+{
+	struct environ_entry	*value;
+	const char		*home;
+	struct dirent		*de;
+	DIR			*dirp;
+	struct stat		 sb;
+	char			*base, *dir, *path;
+	int			 keeps = 0;
+
+	if ((value = environ_find(global_environ, "DSH_HOME")) != NULL &&
+	    value->value != NULL && *value->value != '\0')
+		base = xstrdup(value->value);
+	else if ((home = find_home()) != NULL)
+		xasprintf(&base, "%s/.dsh", home);
+	else
+		return (0);
+
+	xasprintf(&dir, "%s/sessions", base);
+	if ((dirp = opendir(dir)) != NULL) {
+		while (!keeps && (de = readdir(dirp)) != NULL) {
+			if (strcmp(de->d_name, ".") == 0 ||
+			    strcmp(de->d_name, "..") == 0)
+				continue;
+			xasprintf(&path, "%s/%s/%s", dir, de->d_name, id);
+			keeps = stat(path, &sb) == 0 && S_ISDIR(sb.st_mode);
+			free(path);
+		}
+		closedir(dirp);
+	}
+	free(dir);
+	free(base);
+	return (keeps);
+}
+
+/*
+ * A HOME for one dsh-tui conversation on the given route. dsh-tui reads the
+ * model its own ~/.dsh-tui/model.json names and takes it over the config, so
+ * the conversation gets a HOME with everything from the real home linked in
+ * but that one file, which the route patch replaces. Returns the HOME, or NULL
+ * if it cannot be made.
+ */
+static char *
+todo_dsh_tui_home(const char *provider, const char *model, char **routep)
+{
+	const char	*home;
+	struct dirent	*de;
+	DIR		*dir = NULL;
+	struct stat	 sb;
+	char		*key = NULL, *parent = NULL, *base = NULL;
+	char		*overlay = NULL, *realdsh = NULL, *overdsh = NULL;
+	char		*src = NULL, *dst = NULL;
+	char		*route = NULL, *contents = NULL, *result = NULL;
+	char		*escaped_provider, *escaped_model, *cp;
+
+	*routep = NULL;
+	if ((home = find_home()) == NULL)
+		return (NULL);
+
+	/* One HOME per route, shared by every conversation on it. */
+	xasprintf(&key, "%s__%s", provider, model);
+	for (cp = key; *cp != '\0'; cp++) {
+		if ((*cp >= 'A' && *cp <= 'Z') ||
+		    (*cp >= 'a' && *cp <= 'z') ||
+		    (*cp >= '0' && *cp <= '9') ||
+		    *cp == '.' || *cp == '_' || *cp == '-')
+			continue;
+		*cp = '_';
+	}
+	xasprintf(&parent, "%s/.local/state/amux/dsh-tui", home);
+	todo_make_dir(parent);
+	xasprintf(&base, "%s/%s", parent, key);
+	if (mkdir(base, 0700) != 0 && errno != EEXIST)
+		goto out;
+	xasprintf(&overlay, "%s/home", base);
+	if (mkdir(overlay, 0700) != 0 && errno != EEXIST)
+		goto out;
+
+	if ((dir = opendir(home)) == NULL)
+		goto out;
+	while ((de = readdir(dir)) != NULL) {
+		if (strcmp(de->d_name, ".") == 0 ||
+		    strcmp(de->d_name, "..") == 0 ||
+		    strcmp(de->d_name, ".dsh-tui") == 0)
+			continue;
+		xasprintf(&src, "%s/%s", home, de->d_name);
+		xasprintf(&dst, "%s/%s", overlay, de->d_name);
+		if (lstat(dst, &sb) != 0 && symlink(src, dst) != 0 &&
+		    errno != EEXIST)
+			goto out;
+		free(src);
+		free(dst);
+		src = dst = NULL;
+	}
+	closedir(dir);
+	dir = NULL;
+
+	xasprintf(&overdsh, "%s/.dsh-tui", overlay);
+	if (mkdir(overdsh, 0700) != 0 && errno != EEXIST)
+		goto out;
+	xasprintf(&realdsh, "%s/.dsh-tui", home);
+	if ((dir = opendir(realdsh)) != NULL) {
+		while ((de = readdir(dir)) != NULL) {
+			if (strcmp(de->d_name, ".") == 0 ||
+			    strcmp(de->d_name, "..") == 0 ||
+			    strcmp(de->d_name, "model.json") == 0)
+				continue;
+			xasprintf(&src, "%s/%s", realdsh, de->d_name);
+			xasprintf(&dst, "%s/%s", overdsh, de->d_name);
+			if (lstat(dst, &sb) != 0 && symlink(src, dst) != 0 &&
+			    errno != EEXIST)
+				goto out;
+			free(src);
+			free(dst);
+			src = dst = NULL;
+		}
+		closedir(dir);
+		dir = NULL;
+	}
+	/*
+	 * A directory, not a file, so no /model in another conversation on
+	 * this HOME can put a model there before dsh-tui reads it.
+	 */
+	xasprintf(&dst, "%s/model.json", overdsh);
+	if (lstat(dst, &sb) == 0) {
+		if (!S_ISDIR(sb.st_mode) && unlink(dst) != 0)
+			goto out;
+	} else if (errno != ENOENT)
+		goto out;
+	if (mkdir(dst, 0700) != 0 && errno != EEXIST)
+		goto out;
+	free(dst);
+	dst = NULL;
+
+	xasprintf(&route, "%s/route.yml", base);
+	escaped_provider = todo_json_escape(provider);
+	escaped_model = todo_json_escape(model);
+	xasprintf(&contents,
+	    "- id: dsh-tui\n"
+	    "  config:\n"
+	    "    provider: \"%s\"\n"
+	    "    model: \"%s\"\n"
+	    "    backend: \"dsh\"\n", escaped_provider, escaped_model);
+	free(escaped_provider);
+	free(escaped_model);
+	if (todo_write_if_changed(route, contents) != 0)
+		goto out;
+
+	*routep = route;
+	route = NULL;
+	result = overlay;
+	overlay = NULL;
+out:
+	if (dir != NULL)
+		closedir(dir);
+	free(key);
+	free(parent);
+	free(base);
+	free(overlay);
+	free(realdsh);
+	free(overdsh);
+	free(src);
+	free(dst);
+	free(route);
+	free(contents);
+	return (result);
+}
+
 /* Give the client's keys to a card's window, and show it. */
 void
 todo_enter(struct client *c, struct winlink *wl)
@@ -1573,13 +1937,15 @@ todo_agent_options(char ***argv, u_int *argc, enum todo_agent agent,
 /*
  * A new window for a card: an agent, or a shell when told to. Claude Code
  * starts a new conversation with a session id of its own, or resumes the one
- * given.
+ * given. flags is TODO_SPAWN_DETACHED, TODO_SPAWN_DSH_ROUTE and
+ * TODO_SPAWN_SCHEDULE. by names who started it, or is NULL for a
+ * conversation opened from the board.
  */
 struct winlink *
 todo_spawn_card_common(struct session *s, struct client *c,
     struct cmdq_item *item, struct todo_card *card, int shell,
     enum todo_agent agent, const char *prompt, const char *model,
-    const char *effort, const char *resume, int detached)
+    const char *effort, const char *resume, int flags, const char *by)
 {
 	struct spawn_context		 sc = { 0 };
 	struct todo_project		*p;
@@ -1590,6 +1956,9 @@ todo_spawn_card_common(struct session *s, struct client *c,
 	char				*cause = NULL, **argv = NULL;
 	char				*context = NULL, *escaped, *option;
 	char				*conversation = NULL;
+	char				*provider = NULL, *route_model = NULL;
+	char				*route = NULL, *dsh_home = NULL, *reason = NULL;
+	char				*dsh_backend = NULL;
 	const char			*login_shell, *title;
 	u_int				 argc = 0;
 
@@ -1607,6 +1976,10 @@ todo_spawn_card_common(struct session *s, struct client *c,
 		}
 	}
 	if (!shell) {
+		if (by != NULL)
+			environ_set(env, "AMUX_STARTED_BY", 0, "%s", by);
+		else
+			environ_clear(env, "AMUX_STARTED_BY");
 		environ_set(env, "AMUX_CARD_PROJECT", 0, "%lld",
 		    (long long)project_id);
 		environ_set(env, "AMUX_CARD_KIND", 0, "%s",
@@ -1641,6 +2014,11 @@ todo_spawn_card_common(struct session *s, struct client *c,
 		case TODO_AGENT_CODEX:
 			todo_codex_hooks(c);
 			todo_argv_add(&argv, &argc, xstrdup("codex"));
+			if ((flags & TODO_SPAWN_SCHEDULE) != 0) {
+				/* No one is there to answer a schedule's review. */
+				todo_argv_add(&argv, &argc,
+				    xstrdup("--dangerously-bypass-hook-trust"));
+			}
 			if (resume != NULL) {
 				todo_argv_add(&argv, &argc, xstrdup("resume"));
 				todo_argv_add(&argv, &argc, xstrdup(resume));
@@ -1671,6 +2049,47 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			break;
 		case TODO_AGENT_DSH_TUI:
 			todo_argv_add(&argv, &argc, xstrdup("dsh-tui"));
+			if ((flags & TODO_SPAWN_DSH_ROUTE) != 0 &&
+			    model != NULL) {
+				if ((reason = todo_dsh_tui_route(model,
+				    &provider, &route_model)) != NULL) {
+					free(reason);
+					reason = NULL;
+					goto spawn_failed;
+				}
+				dsh_home = todo_dsh_tui_home(provider,
+				    route_model, &route);
+				free(provider);
+				provider = NULL;
+				free(route_model);
+				route_model = NULL;
+				if (dsh_home == NULL)
+					goto spawn_failed;
+			}
+			if (resume != NULL && todo_dsh_tui_keeps(resume)) {
+				dsh_backend = todo_dsh_tui_backend_patch();
+				if (dsh_backend == NULL)
+					goto spawn_failed;
+			}
+			if (dsh_home != NULL || dsh_backend != NULL) {
+				/*
+				 * The conversation is DSH's, so open DSH, not
+				 * the backend /kernel or a profile kept.
+				 */
+				todo_argv_add(&argv, &argc,
+				    xstrdup("--backend"));
+				todo_argv_add(&argv, &argc, xstrdup("dsh"));
+			}
+			if (route != NULL) {
+				todo_argv_add(&argv, &argc, xstrdup("--patch"));
+				todo_argv_add(&argv, &argc, route);
+				route = NULL;
+			}
+			if (dsh_backend != NULL) {
+				todo_argv_add(&argv, &argc, xstrdup("--patch"));
+				todo_argv_add(&argv, &argc, dsh_backend);
+				dsh_backend = NULL;
+			}
 			if ((extension = todo_dsh_tui_patch()) != NULL) {
 				todo_argv_add(&argv, &argc, xstrdup("--patch"));
 				todo_argv_add(&argv, &argc, extension);
@@ -1682,6 +2101,11 @@ todo_spawn_card_common(struct session *s, struct client *c,
 			if (context != NULL) {
 				environ_set(env, "DSH_TUI_PERSONA", 0,
 				    "You are a coding agent.\n\n%s", context);
+			}
+			if (dsh_home != NULL) {
+				environ_set(env, "HOME", 0, "%s", dsh_home);
+				free(dsh_home);
+				dsh_home = NULL;
 			}
 			break;
 		case TODO_AGENT_AGY:
@@ -1736,7 +2160,7 @@ todo_spawn_card_common(struct session *s, struct client *c,
 	if (!shell && (p = todo_find_project(project_id)) != NULL &&
 	    p->agent_dir != NULL)
 		sc.cwd = p->agent_dir;
-	if (detached)
+	if ((flags & TODO_SPAWN_DETACHED) != 0)
 		sc.flags = SPAWN_DETACHED;
 	wl = spawn_window(&sc, &cause);
 	cmd_free_argv(sc.argc, sc.argv);
@@ -1762,6 +2186,9 @@ todo_spawn_card_common(struct session *s, struct client *c,
 	if (shell)
 		options_set_string(wl->window->options, "@card_shell", 0, "1");
 	else {
+		if (by != NULL)
+			options_set_string(wl->window->options, "@started_by", 0,
+			    "%s", by);
 		if (conversation != NULL) {
 			options_set_string(wl->window->options, "@conversation",
 			    0, "%s", conversation);
@@ -1777,6 +2204,9 @@ todo_spawn_card_common(struct session *s, struct client *c,
 		/* The pane needs its top row, as if set-option had been run. */
 		options_push_changes("pane-border-status");
 	}
+	/* A request sent at open keeps the window until the agent works. */
+	if (!shell && prompt != NULL && *prompt != '\0')
+		window_pane_card_draft(wl->window->active, "sent");
 	/* The new conversation may be the card's newest AI state. */
 	if (todo_project_id(s, &project_id)) {
 		if ((p = todo_find_project(project_id)) != NULL)
@@ -1786,6 +2216,20 @@ todo_spawn_card_common(struct session *s, struct client *c,
 	todo_home_sort(project_id);
 	server_redraw_session_group(s);
 	return (wl);
+
+spawn_failed:
+	free(provider);
+	free(route_model);
+	free(route);
+	free(dsh_home);
+	free(dsh_backend);
+	free(reason);
+	cmd_free_argv(argc, argv);
+	environ_free(env);
+	free(context);
+	free(conversation);
+	free(amux);
+	return (NULL);
 }
 
 struct winlink *
@@ -1794,7 +2238,7 @@ todo_spawn_card(struct session *sp, struct client *c, struct cmdq_item *item,
 {
 	return (todo_spawn_card_common(sp, c, item, card, shell,
 	    todo_settings.agent, NULL, todo_settings.model,
-	    todo_settings.effort, NULL, sp != c->session));
+	    todo_settings.effort, NULL, sp != c->session, NULL));
 }
 
 struct winlink *
@@ -1803,7 +2247,7 @@ todo_spawn_card_agent(struct session *sp, struct client *c,
 {
 	return (todo_spawn_card_common(sp, c, item, card, 0, agent,
 	    NULL, todo_settings.model, todo_settings.effort, NULL,
-	    sp != c->session));
+	    sp != c->session, NULL));
 }
 
 /* Open a card's conversation again after the amux server restarted. */
@@ -1821,7 +2265,7 @@ todo_reopen_card(int64_t project_id, enum todo_card_kind kind, int64_t number,
 	card.kind = kind;
 	card.id = number;
 	wl = todo_spawn_card_common(s, NULL, NULL, &card, 0, TODO_AGENT_CLAUDE,
-	    prompt, NULL, NULL, resume, 1);
+	    prompt, NULL, NULL, resume, 1, NULL);
 	if (wl == NULL || state == NULL)
 		return;
 	/*
@@ -1838,18 +2282,23 @@ todo_reopen_card(int64_t project_id, enum todo_card_kind kind, int64_t number,
 int
 todo_schedule_run(int64_t project_id, int kind, int64_t id,
     const char *prompt, int agent, const char *model, const char *effort,
-    int hook, u_int *window_id)
+    int hook, const char *name, u_int *window_id)
 {
 	struct session	*s;
 	struct todo_card	 card;
 	struct winlink	*wl;
+	char		*by = NULL;
 
 	if ((s = todo_project_session(project_id)) == NULL || prompt == NULL)
 		return (0);
+	if (name != NULL)
+		xasprintf(&by, "schedule:%s", name);
 	card.kind = (enum todo_card_kind)kind;
 	card.id = id;
 	wl = todo_spawn_card_common(s, NULL, NULL, &card, 0,
-	    (enum todo_agent)agent, prompt, model, effort, NULL, 1);
+	    (enum todo_agent)agent, prompt, model, effort, NULL,
+	    TODO_SPAWN_DETACHED|TODO_SPAWN_SCHEDULE, by);
+	free(by);
 	if (wl == NULL)
 		return (0);
 	options_set_string(wl->window->options, "@schedule_run", 0, "%d",

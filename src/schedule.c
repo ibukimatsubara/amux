@@ -174,7 +174,8 @@ static int	schedule_when_matches(struct schedule *, int, char **, u_int,
 static int	schedule_has_project(struct schedule *, int64_t);
 static int	schedule_run_card(int64_t, enum schedule_card_kind, int64_t,
 		    const char *, const char *, enum todo_agent, const char *,
-		    const char *, enum schedule_mark, const char *, int);
+		    const char *, enum schedule_mark, const char *, int,
+		    const char *);
 static int	schedule_is_time(struct schedule *);
 static void	schedule_refresh(int64_t);
 static const char *schedule_mark_name(enum schedule_mark);
@@ -1060,7 +1061,8 @@ static int
 schedule_run_card(int64_t project_id, enum schedule_card_kind kind,
     int64_t number, const char *title, const char *prompt,
     enum todo_agent agent, const char *model, const char *effort,
-    enum schedule_mark mark, const char *run_state, int hook)
+    enum schedule_mark mark, const char *run_state, int hook,
+    const char *name)
 {
 	struct schedule_card	*sc;
 	struct schedule_fix_count *fc;
@@ -1087,7 +1089,7 @@ schedule_run_card(int64_t project_id, enum schedule_card_kind kind,
 	if (mark != SCHEDULE_MARK_NONE)
 		schedule_set_auto(sc, schedule_mark_name(mark), run_state);
 	if (!todo_schedule_run(project_id, (int)kind, number, text, agent,
-	    model, effort, hook, &window_id)) {
+	    model, effort, hook, name, &window_id)) {
 		free(text);
 		if (mark != SCHEDULE_MARK_NONE)
 			schedule_clear_auto(sc, 1);
@@ -1317,7 +1319,8 @@ schedule_cards_changed(int64_t project_id, const char *login,
 			    cards[i].is_pr ? SCHEDULE_CARD_PR :
 			    SCHEDULE_CARD_ISSUE, cards[i].number,
 			    cards[i].title, sc->prompt, sc->agent, sc->model,
-			    sc->effort, sc->mark, cards[i].state, 0);
+			    sc->effort, sc->mark, cards[i].state, 0,
+			    sc->name);
 		}
 	}
 }
@@ -1353,7 +1356,7 @@ schedule_todos_changed(int64_t project_id)
 		used[nused++] = id;
 		schedule_run_card(project_id, SCHEDULE_CARD_TODO, id,
 		    p->title, p->prompt, p->agent, p->model, p->effort, p->mark,
-		    NULL, 0);
+		    NULL, 0, p->title);
 		TAILQ_REMOVE(&schedule_pending, p, entry);
 		free(p->title);
 		free(p->prompt);
@@ -1428,7 +1431,7 @@ schedule_ai_state_changed(struct session *s, struct window *w,
 		schedule_run_card(project_id, kind, number,
 		    cardp == NULL ? NULL : cardp->title, sc->prompt,
 		    sc->agent, sc->model, sc->effort, sc->mark,
-		    cardp == NULL ? NULL : cardp->state, 1);
+		    cardp == NULL ? NULL : cardp->state, 1, sc->name);
 	}
 }
 

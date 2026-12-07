@@ -191,8 +191,28 @@ Add `--json` to get JSON output.
 amux help                                   # list commands
 amux session list --project myrepo          # list card conversations
 echo "Implement this issue" | amux session start --project myrepo --about issue:12 --message-stdin
+echo "Review this PR" | amux session start --project myrepo --about pr:34 --agent codex --model gpt-6.2-sol --by my-bot --message-stdin
 echo "Check dependencies" | amux schedule create --name dep-check --daily 08:00 --project myrepo --prompt-stdin
 ```
+
+`session start` uses Claude Code with its own default model.
+`--agent` (`claude`, `codex`, `pi`, `dsh-tui` or `agy`) and `--model` choose
+them for that one conversation, using the model names the settings screen
+lists; they do not change any setting.
+A model the agent does not offer is refused with the reason, and nothing
+starts.
+For dsh-tui, `--model` is a route such as `deepseek-official/deepseek-v4-pro`
+(a bare model name takes the provider dsh-tui's `/model` saved). dsh-tui has no
+option to start on a model, so amux starts it on a home of its own
+(`~/.local/state/amux/dsh-tui/`) that links everything in your home except
+`~/.dsh-tui/model.json`, names the route in a patch, and opens the DSH backend
+(`--backend dsh`, also over a backend your profile or `/kernel` picked). Your
+`/model` choice is not changed. dsh-tui checks the model itself: one its
+provider does not offer fails on the first request instead of answering with
+another model. A `/model` inside such a conversation switches only that
+conversation (dsh-tui notes the choice is not saved). A conversation DSH keeps
+resumes on DSH from the card as well.
+Schedules and snippets still start dsh-tui on its own model.
 
 The same commands are also available as MCP tools (`session start` becomes
 `session_start`).
