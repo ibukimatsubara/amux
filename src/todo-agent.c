@@ -30,9 +30,15 @@
 #include "tmux.h"
 #include "todo.h"
 
+enum todo_card_work {
+	TODO_CARD_ACTIVE,
+	TODO_CARD_DONE,
+	TODO_CARD_GONE
+};
+
 static struct winlink *todo_view_window(struct session *, struct client *);
-static int	todo_card_finished(struct session *, struct todo_card *);
-static int	todo_card_gone(struct session *, struct todo_card *);
+static enum todo_card_work todo_card_work(struct session *,
+		    struct todo_card *);
 static char	*todo_amux_path(void);
 static char	*todo_hook_command(const char *, const char *);
 static char	*todo_claude_settings(const char *, int64_t,
@@ -651,84 +657,42 @@ todo_show(struct client *c)
 		todo_show_card(c);
 }
 
-/* Whether the TODO is done, or no longer in any project's list. */
-static int
-todo_todo_done(int64_t id)
+/*
+ * Until amux-todo or amux-github sends the list, a card is still on the
+ * board.
+ */
+static enum todo_card_work
+todo_card_work(struct session *s, struct todo_card *card)
 {
 	struct todo_project	*p;
 	struct todo		*t;
+	int64_t			 project_id;
 
-	RB_FOREACH(p, todo_projects, &todo_projects) {
-		TAILQ_FOREACH(t, &p->todos, entry) {
-			if (t->id == id)
-				return (t->status == TODO_STATUS_DONE);
+	if (card->kind != TODO_CARD_TODO) {
+		if (!todo_project_id(s, &project_id) ||
+		    !github_cards_loaded(project_id) ||
+		    github_card_exists(s, card->kind == TODO_CARD_PR,
+		    card->id))
+			return (TODO_CARD_ACTIVE);
+		return (TODO_CARD_GONE);
+	}
+	if (todo_is_home(s)) {
+		if ((p = todo_find_project(0)) == NULL || !p->has_todos)
+			return (TODO_CARD_ACTIVE);
+		RB_FOREACH(p, todo_projects, &todo_projects) {
+			if ((t = todo_item_find(&p->todos, card->id)) != NULL)
+				return (t->status == TODO_STATUS_DONE ?
+				    TODO_CARD_DONE : TODO_CARD_ACTIVE);
 		}
+		return (TODO_CARD_GONE);
 	}
-	return (1);
-}
-
-/* Whether the card's work is over: done, or gone from the board. */
-static int
-todo_card_finished(struct session *s, struct todo_card *card)
-{
-	struct todo_project	*p;
-	struct todo		*t;
-	int64_t			 project_id;
-
-	if (card->kind != TODO_CARD_TODO) {
-		if (!todo_project_id(s, &project_id) ||
-		    !github_cards_loaded(project_id))
-			return (0);
-		return (!github_card_exists(s, card->kind == TODO_CARD_PR,
-		    card->id));
-	}
-	if (todo_is_home(s)) {
-		/* Until amux-todo sends the list, no TODO is finished. */
-		if ((p = todo_find_project(0)) == NULL || !p->has_todos)
-			return (0);
-		return (todo_todo_done(card->id));
-	}
-	/* Until amux-todo sends the list, no TODO is finished. */
 	if (!todo_project_id(s, &project_id) ||
 	    (p = todo_find_project(project_id)) == NULL || !p->has_todos)
-		return (0);
-	TAILQ_FOREACH(t, &p->todos, entry) {
-		if (t->id == card->id)
-			return (t->status == TODO_STATUS_DONE);
-	}
-	return (1);
-}
-
-/* Whether the card is gone from the board, done or not. */
-static int
-todo_card_gone(struct session *s, struct todo_card *card)
-{
-	struct todo_project	*p;
-	struct todo		*t;
-	int64_t			 project_id;
-
-	if (card->kind != TODO_CARD_TODO) {
-		if (!todo_project_id(s, &project_id) ||
-		    !github_cards_loaded(project_id))
-			return (0);
-		return (!github_card_exists(s, card->kind == TODO_CARD_PR,
-		    card->id));
-	}
-	if (todo_is_home(s)) {
-		/* Until amux-todo sends the list, no TODO is gone. */
-		if ((p = todo_find_project(0)) == NULL || !p->has_todos)
-			return (0);
-		return (!todo_todo_exists(card->id));
-	}
-	/* Until amux-todo sends the list, no TODO is gone. */
-	if (!todo_project_id(s, &project_id) ||
-	    (p = todo_find_project(project_id)) == NULL || !p->has_todos)
-		return (0);
-	TAILQ_FOREACH(t, &p->todos, entry) {
-		if (t->id == card->id)
-			return (0);
-	}
-	return (1);
+		return (TODO_CARD_ACTIVE);
+	if ((t = todo_item_find(&p->todos, card->id)) == NULL)
+		return (TODO_CARD_GONE);
+	return (t->status == TODO_STATUS_DONE ? TODO_CARD_DONE :
+	    TODO_CARD_ACTIVE);
 }
 
 /*
@@ -744,6 +708,7 @@ todo_close_finished(struct session *s)
 	struct client		 *c;
 	struct todo_card	  card;
 	struct window		**gone = NULL;
+	enum todo_card_work	  work;
 	const char		 *state, *value;
 	u_int			  n = 0, i;
 
@@ -760,12 +725,13 @@ todo_close_finished(struct session *s)
 			if (strtoll(value, NULL, 10) != 0)
 				continue;
 		}
+		work = todo_card_work(s, &card);
 		if (options_get_only(wl->window->options,
 		    "@card_shell") != NULL) {
-			if (!todo_card_gone(s, &card))
+			if (work != TODO_CARD_GONE)
 				continue;
 		} else {
-			if (!todo_card_finished(s, &card))
+			if (work == TODO_CARD_ACTIVE)
 				continue;
 			if (options_get_only(wl->window->options,
 			    "@ai_state") != NULL) {

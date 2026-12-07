@@ -253,8 +253,6 @@ todo_order_cmp(const void *pa, const void *pb);
 static int
 todo_done_cmp(const void *pa, const void *pb);
 static void	todo_done_callback(int, short, void *);
-static struct todo *
-todo_item_find(struct todo_items *items, int64_t id);
 static void
 todo_keep_selection(int64_t, struct todo_items *, struct todo_items *);
 static int
@@ -1569,7 +1567,7 @@ todo_ensure_session(int64_t project_id, const char *name, const char *dir)
 	return (s);
 }
 
-static struct todo *
+struct todo *
 todo_item_find(struct todo_items *items, int64_t id)
 {
 	struct todo	*t;
@@ -2492,19 +2490,6 @@ todo_find_todo(int64_t project_id, int64_t id)
 	return (todo_item_find(&p->todos, id));
 }
 
-/* Whether any project, the home's included, still has the TODO. */
-int
-todo_todo_exists(int64_t id)
-{
-	struct todo_project	*p;
-
-	RB_FOREACH(p, todo_projects, &todo_projects) {
-		if (todo_item_find(&p->todos, id) != NULL)
-			return (1);
-	}
-	return (0);
-}
-
 static void
 todo_send_status(int64_t id, enum todo_status status)
 {
@@ -2811,9 +2796,9 @@ static void
 todo_close_finished_callback(__unused int fd, __unused short events,
     __unused void *data)
 {
-	struct session	*s;
+	struct session	*s, *s1;
 
-	RB_FOREACH(s, sessions, &sessions) {
+	RB_FOREACH_SAFE(s, sessions, &sessions, s1) {
 		if (todo_is_board(s))
 			todo_close_finished(s);
 	}
