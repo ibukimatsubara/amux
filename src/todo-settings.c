@@ -40,48 +40,52 @@ static const char *todo_role_names[TODO_ROLE_COUNT] = {
 	"attention",
 	"error",
 	"ok",
-	"idle"
+	"idle",
+	"by_agent",
+	"by_card",
+	"by_schedule"
 };
 
 /* Built-in themes: text, text_dim, separator, selection_bg, accent, active,
- * attention, error, ok, idle. terminal uses only the terminal's own colours. */
+ * attention, error, ok, idle, by_agent, by_card, by_schedule. terminal uses
+ * only the terminal's own colours. */
 static const struct {
 	const char	*name;
 	const char	*colours[TODO_ROLE_COUNT];
 } todo_themes[] = {
 	{ "github-dark", { "#e6edf3", "#7d8590", "#30363d", "#1f2a3a",
 	    "#2f81f7", "#58a6ff", "#d29922", "#f85149", "#3fb950",
-	    "#7d8590" } },
+	    "#7d8590", "#d2a8ff", "#f778ba", "#ffa657" } },
 	{ "tokyo-night", { "#c0caf5", "#565f89", "#292e42", "#283457",
 	    "#7aa2f7", "#7dcfff", "#e0af68", "#f7768e", "#9ece6a",
-	    "#565f89" } },
+	    "#565f89", "#bb9af7", "#ff007c", "#ff9e64" } },
 	{ "catppuccin-mocha", { "#cdd6f4", "#6c7086", "#313244", "#45475a",
 	    "#cba6f7", "#89b4fa", "#f9e2af", "#f38ba8", "#a6e3a1",
-	    "#6c7086" } },
+	    "#6c7086", "#cba6f7", "#f5c2e7", "#fab387" } },
 	{ "nord", { "#eceff4", "#7b88a1", "#434c5e", "#3b4252",
 	    "#88c0d0", "#81a1c1", "#ebcb8b", "#bf616a", "#a3be8c",
-	    "#7b88a1" } },
+	    "#7b88a1", "#b48ead", "#ebcb8b", "#d08770" } },
 	{ "gruvbox-dark", { "#ebdbb2", "#928374", "#3c3836", "#504945",
 	    "#fe8019", "#83a598", "#fabd2f", "#fb4934", "#b8bb26",
-	    "#928374" } },
+	    "#928374", "#d3869b", "#fabd2f", "#d65d0e" } },
 	{ "dracula", { "#f8f8f2", "#6272a4", "#44475a", "#44475a",
 	    "#bd93f9", "#8be9fd", "#f1fa8c", "#ff5555", "#50fa7b",
-	    "#6272a4" } },
+	    "#6272a4", "#bd93f9", "#ff79c6", "#ffb86c" } },
 	{ "charcoal", { "#c4c4c4", "#6b6b6b", "#2a2a2a", "#2e2e2e",
 	    "#e0e0e0", "#6cb6ff", "#e5c07b", "#ff6b6b", "#7ee787",
-	    "#6b6b6b" } },
+	    "#6b6b6b", "#c792ea", "#ff8fbc", "#ffa657" } },
 	{ "solarized-dark", { "#93a1a1", "#586e75", "#0a4352", "#073642",
 	    "#268bd2", "#2aa198", "#b58900", "#dc322f", "#859900",
-	    "#586e75" } },
+	    "#586e75", "#6c71c4", "#d33682", "#cb4b16" } },
 	{ "rose-pine", { "#e0def4", "#6e6a86", "#26233a", "#2a2738",
 	    "#ebbcba", "#c4a7e7", "#f6c177", "#eb6f92", "#9ccfd8",
-	    "#6e6a86" } },
+	    "#6e6a86", "#ebbcba", "#31748f", "#f6c177" } },
 	{ "kanagawa", { "#dcd7ba", "#727169", "#2a2a37", "#2d4f67",
 	    "#7e9cd8", "#7fb4ca", "#e6c384", "#ff5d62", "#98bb6c",
-	    "#727169" } },
+	    "#727169", "#957fb8", "#d27e99", "#ffa066" } },
 	{ "terminal", { "default", "colour8", "colour8", "colour8",
 	    "colour6", "colour4", "colour3", "colour1", "colour2",
-	    "colour8" } }
+	    "colour8", "colour5", "colour6", "colour11" } }
 };
 
 #define TODO_THEME_DEFAULT "github-dark"
@@ -247,6 +251,29 @@ static int			 todo_save_flags;
 
 struct event		 todo_save_timer;
 
+/* Set while settings.json cannot be read; the settings in use are older. */
+int				 todo_settings_broken;
+
+/* How settings.json looked when it was last read, to see it change. */
+struct todo_settings_stamp {
+	int	exists;
+	dev_t	dev;
+	ino_t	ino;
+	off_t	size;
+	time_t	mtime;
+	time_t	ctime;
+};
+
+static struct todo_settings_stamp todo_settings_seen;
+
+/*
+ * Set when settings.json was read in the second it was last changed, so a
+ * write later in that second at the same size would leave the same stamp.
+ */
+static int			 todo_settings_racy;
+
+static struct event		 todo_settings_watch;
+
 /* The theme names the theme row cycles, held onto between Enters. */
 static char			**todo_theme_list;
 
@@ -289,7 +316,7 @@ static void	todo_settings_defaults(void);
 static void	todo_settings_parse(struct json_node *);
 static void	todo_settings_add_snippet(char *, int, enum todo_agent, char *,
 		    char *);
-static char	*todo_settings_read(void);
+static char	*todo_settings_read(int *);
 static int
 todo_theme_builtin(const char *name);
 static void	todo_theme_defaults(void);
@@ -353,6 +380,8 @@ static void
 todo_schedule_edit(struct client *c, u_int index, int add, int prompt);
 static void
 todo_settings_move_project(struct client *c, int delta);
+static void
+todo_settings_agent_dir_prompt(struct client *, u_int);
 static enum cmd_retval
 todo_close_session_callback(__unused struct cmdq_item *item, void *data);
 static enum prompt_result
@@ -465,6 +494,13 @@ todo_settings_defaults(void)
 	free(todo_settings.webhooks);
 	todo_settings.webhooks = NULL;
 	todo_settings.nwebhooks = 0;
+	for (i = 0; i < todo_settings.nstarted_by_colours; i++) {
+		free(todo_settings.started_by_colours[i].name);
+		free(todo_settings.started_by_colours[i].colour);
+	}
+	free(todo_settings.started_by_colours);
+	todo_settings.started_by_colours = NULL;
+	todo_settings.nstarted_by_colours = 0;
 	free(todo_settings.claude_command);
 	todo_settings.claude_command = NULL;
 	for (i = 0; i < todo_settings.nclaude_models; i++) {
@@ -480,15 +516,17 @@ todo_settings_defaults(void)
 static void
 todo_settings_parse(struct json_node *root)
 {
-	struct json_node	*keys, *snippets, *webhooks, *member, *models, *node;
+	struct json_node	*keys, *snippets, *webhooks, *colours, *member;
+	struct json_node	*models, *node;
 	struct todo_model	*entry;
+	struct todo_started_colour *started;
 	enum todo_agent		 agent;
 	const char		*value, *id, *shown;
 	key_code		 key;
 	char			*copy, *cp, *text, *decoded, *name, *desc, *url;
-	char			*model, *effort;
+	char			*model, *effort, *colour;
 	int64_t			 width, number, title_lines;
-	int			 agent_set;
+	int			 agent_set, parsed;
 	u_int			 i, j;
 
 	if (json_find_object(root, "keys", &keys, NULL) == 0) {
@@ -627,6 +665,29 @@ todo_settings_parse(struct json_node *root)
 			todo_settings.webhooks[todo_settings.nwebhooks++] = url;
 		}
 	}
+	if (json_find_object(root, "started_by_colors", &colours, NULL) == 0) {
+		for (member = json_object_first(colours); member != NULL;
+		    member = json_object_next(member)) {
+			if (json_get_string(member, &value) != 0)
+				continue;
+			colour = json_decode_string(value);
+			parsed = colour_fromstring(colour);
+			free(colour);
+			if (parsed == -1)
+				continue;
+			/* A name like "light sky blue" would split a style. */
+			colour = xstrdup(colour_tostring(parsed));
+			name = json_decode_string(json_get_key(member));
+			todo_settings.started_by_colours = xreallocarray(
+			    todo_settings.started_by_colours,
+			    todo_settings.nstarted_by_colours + 1,
+			    sizeof *todo_settings.started_by_colours);
+			started = &todo_settings.started_by_colours[
+			    todo_settings.nstarted_by_colours++];
+			started->name = name;
+			started->colour = colour;
+		}
+	}
 	if (json_find_string(root, "claude_command", &value, NULL) == 0) {
 		free(todo_settings.claude_command);
 		todo_settings.claude_command = json_decode_string(value);
@@ -712,7 +773,7 @@ todo_snippet_label(const char *text)
 }
 
 static char *
-todo_settings_read(void)
+todo_settings_read(int *missing)
 {
 	const char	*home = find_home();
 	FILE		*f;
@@ -720,13 +781,17 @@ todo_settings_read(void)
 	long		 size;
 	size_t		 n;
 
+	*missing = 1;
 	if (home == NULL)
 		return (NULL);
 	xasprintf(&path, "%s/.config/amux/settings.json", home);
 	f = fopen(path, "rb");
 	free(path);
-	if (f == NULL)
+	if (f == NULL) {
+		*missing = (errno == ENOENT);
 		return (NULL);
+	}
+	*missing = 0;
 
 	if (fseek(f, 0, SEEK_END) != 0) {
 		fclose(f);
@@ -748,6 +813,29 @@ todo_settings_read(void)
 	return (input);
 }
 
+/* Note how settings.json looks now; a missing file has a zero stamp. */
+static void
+todo_settings_get_stamp(struct todo_settings_stamp *stamp)
+{
+	const char	*home = find_home();
+	struct stat	 sb;
+	char		*path;
+
+	memset(stamp, 0, sizeof *stamp);
+	if (home == NULL)
+		return;
+	xasprintf(&path, "%s/.config/amux/settings.json", home);
+	if (stat(path, &sb) == 0) {
+		stamp->exists = 1;
+		stamp->dev = sb.st_dev;
+		stamp->ino = sb.st_ino;
+		stamp->size = sb.st_size;
+		stamp->mtime = sb.st_mtime;
+		stamp->ctime = sb.st_ctime;
+	}
+	free(path);
+}
+
 /* The colour a theme role is set to, as a tmux style colour string. */
 const char *
 todo_colour(enum todo_colour_role role)
@@ -763,6 +851,19 @@ todo_colour(enum todo_colour_role role)
 	    strcmp(colour, todo_role_colour[TODO_ROLE_SELECTION_BG]) == 0)
 		colour = todo_colour(TODO_ROLE_TEXT);
 	return (colour);
+}
+
+/* The colour settings.json gives a name, or NULL when it gives none. */
+const char *
+todo_started_by_custom(const char *name)
+{
+	u_int	i;
+
+	for (i = 0; i < todo_settings.nstarted_by_colours; i++) {
+		if (strcmp(todo_settings.started_by_colours[i].name, name) == 0)
+			return (todo_settings.started_by_colours[i].colour);
+	}
+	return (NULL);
 }
 
 /* Set every role from a built-in theme; 0 if there is none by that name. */
@@ -982,26 +1083,51 @@ todo_theme_names_free(void)
 
 /*
  * Reload settings.json, removing the previous TODO keys and binding new ones.
- * A problem with the theme is shown to c, when there is one.
+ * A file that cannot be read as a JSON object changes nothing and sets
+ * todo_settings_broken for the header. A problem with the theme is shown to c,
+ * when there is one.
  */
 void
 todo_reload_settings(struct client *c)
 {
-	struct json_node	*root;
+	static int		 loaded;
+	struct json_node	*root = NULL, *object;
 	char			*input;
+	int			 missing, broken;
+	time_t			 now;
+
+	now = time(NULL);
+	todo_settings_get_stamp(&todo_settings_seen);
+	todo_settings_racy = todo_settings_seen.exists &&
+	    todo_settings_seen.mtime >= now &&
+	    todo_settings_seen.mtime <= now + 1;
+	if ((input = todo_settings_read(&missing)) != NULL) {
+		/* Extended, for the strings of the snippets array. */
+		root = json_parse_extended(input, NULL);
+		free(input);
+	}
+	/*
+	 * A file that is there but not an object keeps what is in use, or the
+	 * defaults when nothing has been loaded yet.
+	 */
+	broken = !missing &&
+	    (root == NULL || json_get_object(root, &object) != 0);
+	if (broken && root != NULL) {
+		json_destroy_node(root);
+		root = NULL;
+	}
+	todo_settings_broken = broken;
+	if (broken && loaded)
+		return;
+	loaded = 1;
 
 	todo_theme_names_free();
 	todo_unbind_keys();
 	todo_settings_defaults();
 	todo_theme_defaults();
-	if ((input = todo_settings_read()) != NULL) {
-		/* Extended, for the strings of the snippets array. */
-		root = json_parse_extended(input, NULL);
-		if (root != NULL) {
-			todo_settings_parse(root);
-			json_destroy_node(root);
-		}
-		free(input);
+	if (root != NULL) {
+		todo_settings_parse(root);
+		json_destroy_node(root);
 	}
 	todo_theme_load(c);
 	todo_bind_keys();
@@ -1078,7 +1204,7 @@ todo_settings_rows(u_int category, struct client *c,
 	struct todo_snippet		*sn;
 	const char			*name;
 	char				*label, *value, *menu, *dir, *trigger,
-					 *projects;
+					 *projects, *agent_dir;
 	char				*prompt, *text;
 	u_int				 n = 0, i, count;
 
@@ -1141,8 +1267,18 @@ todo_settings_rows(u_int category, struct client *c,
 		for (i = 0; i < count; i++) {
 			dir = todo_short_dir(list[i]->dir == NULL ? "" :
 			    list[i]->dir);
-			xasprintf(&label, "%u  %s  %s", i + 1, list[i]->name,
-			    dir);
+			if (list[i]->agent_dir != NULL) {
+				agent_dir = todo_short_dir(list[i]->agent_dir);
+				xasprintf(&value, tr(MSG_SET_AGENT_DIR_ROW),
+				    agent_dir);
+				free(agent_dir);
+				xasprintf(&label, "%u  %s  %s  (%s)", i + 1,
+				    list[i]->name, dir, value);
+				free(value);
+			} else {
+				xasprintf(&label, "%u  %s  %s", i + 1,
+				    list[i]->name, dir);
+			}
 			free(dir);
 			todo_settings_add(&rows, &n, TODO_SETTINGS_PROJECT,
 			    label, NULL, i);
@@ -1526,6 +1662,41 @@ todo_redraw_clients(void)
 		if (c->session != NULL)
 			server_redraw_client(c);
 	}
+}
+
+/* Read settings.json again when it has changed since it was last read. */
+static void
+todo_settings_watch_callback(__unused int fd, __unused short events,
+    __unused void *data)
+{
+	struct todo_settings_stamp	 now, *seen = &todo_settings_seen;
+	struct timeval			 tv = { 1, 0 };
+
+	/* A change still to be saved would be lost; look after the save. */
+	if (evtimer_pending(&todo_save_timer, NULL)) {
+		evtimer_add(&todo_settings_watch, &tv);
+		return;
+	}
+	todo_settings_get_stamp(&now);
+	if (todo_settings_racy ||
+	    now.exists != seen->exists || now.dev != seen->dev ||
+	    now.ino != seen->ino || now.size != seen->size ||
+	    now.mtime != seen->mtime || now.ctime != seen->ctime) {
+		todo_reload_settings(NULL);
+		recalculate_sizes();
+		todo_redraw_clients();
+	}
+	evtimer_add(&todo_settings_watch, &tv);
+}
+
+/* Look at settings.json once a second from now on. */
+void
+todo_settings_watch_start(void)
+{
+	struct timeval	tv = { 1, 0 };
+
+	evtimer_set(&todo_settings_watch, todo_settings_watch_callback, NULL);
+	evtimer_add(&todo_settings_watch, &tv);
 }
 
 /*
@@ -2240,6 +2411,71 @@ todo_settings_remove_callback(struct client *c, void *data, const char *s,
 	return (PROMPT_CLOSE);
 }
 
+static enum prompt_result
+todo_settings_agent_dir_callback(struct client *c, void *data, const char *s,
+    __unused enum prompt_key_result key)
+{
+	int64_t			*project_id = data;
+	struct todo_project	*p;
+	char			*path = NULL, *joined, *escaped;
+
+	if ((c->flags & CLIENT_DEAD) || s == NULL ||
+	    (p = todo_find_project(*project_id)) == NULL || p->dir == NULL)
+		return (PROMPT_CLOSE);
+	if (*s != '\0') {
+		/* A relative folder, like .., is taken from the project's. */
+		if (*s == '/' || *s == '~')
+			path = todo_project_path(c, s);
+		else {
+			xasprintf(&joined, "%s/%s", p->dir, s);
+			path = todo_project_path(c, joined);
+			free(joined);
+		}
+		if (path == NULL) {
+			status_message_set(c, -1, 1, 0, 0,
+			    tr(MSG_SET_AGENT_DIR_BAD), s);
+			return (PROMPT_CLOSE);
+		}
+		/* The project's own folder is the same as no setting. */
+		if (strcmp(path, p->dir) == 0) {
+			free(path);
+			path = NULL;
+		}
+	}
+	/* Used at once; amux-todo saves it and sends it back. */
+	free(p->agent_dir);
+	p->agent_dir = path;
+	escaped = todo_json_escape(path == NULL ? "" : path);
+	todo_send("{\"op\":\"set_project_agent_dir\",\"project_id\":%lld,"
+	    "\"agent_dir\":\"%s\"}\n", (long long)*project_id, escaped);
+	free(escaped);
+	todo_redraw_clients();
+	return (PROMPT_CLOSE);
+}
+
+/* Ask for the folder the conversations of the project at index start in. */
+static void
+todo_settings_agent_dir_prompt(struct client *c, u_int index)
+{
+	struct todo_project	**list;
+	int64_t			 *project_id;
+	char			 *input = NULL;
+	u_int			  n;
+
+	n = todo_ordered_projects(&list);
+	if (index < n) {
+		project_id = xmalloc(sizeof *project_id);
+		*project_id = list[index]->project_id;
+		if (list[index]->agent_dir != NULL)
+			input = todo_short_dir(list[index]->agent_dir);
+		status_prompt_set(c, NULL, tr(MSG_SET_AGENT_DIR_PROMPT), input,
+		    todo_settings_agent_dir_callback, free, project_id,
+		    PROMPT_NOFORMAT, PROMPT_TYPE_COMMAND);
+		free(input);
+	}
+	free(list);
+}
+
 static void
 todo_settings_remove(struct client *c)
 {
@@ -2854,9 +3090,11 @@ todo_settings_change(struct client *c, struct todo_settings_row *row)
 	case TODO_SETTINGS_SCHEDULE_PROMPT:
 		todo_schedule_edit(c, row->index, 0, 1);
 		break;
+	case TODO_SETTINGS_PROJECT:
+		todo_settings_agent_dir_prompt(c, row->index);
+		break;
 	case TODO_SETTINGS_HEADING:
 	case TODO_SETTINGS_SEPARATOR:
-	case TODO_SETTINGS_PROJECT:
 	case TODO_SETTINGS_KEY:
 		break;
 	}

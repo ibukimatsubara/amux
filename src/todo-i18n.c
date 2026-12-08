@@ -20,9 +20,6 @@ static const char *todo_messages[MSG_COUNT][LANG_COUNT] = {
 	[MSG_COL_IMPLEMENT]		= { "In progress", "実装" },
 	[MSG_COL_REVIEW]		= { "Review", "レビュー" },
 	[MSG_COL_APPROVED]		= { "Approved", "承認済み" },
-	[MSG_HOME_NONE]			= { "TODO (no project)",
-					    "TODO（プロジェクトなし）" },
-	[MSG_HOME_ISSUE]		= { "Issue", "Issue" },
 	[MSG_HOME_TAB]			= { " 0 Home ", " 0 ホーム " },
 	[MSG_STATE_TODO]		= { "Not started", "未着手" },
 	[MSG_STATE_IMPLEMENTING]	= { "○Implementing", "○実装中" },
@@ -63,8 +60,10 @@ static const char *todo_messages[MSG_COUNT][LANG_COUNT] = {
 	[MSG_KEYS_SETTINGS_LEFT]	= { "j/k category  l enter  Esc board",
 					    "j/k 分類  l 中へ  Esc 看板へ" },
 	[MSG_KEYS_SETTINGS_PROJECTS]	= { "j/k select  J/K reorder  "
-					    "d remove  h category  Esc board",
+					    "Enter start folder  d remove  "
+					    "h category  Esc board",
 					    "j/k 選ぶ  J/K 並べ替え  "
+					    "Enter 会話の開始フォルダ  "
 					    "d 一覧から除く  h 分類へ  Esc 看板へ" },
 	[MSG_KEYS_SETTINGS_ROWS]	= { "j/k select  Enter change  "
 					    "h category  Esc board",
@@ -126,6 +125,14 @@ static const char *todo_messages[MSG_COUNT][LANG_COUNT] = {
 					    "%s を一覧から外す？ 会話も"
 					    "閉じます (y/n) " },
 	[MSG_SET_SNIPPET_PROMPT]	= { "Snippet: ", "スニペット: " },
+	[MSG_SET_AGENT_DIR_PROMPT]	= { "Start conversations in (empty for "
+					    "the project folder): ",
+					    "会話を始めるフォルダ（空ならプロジェクト"
+					    "のフォルダ）: " },
+	[MSG_SET_AGENT_DIR_ROW]		= { "conversations in %s",
+					    "会話は %s で開始" },
+	[MSG_SET_AGENT_DIR_BAD]		= { "Not a folder: %s",
+					    "フォルダではありません: %s" },
 	[MSG_SET_SNIPPETS_EMPTY]	= { "No snippets yet. Press a to add one.",
 					    "スニペットはまだありません。a で追加します。" },
 	[MSG_SET_SNIPPETS_KEYS]		= { "a add   %s edit   d delete",
@@ -299,7 +306,11 @@ static const char *todo_messages[MSG_COUNT][LANG_COUNT] = {
 	[MSG_DATE_ISO]			= { "YYYY-MM-DD", "YYYY-MM-DD" },
 	[MSG_DUE_TODAY]			= { "today", "今日" },
 	[MSG_DUE_IN]			= { "in %dd", "あと%d日" },
-	[MSG_DUE_LATE]			= { "%dd late", "%d日超過" }
+	[MSG_DUE_LATE]			= { "%dd late", "%d日超過" },
+	[MSG_SETTINGS_BROKEN]		= { "settings.json cannot be read; "
+					    "keeping the previous settings",
+					    "settings.json を読み込めません。"
+					    "前の設定のまま動いています" }
 };
 
 const char *

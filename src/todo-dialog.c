@@ -77,7 +77,6 @@ struct todo_dialog_entry {
 	struct todo_conversation *conv;
 	struct winlink		*wl;
 	time_t			 at;
-	u_int			 order;
 };
 
 static char *
@@ -89,6 +88,9 @@ todo_dialog_entry_cmp(const void *a0, const void *b0);
 static void
 todo_dialog_add_entry(struct todo_dialog_entry **list, u_int *n,
     struct todo_conversation *conv, struct winlink *wl, time_t at);
+static void
+todo_dialog_add_conversations(struct todo_dialog_entry **, u_int *,
+    struct todo_project *, enum todo_card_kind, int64_t);
 static u_int
 todo_dialog_entries(struct session *sp, int64_t project_id,
     struct todo_card *card, const struct github_card *gc,
@@ -180,7 +182,13 @@ todo_cut_tail(const char *text, u_int width)
 	return (out);
 }
 
-/* Newest first; at the same second, open windows by age, then as listed. */
+/*
+ * Newest first, a total order so the newest comes first however the list
+ * reaches the sort: at the same second, a window without a recorded
+ * conversation comes before one with it; recorded conversations go by the
+ * order amux-todo recorded them in, which compares across projects; windows
+ * without one go by the newest id.
+ */
 static int
 todo_dialog_entry_cmp(const void *a0, const void *b0)
 {
@@ -188,11 +196,14 @@ todo_dialog_entry_cmp(const void *a0, const void *b0)
 
 	if (a->at != b->at)
 		return (a->at > b->at ? -1 : 1);
-	if ((a->wl == NULL) != (b->wl == NULL))
-		return (a->wl != NULL ? -1 : 1);
-	if (a->wl != NULL && a->wl->window->id != b->wl->window->id)
+	if ((a->conv == NULL) != (b->conv == NULL))
+		return (a->conv == NULL ? -1 : 1);
+	if (a->conv != NULL)
+		return (a->conv->order > b->conv->order ? -1 :
+		    (a->conv->order < b->conv->order));
+	if (a->wl->window->id != b->wl->window->id)
 		return (a->wl->window->id > b->wl->window->id ? -1 : 1);
-	return (a->order < b->order ? -1 : (a->order > b->order));
+	return (0);
 }
 
 static void
@@ -202,17 +213,35 @@ todo_dialog_add_entry(struct todo_dialog_entry **list, u_int *n,
 	struct todo_dialog_entry	*e;
 
 	*list = xreallocarray(*list, *n + 1, sizeof **list);
-	e = &(*list)[*n];
+	e = &(*list)[(*n)++];
 	e->conv = conv;
 	e->wl = wl;
 	e->at = at;
-	e->order = (*n)++;
+}
+
+/* Add one card's recorded conversations from a project's index. */
+static void
+todo_dialog_add_conversations(struct todo_dialog_entry **list, u_int *n,
+    struct todo_project *p, enum todo_card_kind kind, int64_t number)
+{
+	struct todo_conversation	key, *tc;
+	char			 empty[] = "";
+
+	memset(&key, 0, sizeof key);
+	key.kind = kind;
+	key.number = number;
+	key.order = INT64_MIN;
+	key.session_id = empty;
+	for (tc = RB_NFIND(todo_conversation_index, &p->conversation_index,
+	    &key); tc != NULL && tc->kind == kind && tc->number == number;
+	    tc = RB_NEXT(todo_conversation_index, &p->conversation_index, tc))
+		todo_dialog_add_entry(list, n, tc, NULL, tc->created_at);
 }
 
 /*
- * A card's conversations, newest first: those amux-todo keeps, a PR's after
- * them its linked Issues', with their windows if open, then open windows
- * without one, such as shells.
+ * A card's conversations, newest first: its own and, for a PR, its linked
+ * Issues', each with its window if open, then open windows without one, such
+ * as shells.
  */
 static u_int
 todo_dialog_entries(struct session *sp, int64_t project_id,
@@ -221,7 +250,6 @@ todo_dialog_entries(struct session *sp, int64_t project_id,
 {
 	struct todo_dialog_entry	*list = NULL;
 	struct todo_project		*p = NULL;
-	struct todo_conversation	*tc;
 	struct winlink			**wlp;
 	struct options			*oo;
 	const char			*id;
@@ -232,28 +260,16 @@ todo_dialog_entries(struct session *sp, int64_t project_id,
 	 * rewrite the conversations, so look in every project for it.
 	 */
 	if (card->kind == TODO_CARD_TODO) {
-		RB_FOREACH(p, todo_projects, &todo_projects) {
-			TAILQ_FOREACH(tc, &p->conversations, entry) {
-				if (tc->kind == card->kind &&
-				    tc->number == card->id)
-					todo_dialog_add_entry(&list, &n, tc,
-					    NULL, tc->created_at);
-			}
-		}
+		RB_FOREACH(p, todo_projects, &todo_projects)
+			todo_dialog_add_conversations(&list, &n, p, card->kind,
+			    card->id);
 	} else if ((p = todo_find_project(project_id)) != NULL) {
-		TAILQ_FOREACH(tc, &p->conversations, entry) {
-			if (tc->kind == card->kind && tc->number == card->id)
-				todo_dialog_add_entry(&list, &n, tc, NULL,
-				    tc->created_at);
-		}
-		for (i = 0; card->kind == TODO_CARD_PR && gc != NULL &&
-		    i < gc->nissues; i++) {
-			TAILQ_FOREACH(tc, &p->conversations, entry) {
-				if (tc->kind == TODO_CARD_ISSUE &&
-				    tc->number == gc->issues[i])
-					todo_dialog_add_entry(&list, &n, tc,
-					    NULL, tc->created_at);
-			}
+		todo_dialog_add_conversations(&list, &n, p, card->kind,
+		    card->id);
+		if (card->kind == TODO_CARD_PR && gc != NULL) {
+			for (i = 0; i < gc->nissues; i++)
+				todo_dialog_add_conversations(&list, &n, p,
+				    TODO_CARD_ISSUE, gc->issues[i]);
 		}
 	}
 	count = todo_card_windows(sp, card, gc, &wlp);
@@ -282,8 +298,43 @@ todo_dialog_entries(struct session *sp, int64_t project_id,
 }
 
 /*
- * A conversation's row: how long ago, its title, then for an open one who
- * started it and its state. Only the title is cut to fit.
+ * Who started the card's newest conversation, or NULL when no one is named.
+ * Shell windows are skipped. A conversation amux-todo keeps names the starter
+ * it recorded; a window not recorded yet names the one on its @started_by,
+ * which a window opened from the board does not have.
+ */
+const char *
+todo_card_started_by(struct session *s, struct todo_card *card,
+    const struct github_card *gc)
+{
+	struct todo_dialog_entry	*list;
+	struct options			*oo;
+	const char			*by = NULL;
+	int64_t				 project_id;
+	u_int				 n, i;
+
+	if (s == NULL || !todo_project_id(s, &project_id))
+		return (NULL);
+	n = todo_dialog_entries(s, project_id, card, gc, &list);
+	for (i = 0; i < n; i++) {
+		if (list[i].conv != NULL) {
+			by = list[i].conv->started_by;
+			break;
+		}
+		oo = list[i].wl->window->options;
+		if (options_get_only(oo, "@card_shell") != NULL)
+			continue;
+		if (options_get_only(oo, "@started_by") != NULL)
+			by = options_get_string(oo, "@started_by");
+		break;
+	}
+	free(list);
+	return (by);
+}
+
+/*
+ * A conversation's row: how long ago, its title, then who started it and its
+ * state. Only the title is cut to fit.
  */
 static char *
 todo_dialog_entry_text(struct todo_dialog_entry *e, u_int width)
@@ -322,6 +373,8 @@ todo_dialog_entry_text(struct todo_dialog_entry *e, u_int width)
 	ago = todo_ago(e->at);
 	if (oo != NULL && options_get_only(oo, "@started_by") != NULL)
 		by = options_get_string(oo, "@started_by");
+	if (by == NULL && e->conv != NULL && e->conv->started_by != NULL)
+		by = e->conv->started_by;
 	xasprintf(&tail, "%s%s%s%s", by != NULL ? "  by " : "",
 	    by != NULL ? by : "", *state != '\0' ? "  " : "", state);
 	used = utf8_cstrwidth(ago) + 2 + utf8_cstrwidth(tail);
@@ -441,7 +494,7 @@ todo_dialog_conversation(struct client *c, struct cmdq_item *item,
 		}
 	}
 	wl = todo_spawn_card_common(sp, c, item, card, 0, row->agent,
-	    NULL, NULL, NULL, row->session_id, sp != c->session);
+	    NULL, NULL, NULL, row->session_id, sp != c->session, NULL);
 	if (wl != NULL)
 		todo_enter_card(c, sp, wl);
 }
@@ -454,11 +507,11 @@ todo_dialog_snippet(struct client *c, struct cmdq_item *item,
 	if (row->agent_set) {
 		todo_spawn_card_common(sp, c, item, card, 0, row->agent,
 		    row->text, row->model, row->effort, NULL,
-		    sp != c->session);
+		    sp != c->session, NULL);
 	} else {
 		todo_spawn_card_common(sp, c, item, card, 0,
 		    todo_settings.agent, row->text, todo_settings.model,
-		    todo_settings.effort, NULL, sp != c->session);
+		    todo_settings.effort, NULL, sp != c->session, NULL);
 	}
 }
 
@@ -668,19 +721,14 @@ todo_dialog_open(struct client *c, int all)
 	int64_t				 project_id = 0;
 	u_int				 n = 0, count, shown, i, width, wx;
 	u_int				 nprojects, board_column;
-	int				 home;
 
 	if (!todo_is_board(c->session))
 		return;
 	if (!todo_selected_card(c, &card, &t, &gc, &sp, &project_id))
 		return;
-	home = todo_is_home(c->session);
-	for (i = 0; i < TODO_COLUMNS; i++) {
-		headings[i] = home ? tr(todo_home_headings[i]) :
-		    tr(board_heading_msgs[i]);
-	}
-	board_column = (home && c->todo_column > 0) ?
-	    c->todo_column - 1 : c->todo_column;
+	for (i = 0; i < TODO_COLUMNS; i++)
+		headings[i] = tr(board_heading_msgs[i]);
+	board_column = c->todo_column;
 	if (card.kind == TODO_CARD_TODO) {
 		title = xstrdup(todo_display_title(t->title));
 		if (t->status == TODO_STATUS_DOING)

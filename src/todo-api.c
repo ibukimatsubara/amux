@@ -78,6 +78,8 @@ todo_api_list(struct cmdq_item *item, struct api_call *call,
     enum todo_card_kind kind);
 static void
 todo_api_show(struct cmdq_item *item, struct api_call *call, int is_pr);
+static struct todo *
+todo_api_find_todo(int64_t, struct todo_project **);
 static struct winlink *
 todo_api_session(struct cmdq_item *item, struct api_call *call);
 static struct window_pane *
@@ -521,7 +523,9 @@ todo_api_add_todo(struct api_call *call, struct todo_project *p,
 
 	card.kind = TODO_CARD_TODO;
 	card.id = t->id;
-	if ((status = schedule_todo_state(p->project_id, t->id)) == NULL)
+	if (t->status == TODO_STATUS_DONE)
+		status = statuses[TODO_STATUS_DONE];
+	else if ((status = schedule_todo_state(p->project_id, t->id)) == NULL)
 		status = statuses[t->status];
 	if (p->project_id == 0)
 		s = todo_home_session();
@@ -780,6 +784,28 @@ todo_api_todo_list(struct cmdq_item *item, struct api_call *call)
 	todo_api_list(item, call, TODO_CARD_TODO);
 }
 
+/* A TODO of any project, the home's included, and the project that has it. */
+static struct todo *
+todo_api_find_todo(int64_t id, struct todo_project **found)
+{
+	struct todo_project	*p;
+	struct todo		*t;
+
+	RB_FOREACH(p, todo_projects, &todo_projects) {
+		if (p->name == NULL || p->dir == NULL) {
+			if (p->project_id != 0)
+				continue;
+		}
+		TAILQ_FOREACH(t, &p->todos, entry) {
+			if (t->id == id) {
+				*found = p;
+				return (t);
+			}
+		}
+	}
+	return (NULL);
+}
+
 void
 todo_api_todo_show(struct cmdq_item *item, struct api_call *call)
 {
@@ -789,19 +815,9 @@ todo_api_todo_show(struct cmdq_item *item, struct api_call *call)
 	int64_t			 id;
 
 	id = strtonum(value, 1, LLONG_MAX, &errstr);
-	if (errstr == NULL) {
-		RB_FOREACH(p, todo_projects, &todo_projects) {
-			if (p->name == NULL || p->dir == NULL) {
-				if (p->project_id != 0)
-					continue;
-			}
-			TAILQ_FOREACH(t, &p->todos, entry) {
-				if (t->id == id) {
-					todo_api_add_todo(call, p, t, 1);
-					return;
-				}
-			}
-		}
+	if (errstr == NULL && (t = todo_api_find_todo(id, &p)) != NULL) {
+		todo_api_add_todo(call, p, t, 1);
+		return;
 	}
 	api_error(item, call, "todo_not_found", "no TODO: %s", value);
 }
@@ -853,8 +869,8 @@ todo_api_todo_add(struct cmdq_item *item, struct api_call *call)
 void
 todo_api_todo_due(struct cmdq_item *item, struct api_call *call)
 {
-	struct todo_project	*p, *found = NULL;
-	struct todo		*t, *todo = NULL;
+	struct todo_project	*found;
+	struct todo		*todo;
 	const char		*value = api_get(call, "ID"), *date, *errstr;
 	int64_t			 id;
 
@@ -879,26 +895,33 @@ todo_api_todo_due(struct cmdq_item *item, struct api_call *call)
 		    date);
 		return;
 	}
-	RB_FOREACH(p, todo_projects, &todo_projects) {
-		if (p->name == NULL || p->dir == NULL) {
-			if (p->project_id != 0)
-				continue;
-		}
-		TAILQ_FOREACH(t, &p->todos, entry) {
-			if (t->id == id) {
-				found = p;
-				todo = t;
-				break;
-			}
-		}
-		if (todo != NULL)
-			break;
-	}
-	if (todo == NULL) {
+	if ((todo = todo_api_find_todo(id, &found)) == NULL) {
 		api_error(item, call, "todo_not_found", "no TODO: %s", value);
 		return;
 	}
 	todo_set_due(id, date);
+	todo_api_add_todo(call, found, todo, 1);
+}
+
+/* Mark a TODO done at once; amux-todo is told behind. */
+void
+todo_api_todo_done(struct cmdq_item *item, struct api_call *call)
+{
+	struct todo_project	*found;
+	struct todo		*todo;
+	const char		*value = api_get(call, "ID"), *errstr;
+	int64_t			 id;
+
+	id = strtonum(value, 1, LLONG_MAX, &errstr);
+	if (errstr != NULL) {
+		api_error(item, call, "invalid_argument", "bad id: %s", value);
+		return;
+	}
+	if ((todo = todo_api_find_todo(id, &found)) == NULL) {
+		api_error(item, call, "todo_not_found", "no TODO: %s", value);
+		return;
+	}
+	todo_set_done(id);
 	todo_api_add_todo(call, found, todo, 1);
 }
 
@@ -1021,7 +1044,7 @@ todo_api_session_show(struct cmdq_item *item, struct api_call *call)
 		todo_api_add_session(call->json, wl, wp);
 }
 
-/* Start Claude Code on a card in the background, like a schedule does. */
+/* Start an agent on a card in the background, like a schedule does. */
 void
 todo_api_session_start(struct cmdq_item *item, struct api_call *call)
 {
@@ -1030,10 +1053,16 @@ todo_api_session_start(struct cmdq_item *item, struct api_call *call)
 	struct winlink		*wl;
 	struct todo_card	 card;
 	struct options		*oo;
+	struct client		*c = cmdq_get_client(item);
+	struct environ_entry	*ee;
+	struct window_pane	*wp;
 	const char		*about = api_get(call, "--about"), *errstr;
 	const char		*by = api_get(call, "--by");
-	const char		*error;
-	char			*kind;
+	const char		*name = api_get(call, "--agent");
+	const char		*model;
+	const char		*error, *value;
+	enum todo_agent		 agent;
+	char			*kind, *reason, *card_by = NULL;
 	u_int			 i;
 
 	kind = xstrndup(about, strcspn(about, ":"));
@@ -1057,6 +1086,13 @@ todo_api_session_start(struct cmdq_item *item, struct api_call *call)
 		    "no message on stdin");
 		return;
 	}
+	reason = todo_agent_resolve(name, api_get(call, "--model"), &agent,
+	    &model);
+	if (reason != NULL) {
+		api_error(item, call, "invalid_argument", "%s", reason);
+		free(reason);
+		return;
+	}
 	if ((p = todo_api_project(item, call)) == NULL)
 		return;
 	if ((s = todo_project_session(p->project_id)) == NULL) {
@@ -1076,19 +1112,47 @@ todo_api_session_start(struct cmdq_item *item, struct api_call *call)
 		api_error(item, call, error, "no %s in %s", about, p->name);
 		return;
 	}
-	wl = todo_spawn_card_common(s, NULL, NULL, &card, 0, TODO_AGENT_CLAUDE,
-	    call->input, NULL, NULL, NULL, 1);
+	if (by == NULL || *by == '\0') {
+		by = NULL;
+		if (c != NULL && (ee = environ_find(c->environ,
+		    "AMUX_BY")) != NULL && ee->value != NULL &&
+		    *ee->value != '\0')
+			by = ee->value;
+		/* A pane id means a card here only when AMUX is here too. */
+		if (by == NULL && c != NULL && (ee = environ_find(c->environ,
+		    "AMUX")) != NULL && ee->value != NULL &&
+		    socket_path != NULL && (value = strchr(ee->value,
+		    ',')) != NULL && (size_t)(value - ee->value) ==
+		    strlen(socket_path) && memcmp(ee->value, socket_path,
+		    (size_t)(value - ee->value)) == 0 &&
+		    (ee = environ_find(c->environ, "AMUX_PANE")) != NULL &&
+		    (wp = window_pane_find_by_id_str(
+		    ee->value)) != NULL && options_get_only(wp->window->options,
+		    "@card_id") != NULL) {
+			value = options_get_string(wp->window->options,
+			    "@card_id");
+			xasprintf(&card_by, "#%s", value);
+			by = card_by;
+		}
+		if (by == NULL && c != NULL && (ee = environ_find(c->environ,
+		    "AMUX_MCP_CLIENT")) != NULL && ee->value != NULL &&
+		    *ee->value != '\0')
+			by = ee->value;
+		if (by == NULL)
+			by = "CLI";
+	}
+	wl = todo_spawn_card_common(s, NULL, NULL, &card, 0, agent,
+	    call->input, model, NULL, NULL,
+	    TODO_SPAWN_DETACHED|TODO_SPAWN_DSH_ROUTE, by);
+	free(card_by);
 	if (wl == NULL) {
 		api_error(item, call, "unexpected", "could not start %s", about);
 		return;
 	}
-	/* Show it working now; Claude Code's hooks take over from here. */
+	/* Show it working now; the agent reports its own state from here. */
 	oo = wl->window->options;
 	options_set_string(oo, "@ai_state", 0, "working");
 	window_ai_state_changed(oo, s, wl->window, NULL, "working", 1);
-	if (by == NULL || *by == '\0')
-		by = "CLI";
-	options_set_string(oo, "@started_by", 0, "%s", by);
 	todo_api_add_session(call->json, wl, NULL);
 	todo_api_add_text(call->text, "@%u", wl->window->id);
 }
@@ -1124,6 +1188,8 @@ todo_pane_paste(struct window_pane *wp, const char *text)
 	if (bracket)
 		bufferevent_write(wp->event, "\033[201~", 6);
 	bufferevent_write(wp->event, "\r", 1);
+	/* Sent text stays until the agent takes it and answers. */
+	window_pane_card_draft(wp, "sent");
 }
 
 /* Type text into a conversation as a paste, then Enter. */

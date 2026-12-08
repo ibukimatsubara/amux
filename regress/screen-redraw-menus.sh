@@ -14,6 +14,7 @@ LC_ALL=C.UTF-8
 export TERM LC_ALL
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
+UPSTREAM_CONF=./upstream.conf
 TMUX=
 TMUX2=
 SETUP=0
@@ -73,8 +74,8 @@ setup() {
 	[ -n "$TMUX" ] && $TMUX kill-server 2>/dev/null
 	[ -n "$TMUX2" ] && $TMUX2 kill-server 2>/dev/null
 	SETUP=$((SETUP + 1))
-	TMUX="$TEST_TMUX -LtestA$$-$SETUP -f/dev/null"
-	TMUX2="$TEST_TMUX -LtestB$$-$SETUP -f/dev/null"
+	TMUX="$TEST_TMUX -LtestA$$-$SETUP -f$UPSTREAM_CONF"
+	TMUX2="$TEST_TMUX -LtestB$$-$SETUP -f$UPSTREAM_CONF"
 	$TMUX2 new -d -x"$1" -y"$2" "$C" || exit 1
 	$TMUX2 set -g status off || exit 1
 	$TMUX2 set -g window-size manual || exit 1

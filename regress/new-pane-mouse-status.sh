@@ -7,8 +7,9 @@ TERM=screen
 export PATH TERM
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
-TMUX="$TEST_TMUX -Lmouse-status-inner-$$ -f/dev/null"
-TMUX2="$TEST_TMUX -Lmouse-status-outer-$$ -f/dev/null"
+UPSTREAM_CONF=./upstream.conf
+TMUX="$TEST_TMUX -Lmouse-status-inner-$$ -f$UPSTREAM_CONF"
+TMUX2="$TEST_TMUX -Lmouse-status-outer-$$ -f$UPSTREAM_CONF"
 
 cleanup()
 {

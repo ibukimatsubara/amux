@@ -28,8 +28,9 @@ fi
 DIR=$(mktemp -d) || exit 1
 TMUX_TMPDIR=$DIR
 HOME=$DIR/home
+XDG_DATA_HOME=$HOME/.local/share
 AMUX_GITHUB_SOCKET=$DIR/github.sock
-export TMUX_TMPDIR HOME AMUX_GITHUB_SOCKET
+export TMUX_TMPDIR HOME XDG_DATA_HOME AMUX_GITHUB_SOCKET
 mkdir -p "$HOME/.config/amux/themes" "$HOME/proj" "$DIR/bin"
 printf '{"language":"ja"}\n' >"$HOME/.config/amux/settings.json"
 cat >"$HOME/.config/amux/themes/t.json" <<'EOF'

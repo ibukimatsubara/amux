@@ -11,16 +11,14 @@ TERM=screen
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
 unset AMUX TMUX_TMPDIR
 
-TMP=$(test_tmpdir)
-TMP=$(cd "$TMP" && pwd -P)
+TMP=$(test_tmpdir) || exit 1
+TMP=$(cd "$TMP" && pwd -P) || exit 1
 L="testSP$$"
 DEFAULT="$(cd /tmp && pwd -P)/amux-$(id -u)/$L"
 
 cleanup()
 {
-	stop_server "$TEST_TMUX" -S "$DEFAULT" || exit 1
-	stop_server "$TEST_TMUX" -S "$TMP/amux-$(id -u)/$L" || exit 1
-	rm -rf "$TMP" "$DEFAULT" "$DEFAULT.lock"
+	rm -rf "$TMP"
 }
 trap cleanup 0 1 15
 
@@ -28,19 +26,19 @@ trap cleanup 0 1 15
 check_path()
 {
 	expected=$1; shift
-	env "$@" "$TEST_TMUX" -L"$L" -f/dev/null new -d 'sleep 60' || exit 1
-	actual=$(env "$@" "$TEST_TMUX" -L"$L" display -p '#{socket_path}')
-	stop_server "$TEST_TMUX" -S "$actual" || exit 1
-	[ "$actual" = "$expected" ] || exit 1
+	if actual=$(env "$@" "$TEST_TMUX" -N -L"$L" -f/dev/null \
+	    display-message -p '#{socket_path}' 2>&1); then
+		exit 1
+	fi
+	[ "$actual" = "error connecting to $expected (No such file or directory)" ] || exit 1
 }
 
 # check_error expected env...
 check_error()
 {
 	expected=$1; shift
-	if actual=$(env "$@" "$TEST_TMUX" -L"$L" -f/dev/null new -d \
-	    'sleep 60' 2>&1); then
-		env "$@" "$TEST_TMUX" -L"$L" kill-server
+	if actual=$(env "$@" "$TEST_TMUX" -N -L"$L" -f/dev/null \
+	    display-message -p '#{socket_path}' 2>&1); then
 		exit 1
 	fi
 	[ "$actual" = "$expected" ] || exit 1

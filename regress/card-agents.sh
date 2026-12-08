@@ -157,6 +157,9 @@ keys Enter
 wait_for '[ -f "$HOME/codex-args" ]' "Enter did not open codex from settings.json"
 [ -f "$HOME/claude-args" ] && fail "Enter opened claude, not the settings' agent"
 wait_for 'screen | grep -q "codex  fix the bug"' "the header does not name codex"
+# Someone opening a card can answer Codex's hook review, so it stays (#69).
+grep -q -- --dangerously-bypass-hook-trust "$HOME/codex-args" &&
+	fail "a card's Codex skips the hook review"
 
 # amux adds its hooks to ~/.codex/hooks.json once and keeps the user's own:
 # one for the state of each event, one that names a TODO made with A, and one

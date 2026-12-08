@@ -293,8 +293,12 @@ nobg()
 {
 	! grep -q '\[\(.*;\)\{0,1\}\(4[0-7]\|10[0-7]\|48;\)'
 }
-esc_line "amux v0.1.0" | nobg ||
-	fail "the header row has a background: $(esc_line "amux v0.1.0")"
+# The header names the same version as amux -V, from configure.ac.
+header="amux v$(sed -n 's/^AMUX_VERSION=//p' ../configure.ac)"
+esc_line "$header" | grep -q . ||
+	fail "the header row does not show $header"
+esc_line "$header" | nobg ||
+	fail "the header row has a background: $(esc_line "$header")"
 esc_line "q 閉じる" | sed 's/.*board//' | nobg ||
 	fail "the bottom row has a background: $(esc_line "q 閉じる")"
 
