@@ -36,7 +36,15 @@ See [docs/poc.md](../docs/poc.md) for macOS notes, installation, and usage.
 ## Running tests
 
 - C side (regression tests): `cd regress && make`.
-  To run a single test: `cd regress && sh <name>.sh`.
+  To run a single test: `cd regress && make TESTS=pane-prompt-row.sh LOGDIR="$(mktemp -d)"`.
+  When running tests concurrently, give each `make` its own `LOGDIR`.
+  The suite clears the environment: `card-agents.sh` needs Node.js on the
+  default shell `PATH`, and `project-picker-edge.sh` and `project-start.sh`
+  need `lsof` in `/bin`, `/usr/bin`, or `/usr/sbin`.
+  Use a clean build with the default `./configure` socket settings. After
+  changing the configuration, run `make clean` before rebuilding: old objects
+  can retain the previous socket settings. `--with-socket-path` can bypass
+  `TMUX_TMPDIR` isolation and connect tests to existing servers.
 - Rust side: `cargo test` in `todo-server/` and `github-server/`.
 
 Run the tests related to your change.

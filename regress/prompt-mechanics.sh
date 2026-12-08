@@ -20,8 +20,9 @@ LANG=C.UTF-8
 export TERM LC_ALL LANG
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
-OUT="$TEST_TMUX -LtestA$$ -f/dev/null"		# outer (host for the client)
-IN="$TEST_TMUX -LtestB$$ -f/dev/null"		# inner (under test)
+UPSTREAM_CONF=./upstream.conf
+OUT="$TEST_TMUX -LtestA$$ -f$UPSTREAM_CONF"		# outer (host for the client)
+IN="$TEST_TMUX -LtestB$$ -f$UPSTREAM_CONF"		# inner (under test)
 
 $OUT kill-server 2>/dev/null
 $IN kill-server 2>/dev/null

@@ -336,8 +336,12 @@ wait_for 'prompts | grep -q "^チェック$"' "the time schedule did not decode 
 prompts | grep -q "^now$" || fail "the time schedule did not decode \\n in its prompt"
 
 # With no schedules.json, amux writes the six default schedules, on in no
-# project and with no ON/OFF of their own.
+# project and with no ON/OFF of their own. Wait for the old server to exit,
+# or the new session can reach it while it is shutting down and fail with
+# "server exited unexpectedly".
+INNER_PID=$($INNER display-message -p '#{pid}')
 $INNER kill-server
+wait_for '! kill -0 "$INNER_PID" 2>/dev/null' "the server did not exit"
 rm -f "$HOME/.config/amux/schedules.json"
 $INNER new-session -d -s main -x 170 -y 30 "exec sleep 100" || exit 1
 wait_for '[ -f "$HOME/.config/amux/schedules.json" ]' "the default schedules.json was not written"

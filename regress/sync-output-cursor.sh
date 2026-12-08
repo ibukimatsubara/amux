@@ -13,6 +13,7 @@ LC_ALL=C.UTF-8
 export PATH TERM LC_ALL
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
+UPSTREAM_CONF=./upstream.conf
 
 if [ "$#" -eq 0 ]; then
 	TEST_TMUX="$TEST_TMUX" sh "$0" pane || exit 1
@@ -29,8 +30,8 @@ DIR=$(test_tmpdir) || exit 1
 TMUX_TMPDIR=$DIR
 export TMUX_TMPDIR
 
-INNER="$TEST_TMUX -Li$$ -f/dev/null"
-OUTER="$TEST_TMUX -Lo$$ -f/dev/null"
+INNER="$TEST_TMUX -Li$$ -f$UPSTREAM_CONF"
+OUTER="$TEST_TMUX -Lo$$ -f$UPSTREAM_CONF"
 CLIENT_BYTES=$DIR/client-bytes
 CONTROL=$DIR/control
 EMITTER=$DIR/emitter.pl
@@ -194,7 +195,7 @@ else
 fi
 
 $OUTER new-session -d -s outer -x 80 -y 24 \
-    "$TEST_TMUX -Li$$ -f/dev/null attach-session -t inner" || exit 1
+    "$TEST_TMUX -Li$$ -f$UPSTREAM_CONF attach-session -t inner" || exit 1
 $OUTER set-option -g status off || exit 1
 $OUTER set-option -g window-size manual || exit 1
 if [ "$MODE" = nosync ]; then

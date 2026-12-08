@@ -26,8 +26,8 @@ import sys
 import time
 
 tmux = sys.argv[1]
-inner = [tmux, "-Lbright-inner-%d" % os.getpid(), "-f/dev/null"]
-outer = [tmux, "-Lbright-outer-%d" % os.getpid(), "-f/dev/null"]
+inner = [tmux, "-Lbright-inner-%d" % os.getpid(), "-f" + os.path.abspath("upstream.conf")]
+outer = [tmux, "-Lbright-outer-%d" % os.getpid(), "-f" + os.path.abspath("upstream.conf")]
 rgb_palette = [(32 + i, 64 + i, 96 + i) for i in range(8)]
 rgb_palette += [(160 + i, 192 + i, 224 + i) for i in range(8)]
 rgb_palette[3], rgb_palette[11] = (127, 128, 8), (253, 255, 28)

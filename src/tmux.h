@@ -3970,6 +3970,7 @@ int		 window_pane_key(struct window_pane *, struct client *,
 		     struct mouse_event *);
 void		 window_pane_paste(struct window_pane *, key_code, char *,
 		     size_t);
+void		 window_pane_card_draft(struct window_pane *, const char *);
 void		 window_pane_set_prompt(struct window_pane *, struct client *,
 		     struct cmd_find_state *, const char *, const char *,
 		     status_prompt_input_cb, prompt_free_cb, void *, int,
@@ -4578,6 +4579,7 @@ char		*todo_path_search(const char *);
 pid_t		 todo_spawn_helper(const char *);
 void		 todo_stop(void);
 void		 todo_reload_settings(struct client *);
+void		 todo_settings_watch_start(void);
 void		 todo_settings_message(const char *);
 char		*todo_read_file(const char *);
 int		 todo_write_file(const char *, const char *);
@@ -4585,6 +4587,7 @@ void		 todo_add_project(const char *);
 void		 todo_add(int64_t, const char *);
 void		 todo_add_due(int64_t, const char *, const char *);
 void		 todo_set_due(int64_t, const char *);
+void		 todo_set_done(int64_t);
 void		 todo_cards_changed(int64_t, int);
 void		 todo_ai_state_changed(struct session *, struct window *,
 		     const char *);
@@ -4599,7 +4602,7 @@ int64_t		 todo_todo_last_id(int64_t);
 int64_t		 todo_todo_find(int64_t, const char *, int64_t);
 const char	*todo_todo_title(int64_t, int64_t);
 int		 todo_schedule_run(int64_t, int, int64_t, const char *, int,
-		     const char *, const char *, int, u_int *);
+		     const char *, const char *, int, const char *, u_int *);
 int		 todo_github_order(struct session *, const struct github_card *,
 		     int64_t *);
 int		 todo_typing(struct client *);
@@ -4628,6 +4631,7 @@ void		 todo_api_todo_list(struct cmdq_item *, struct api_call *);
 void		 todo_api_todo_show(struct cmdq_item *, struct api_call *);
 void		 todo_api_todo_add(struct cmdq_item *, struct api_call *);
 void		 todo_api_todo_due(struct cmdq_item *, struct api_call *);
+void		 todo_api_todo_done(struct cmdq_item *, struct api_call *);
 void		 todo_api_issue_list(struct cmdq_item *, struct api_call *);
 void		 todo_api_issue_show(struct cmdq_item *, struct api_call *);
 void		 todo_api_pr_list(struct cmdq_item *, struct api_call *);
@@ -4677,6 +4681,9 @@ char			*json_to_string_pretty(struct json_node *);
 struct json_node	*json_find(struct json_node *, const char *);
 struct json_node	*json_array_first(struct json_node *);
 struct json_node	*json_array_next(struct json_node *);
+struct json_node	*json_object_first(struct json_node *);
+struct json_node	*json_object_next(struct json_node *);
+const char		*json_get_key(struct json_node *);
 int			 json_get_string(struct json_node *, const char **);
 int			 json_get_number(struct json_node *, int64_t *);
 int			 json_get_boolean(struct json_node *, int *);

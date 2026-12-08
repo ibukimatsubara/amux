@@ -9,8 +9,9 @@ LC_ALL=C.UTF-8
 export PATH TERM LC_ALL
 
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
-TMUX="$TEST_TMUX -LtestA$$ -f/dev/null"
-TMUX2="$TEST_TMUX -LtestB$$ -f/dev/null"
+UPSTREAM_CONF=./upstream.conf
+TMUX="$TEST_TMUX -LtestA$$ -f$UPSTREAM_CONF"
+TMUX2="$TEST_TMUX -LtestB$$ -f$UPSTREAM_CONF"
 
 CAPTURE=$(mktemp) || exit 1
 cleanup()
@@ -90,20 +91,23 @@ $TMUX new-window -d -n one 'sleep 100' || exit 1
 $TMUX new-window -d -n two 'sleep 100' || exit 1
 $TMUX set -g mouse on || exit 1
 $TMUX set -g automatic-rename off || exit 1
-$TMUX set -g side-status-width 14 || exit 1
 $TMUX2 new-session -d -s outer -x 80 -y 24 'sleep 100' || exit 1
 $TMUX2 set -g status off || exit 1
 $TMUX2 respawn-pane -k -t outer:0.0 "$TMUX attach -t inner" || exit 1
 sleep 1
 
+# amux sizes the side status line from the board width, so the window list
+# starts at column 1 on the left and column 29 on the right of 80 columns.
+$TMUX set -g side-status-format \
+    '#{W:#[range=window|#{window_index}]#I:#W#[norange]#[nl]}' || exit 1
 for side in left right; do
 	$TMUX set -g side-status "$side" || exit 1
 	if [ "$side" = left ]; then
-		column=3
-		text_column=17
+		column=2
+		text_column=56
 	else
-		column=69
-		text_column=51
+		column=30
+		text_column=12
 	fi
 	for status in off bottom top; do
 		offset=0
@@ -125,7 +129,8 @@ done
 
 # A noncurrent window's dimensions must not constrain the visible menu.
 $TMUX resize-window -t inner:1 -x 10 -y 5 || exit 1
-check_menu 69 4 1 '5 51'
+check_menu 30 4 1 '5 12'
+$TMUX resize-window -t inner:1 -x 80 -y 24 || exit 1
 
 # The same target/display distinction applies to the horizontal status line.
 $TMUX set -g side-status off || exit 1
@@ -144,5 +149,8 @@ for position in top bottom; do
 	check_menu 2 "$row" 0 ''
 	check_menu 9 "$row" 1 ''
 done
+
+$TMUX resize-window -t inner:1 -x 10 -y 5 || exit 1
+check_menu 9 23 1 '11 10'
 
 exit 0
