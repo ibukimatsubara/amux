@@ -1384,6 +1384,17 @@ todo_dsh_tui_patch(void)
 	    "export const name = \"amux-card-conversation\";\n"
 	    "\n"
 	    "export function apply(ctx) {\n"
+	    "\tconst card = process.env.AMUX_CARD_CONTEXT;\n"
+	    "\tif (card && ctx.inject) {\n"
+	    "\t\tctx.inject([\"systemPrompt\"], (inner) => {\n"
+	    "\t\t\tinner.systemPrompt.section({\n"
+	    "\t\t\t\tname: \"amux:card\",\n"
+	    "\t\t\t\torder: 60,\n"
+	    "\t\t\t\ttext: card,\n"
+	    "\t\t\t\tinterpolate: false,\n"
+	    "\t\t\t});\n"
+	    "\t\t});\n"
+	    "\t}\n"
 	    "\tlet first;\n"
 	    "\tlet seen = false;\n"
 	    "\tlet named = false;\n"
@@ -2099,6 +2110,8 @@ todo_spawn_card_common(struct session *s, struct client *c,
 				todo_argv_add(&argv, &argc, xstrdup(resume));
 			}
 			if (context != NULL) {
+				environ_set(env, "AMUX_CARD_CONTEXT", 0, "%s",
+				    context);
 				environ_set(env, "DSH_TUI_PERSONA", 0,
 				    "You are a coding agent.\n\n%s", context);
 			}
