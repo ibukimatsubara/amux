@@ -1,7 +1,7 @@
 # configure.ac
 
 AC_INIT([tmux], next-3.9)
-AMUX_VERSION=0.3.0
+AMUX_VERSION=0.3.1
 AC_SUBST([AMUX_VERSION])
 AC_PREREQ([2.60])
 
