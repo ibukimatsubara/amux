@@ -2,9 +2,12 @@
 
 # An agent opened from a card is told, in its system prompt, which Issue, PR or
 # TODO the conversation is for: Claude Code and Pi with --append-system-prompt,
-# Codex with -c developer_instructions=..., dsh-tui with DSH_TUI_PERSONA. An
-# Issue or PR also tells it to read the body and comments with gh first.
+# Codex with -c developer_instructions=..., dsh-tui with DSH_TUI_PERSONA and
+# with a system prompt section of its own (AMUX_CARD_CONTEXT), because the
+# agent preset replaces the persona. An Issue or PR also tells it to read the
+# body and comments with gh first.
 
+NODE=$(command -v node)
 PATH=/bin:/usr/bin
 TERM=screen
 LC_ALL=C.UTF-8
@@ -36,7 +39,8 @@ OUTER="$TEST_TMUX -Lcontext-outer -f/dev/null"
 TODO_PID=
 FAKE_PID=
 
-# Stand-ins for the agents: each records its arguments and DSH_TUI_PERSONA.
+# Stand-ins for the agents: each records its arguments, DSH_TUI_PERSONA and
+# AMUX_CARD_CONTEXT.
 for a in claude codex pi dsh-tui; do
 	cat >"$DIR/bin/$a" <<EOF
 #!/bin/sh
@@ -45,7 +49,9 @@ if [ "$a" = pi ] && [ "\$1" = --list-models ]; then
 fi
 python3 -c '
 import json, os, sys
-json.dump({"args": sys.argv[1:], "persona": os.environ.get("DSH_TUI_PERSONA")},
+json.dump({"args": sys.argv[1:],
+    "persona": os.environ.get("DSH_TUI_PERSONA"),
+    "card_context": os.environ.get("AMUX_CARD_CONTEXT")},
     open(sys.argv[0] if False else "$HOME/$a.json", "w"), ensure_ascii=False)
 ' "\$@"
 stty -echo
@@ -209,6 +215,8 @@ d = json.load(open(sys.argv[1]))
 args = d["args"]
 if sys.argv[2] == "persona":
     print(d["persona"] or "")
+elif sys.argv[2] == "card_context":
+    print(d["card_context"] or "")
 elif sys.argv[2] == "codex":
     print("\n".join(a.split("=", 1)[1] for a in args
         if a.startswith("developer_instructions=")))
@@ -312,6 +320,29 @@ $(read_first issue 56)
 $ISSUE_TAIL"
 told dsh-tui persona | head -1 | grep -qx "You are a coding agent." ||
 	fail "dsh-tui's persona does not start with its default sentence"
+
+# dsh-tui also gets the card text on its own, for a system prompt section: the
+# agent preset replaces the persona slot the text above goes to. Run the plugin
+# the way dsh-tui loads it, so a plugin that registers nothing fails here.
+[ -n "$NODE" ] || fail "no node: the dsh-tui plugin runs on node"
+"$NODE" --input-type=module -e '
+const fs = await import("node:fs");
+const plugin = await import("file://" + process.argv[1]);
+const card = JSON.parse(fs.readFileSync(process.argv[2], "utf8")).card_context;
+if (!card) { console.error("no AMUX_CARD_CONTEXT"); process.exit(1); }
+process.env.AMUX_CARD_CONTEXT = card;
+let got = null;
+plugin.apply({
+	on: () => {},
+	inject: (deps, cb) => cb({ systemPrompt: { section: (s) => { got = s; } } }),
+});
+if (!got || got.name !== "amux:card" || got.order !== 60 ||
+    got.interpolate !== false || got.text !== card) {
+	console.error("section", got, "card", card);
+	process.exit(1);
+}
+' "$HOME/.local/state/amux/dsh-plugin.mjs" "$HOME/dsh-tui.json" ||
+	fail "the dsh-tui plugin does not put the card text in a prompt section"
 
 # agy on Issue #52, through a SessionStart hook added next to the user's own,
 # which may use an empty matcher for every tool.

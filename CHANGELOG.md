@@ -6,6 +6,10 @@ tmux 本家の変更は [CHANGES](CHANGES) にある。
 
 ## [未リリース]
 
+### 修正
+
+- dsh-tui で開いた会話のエージェントが、そのカード（TODO・Issue・PR）の情報を受け取っていなかった。「これの PR をレビューして」のような、カードを指す依頼が通らないため。dsh-tui は `DSH_TUI_PERSONA` の文面を agent preset が置き換えるので、amux はカードの文面を `AMUX_CARD_CONTEXT` でも渡し、dsh-tui 用のプラグインが system prompt の section として登録するようにした。既定の `standard` preset で入る（`complete: true` の persona を使う preset では入らない）。
+
 ## [0.3.0] - 2026-12-08
 
 元にした tmux: master の 4d437007（tmux 2026-11-23 時点）
