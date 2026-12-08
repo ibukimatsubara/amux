@@ -6,6 +6,10 @@ tmux 本家の変更は [CHANGES](CHANGES) にある。
 
 ## [未リリース]
 
+## [0.3.0] - 2026-12-08
+
+元にした tmux: master の 4d437007（tmux 2026-11-23 時点）
+
 ### 追加
 
 - 看板のカードの状態の行に、最新の会話を始めた名前（`by Muse`・`by schedule:夜の点検`・`by #12` など）を色付きで出す（状態の後ろに入りきらないときは次の行に出し、列の幅に入りきらない名前は折り返す）。色は `settings.json` の `started_by_colors` で名前ごとに決められ（`{"Muse": "#d2a8ff", "Grok Bot": "colour200"}`）、書いていない名前は種類ごとのテーマの色（エージェント名は `by_agent`、`#番号` は `by_card`、`schedule:` は `by_schedule`、`CLI` は `text_dim`）にする。RGB か256色の端末なら、種類ごとの色は作業中（`active`）と重ならない。amux-todo が会話と一緒に覚えるので、amux を再起動しても残る。看板から始めた会話には出さない。ホームに集めたカードにも出す（#55）。
@@ -95,6 +99,7 @@ tmux 本家の変更は [CHANGES](CHANGES) にある。
 - 〜できるようにした（#番号）
 -->
 
-[未リリース]: https://github.com/ibukimatsubara/amux/compare/v0.2.0...main
+[未リリース]: https://github.com/ibukimatsubara/amux/compare/v0.3.0...main
+[0.3.0]: https://github.com/ibukimatsubara/amux/releases/tag/v0.3.0
 [0.2.0]: https://github.com/ibukimatsubara/amux/releases/tag/v0.2.0
 [0.1.0]: https://github.com/ibukimatsubara/amux/releases/tag/v0.1.0
