@@ -2193,14 +2193,13 @@ fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) -> Sender<Outgoi
                             .cloned()
                             .unwrap_or_default();
                         // A window resumed into another conversation keeps the
-                        // model that conversation had.
+                        // model that conversation had, even when the
+                        // conversation has no model of its own.
                         for window in &mut windows {
                             if let Some(conversation) =
                                 guard.conversations.get(&window.resume_id)
                             {
-                                if let Some(model) = &conversation.model {
-                                    window.model = Some(model.clone());
-                                }
+                                window.model = conversation.model.clone();
                             }
                         }
                         windows
