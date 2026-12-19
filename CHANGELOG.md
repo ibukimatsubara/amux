@@ -6,6 +6,11 @@ tmux 本家の変更は [CHANGES](CHANGES) にある。
 
 ## [未リリース]
 
+### 修正
+
+- `amux session start` で `--agent` と `--model` を省略すると settings.json の `agent`・`agent_model` を使わず、モデルを指定せずに起動していた。そのため `claude_command` が既定のモデルを選ぶ環境では、設定した `agent_model` ではなく Claude Opus など別のモデルで起動していた。省略時は設定の `agent`・`agent_model` を使い、`--agent` で別のエージェントを指定したときは設定の `agent_model` を使わない。明示した `--model` が設定より優先される（#81）。
+- amux サーバーを再起動して開いていた会話を開き直すときや、カードの `m` から会話を再開するときに、その会話のモデルが落ちて別のモデルで起動していた。会話を始めたときのモデルを amux-todo に覚え、再開時に使う。モデルを記録していない会話は、設定の `agent` と同じエージェントなら設定の `agent_model` を使う（#81）。
+
 ## [0.3.1] - 2026-12-08
 
 元にした tmux: master の 4d437007（tmux 2026-11-23 時点）

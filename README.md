@@ -195,10 +195,14 @@ echo "Review this PR" | amux session start --project myrepo --about pr:34 --agen
 echo "Check dependencies" | amux schedule create --name dep-check --daily 08:00 --project myrepo --prompt-stdin
 ```
 
-`session start` uses Claude Code with its own default model.
+`session start` with neither `--agent` nor `--model` uses `agent` and
+`agent_model` from `settings.json` (Claude Code on its own default model when
+they are not set).
 `--agent` (`claude`, `codex`, `pi`, `dsh-tui` or `agy`) and `--model` choose
 them for that one conversation, using the model names the settings screen
 lists; they do not change any setting.
+The default `agent_model` applies only to the default agent, not to another
+agent named by `--agent`.
 A model the agent does not offer is refused with the reason, and nothing
 starts.
 For dsh-tui, `--model` is a route such as `deepseek-official/deepseek-v4-pro`
@@ -213,6 +217,9 @@ another model. A `/model` inside such a conversation switches only that
 conversation (dsh-tui notes the choice is not saved). A conversation DSH keeps
 resumes on DSH from the card as well.
 Schedules and snippets still start dsh-tui on its own model.
+A conversation keeps the model it started with when the amux server reopens it
+after a restart or when it is resumed from the card menu. A conversation
+without a saved model uses `agent_model` from `settings.json`.
 
 The same commands are also available as MCP tools (`session start` becomes
 `session_start`).
