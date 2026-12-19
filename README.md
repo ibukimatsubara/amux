@@ -217,9 +217,10 @@ another model. A `/model` inside such a conversation switches only that
 conversation (dsh-tui notes the choice is not saved). A conversation DSH keeps
 resumes on DSH from the card as well.
 Schedules and snippets still start dsh-tui on its own model.
-A conversation keeps the model it started with when the amux server reopens it
-after a restart or when it is resumed from the card menu. A conversation
-without a saved model uses `agent_model` from `settings.json`.
+A Claude Code conversation keeps the model it started with when the amux server
+reopens it after a restart. A conversation resumed from the card menu keeps its
+model too (dsh-tui still resumes on the model its `/model` saved). A
+conversation without a saved model uses `agent_model` from `settings.json`.
 
 The same commands are also available as MCP tools (`session start` becomes
 `session_start`).
