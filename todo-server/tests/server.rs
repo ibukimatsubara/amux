@@ -2011,6 +2011,7 @@ fn open_windows_keep_their_model_and_prefer_the_conversation_model() {
     let ev = recv_open_windows(&mut sub);
     assert_eq!(ev["windows"][0]["model"], "deepseek-v4.1-flash-1214", "{ev}");
     assert_eq!(ev["windows"][1]["model"], "opus", "the window model survives a restart: {ev}");
+    assert_eq!(ev["windows"][2]["resume_id"], S4, "{ev}");
     assert!(
         ev["windows"][2]["model"].is_null(),
         "a conversation without a model clears the window's model: {ev}"
