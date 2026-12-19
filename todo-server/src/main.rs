@@ -228,6 +228,7 @@ struct Conversation {
     started_by: Option<String>,
     created_at: u64,
     agent: String,
+    model: Option<String>,
     // The order the conversation was recorded in, so amux can tell two
     // recorded in the same second apart across projects.
     order: i64,
@@ -247,6 +248,8 @@ struct OpenWindow {
     agent: String,
     resume_id: String,
     state: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -302,6 +305,8 @@ enum Request {
         title: Option<String>,
         #[serde(default)]
         started_by: Option<String>,
+        #[serde(default)]
+        model: Option<String>,
     },
     ListConversations { project_id: i64 },
     SetOpenWindows {
@@ -679,6 +684,11 @@ fn conversation_title(project_id: i64, kind: &str, number: i64, agent: &str) -> 
             request["started_by"] = json!(started_by);
         }
     }
+    if let Ok(model) = env::var("AMUX_CARD_MODEL") {
+        if !model.is_empty() {
+            request["model"] = json!(model);
+        }
+    }
     run_client(request, false)
 }
 
@@ -702,12 +712,15 @@ fn conversation_session(project_id: i64, kind: &str, number: i64) -> i32 {
     if hook.session_id.is_empty() {
         return 0;
     }
-    run_client(
-        json!({"op": "add_conversation", "project_id": project_id,
-            "kind": kind, "number": number, "session_id": hook.session_id,
-            "title": null}),
-        false,
-    )
+    let mut request = json!({"op": "add_conversation", "project_id": project_id,
+        "kind": kind, "number": number, "session_id": hook.session_id,
+        "title": null});
+    if let Ok(model) = env::var("AMUX_CARD_MODEL") {
+        if !model.is_empty() {
+            request["model"] = json!(model);
+        }
+    }
+    run_client(request, false)
 }
 
 fn run_client(request: serde_json::Value, print: bool) -> i32 {
@@ -858,7 +871,8 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
             agent TEXT NOT NULL DEFAULT 'claude',
             title TEXT,
             started_by TEXT,
-            created_at INTEGER NOT NULL
+            created_at INTEGER NOT NULL,
+            model TEXT
         );
         CREATE TABLE IF NOT EXISTS open_windows (
             socket TEXT NOT NULL,
@@ -869,11 +883,13 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
             agent TEXT NOT NULL,
             resume_id TEXT NOT NULL,
             state TEXT,
+            model TEXT,
             PRIMARY KEY (socket, position)
         )",
     )?;
     add_project_columns(&conn)?;
     add_conversation_columns(&conn)?;
+    add_open_window_columns(&conn)?;
     add_todo_columns(&conn)?;
     let (todos, next_todo_id) = load(&conn)?;
     let (projects, next_project_id) = load_projects(&conn)?;
@@ -1019,10 +1035,24 @@ fn add_conversation_columns(conn: &Connection) -> rusqlite::Result<()> {
     for (column, definition) in [
         ("agent", "agent TEXT NOT NULL DEFAULT 'claude'"),
         ("started_by", "started_by TEXT"),
+        ("model", "model TEXT"),
     ] {
         if !columns.iter().any(|c| c == column) {
             conn.execute_batch(&format!("ALTER TABLE conversations ADD COLUMN {definition}"))?;
         }
+    }
+    Ok(())
+}
+
+// A database made before open windows knew their model keeps its table, so
+// the column CREATE TABLE IF NOT EXISTS would not add is added here.
+fn add_open_window_columns(conn: &Connection) -> rusqlite::Result<()> {
+    let mut stmt = conn.prepare("SELECT name FROM pragma_table_info('open_windows')")?;
+    let columns: Vec<String> = stmt
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    if !columns.iter().any(|c| c == "model") {
+        conn.execute_batch("ALTER TABLE open_windows ADD COLUMN model TEXT")?;
     }
     Ok(())
 }
@@ -1101,7 +1131,7 @@ fn load_conversations(
     // rowid is the order the rows were inserted in, so conversations come
     // back recording order after a restart.
     let mut stmt = conn.prepare(
-        "SELECT rowid, session_id, project_id, kind, number, agent, title, started_by, created_at FROM conversations ORDER BY rowid",
+        "SELECT rowid, session_id, project_id, kind, number, agent, title, started_by, created_at, model FROM conversations ORDER BY rowid",
     )?;
     let rows = stmt.query_map([], |row| {
         let kind: String = row.get(3)?;
@@ -1115,6 +1145,7 @@ fn load_conversations(
             title: row.get(6)?,
             started_by: row.get(7)?,
             created_at: row.get(8)?,
+            model: row.get(9)?,
         })
     })?;
     for row in rows {
@@ -1130,7 +1161,7 @@ fn load_open_windows(
 ) -> rusqlite::Result<BTreeMap<String, Vec<OpenWindow>>> {
     let mut windows: BTreeMap<String, Vec<OpenWindow>> = BTreeMap::new();
     let mut stmt = conn.prepare(
-        "SELECT socket, project_id, kind, number, agent, resume_id, state
+        "SELECT socket, project_id, kind, number, agent, resume_id, state, model
          FROM open_windows ORDER BY socket, position",
     )?;
     let rows = stmt.query_map([], |row| {
@@ -1145,6 +1176,7 @@ fn load_open_windows(
                 agent: row.get(4)?,
                 resume_id: row.get(5)?,
                 state: row.get(6)?,
+                model: row.get(7)?,
             },
         ))
     })?;
@@ -1263,8 +1295,8 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
                 tx.execute(
                     "INSERT INTO conversations
                         (session_id, project_id, kind, number, agent, title,
-                         started_by, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                         started_by, created_at, model)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                      ON CONFLICT(session_id) DO UPDATE SET
                         title = COALESCE(conversations.title, excluded.title)",
                     params![
@@ -1275,7 +1307,8 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
                         &conversation.agent,
                         &conversation.title,
                         &conversation.started_by,
-                        conversation.created_at
+                        conversation.created_at,
+                        &conversation.model
                     ],
                 )?;
             }
@@ -1294,8 +1327,8 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
                     tx.execute(
                         "INSERT INTO open_windows
                             (socket, position, project_id, kind, number, agent,
-                             resume_id, state)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                             resume_id, state, model)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                         params![
                             socket,
                             position as i64,
@@ -1304,7 +1337,8 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
                             window.number,
                             &window.agent,
                             &window.resume_id,
-                            &window.state
+                            &window.state,
+                            &window.model
                         ],
                     )?;
                 }
@@ -1746,6 +1780,7 @@ fn handle_connection(
                 agent,
                 title,
                 started_by,
+                model,
             } => {
                 let result = {
                     let mut guard = state.lock().unwrap();
@@ -1767,6 +1802,7 @@ fn handle_connection(
                                     number,
                                     session_id: session_id.clone(),
                                     agent,
+                                    model,
                                     title,
                                     started_by,
                                     created_at: now(),
@@ -2149,13 +2185,26 @@ fn subscribe(mut stream: UnixStream, state: &Arc<Mutex<State>>) -> Sender<Outgoi
             let change = match message {
                 Outgoing::Change(change) => change,
                 Outgoing::OpenWindows { socket } => {
-                    let windows = state
-                        .lock()
-                        .unwrap()
-                        .open_windows
-                        .get(&socket)
-                        .cloned()
-                        .unwrap_or_default();
+                    let windows = {
+                        let guard = state.lock().unwrap();
+                        let mut windows = guard
+                            .open_windows
+                            .get(&socket)
+                            .cloned()
+                            .unwrap_or_default();
+                        // A window resumed into another conversation keeps the
+                        // model that conversation had.
+                        for window in &mut windows {
+                            if let Some(conversation) =
+                                guard.conversations.get(&window.resume_id)
+                            {
+                                if let Some(model) = &conversation.model {
+                                    window.model = Some(model.clone());
+                                }
+                            }
+                        }
+                        windows
+                    };
                     if send_open_windows(&mut stream, &socket, &windows).is_err() {
                         break;
                     }

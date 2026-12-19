@@ -1059,6 +1059,7 @@ todo_api_session_start(struct cmdq_item *item, struct api_call *call)
 	const char		*about = api_get(call, "--about"), *errstr;
 	const char		*by = api_get(call, "--by");
 	const char		*name = api_get(call, "--agent");
+	const char		*requested = api_get(call, "--model");
 	const char		*model;
 	const char		*error, *value;
 	enum todo_agent		 agent;
@@ -1086,8 +1087,23 @@ todo_api_session_start(struct cmdq_item *item, struct api_call *call)
 		    "no message on stdin");
 		return;
 	}
-	reason = todo_agent_resolve(name, api_get(call, "--model"), &agent,
-	    &model);
+	/*
+	 * Omitted --agent and --model start the default agent on the model
+	 * settings.json gives it, as the board does. That model is used as it
+	 * is, since settings.json can name one its agent does not list; any
+	 * other agent or explicit model is checked.
+	 */
+	if (name == NULL || *name == '\0')
+		name = todo_agent_names[todo_settings.agent];
+	if (requested == NULL || *requested == '\0')
+		requested = NULL;
+	if (requested == NULL &&
+	    strcmp(name, todo_agent_names[todo_settings.agent]) == 0) {
+		reason = todo_agent_resolve(name, NULL, &agent, &model);
+		if (reason == NULL)
+			model = todo_agent_default_model(agent);
+	} else
+		reason = todo_agent_resolve(name, requested, &agent, &model);
 	if (reason != NULL) {
 		api_error(item, call, "invalid_argument", "%s", reason);
 		free(reason);

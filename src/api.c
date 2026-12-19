@@ -50,10 +50,11 @@ static const struct api_command api_commands[] = {
 	  { { "--project", API_STRING, 1, "The project (name or id)." },
 	    { "--about", API_STRING, 1, "The card: issue:N, pr:N or todo:ID." },
 	    { "--agent", API_STRING, 0, "The agent: claude, codex, pi, "
-	        "dsh-tui or agy; Claude Code without it." },
+	        "dsh-tui or agy; settings.json's agent without it." },
 	    { "--model", API_STRING, 0, "The agent's model, from the list "
-	        "the settings screen and schedules use; the agent's own "
-	        "without it." },
+	        "the settings screen and schedules use; settings.json's "
+	        "agent_model for the default agent without it, otherwise the "
+	        "agent's own." },
 	    { "--by", API_STRING, 0, "Who starts it, like my-bot; without it "
 	        "AMUX_BY, the card of the window that ran it (#N), the MCP "
 	        "client's name, then CLI decides, and the card shows "
