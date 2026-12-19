@@ -212,10 +212,10 @@ card_windows()
 $AMUX new-session -d -s main "exec sleep 100" || exit 1
 $AMUX project add "$HOME/proj" || fail "project add failed"
 wait_for '$AMUX has-session -t proj 2>/dev/null' "no proj session"
-for t in default codex agent model restart override fallback; do
+for t in default codex agent model restart override unrecorded fallback; do
 	"$TODO_BIN" add 1 "$t" >/dev/null || fail "adding $t failed"
 done
-wait_for '$AMUX todo list --json | grep -q fallback' "the todos did not arrive"
+wait_for '$AMUX todo list --json | grep -q unrecorded' "the todos did not arrive"
 
 # --- session start defaults: settings.json's agent and agent_model (#81) ---
 
@@ -302,6 +302,28 @@ wait_for 'f=$(args_with_pair --resume "$SID_A") && [ -n "$f" ] &&
     "a restarted server used the window's model for the resumed conversation"
 ok "a restarted server reopened the resumed conversation with its own model"
 W=$(window_conversation "$SID_A")
+[ -n "$W" ] || fail "the resumed conversation is not on the window"
+close_window "$W"
+sleep 2
+
+# --- restart: /resume from another model's window into a conversation with no
+# saved model falls back to settings.json's agent_model, not the window's ---
+
+SID_U=bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb
+printf '{"session_id":"%s","prompt":"モデル未記録の会話"}' "$SID_U" |
+    env -u AMUX_CARD_MODEL "$TODO_BIN" conversation-title \
+    1 todo "$(todo_id unrecorded)" claude || fail "could not record the unrecorded conversation"
+W=$(start "$(todo_id unrecorded)" "opus to unrecorded" --model opus)
+wait_for 'f=$(args_with "opus to unrecorded") && [ -n "$f" ] &&
+    args_has "$f" --model opus' "the window did not start with --model opus"
+$AMUX set -w -t "$W" @conversation "$SID_U" || fail "could not set @conversation"
+sleep 2
+restart
+wait_for 'f=$(args_with_pair --resume "$SID_U") && [ -n "$f" ] &&
+    args_has "$f" --model deepseek-v4.1-flash-1214' \
+    "a restarted server used the window's model for a conversation with no saved model"
+ok "a restarted server used settings.json's agent_model for a resumed conversation with no saved model"
+W=$(window_conversation "$SID_U")
 [ -n "$W" ] || fail "the resumed conversation is not on the window"
 close_window "$W"
 sleep 2

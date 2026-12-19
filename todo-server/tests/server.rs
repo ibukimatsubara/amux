@@ -1976,12 +1976,18 @@ fn a_conversation_remembers_the_model_it_started_with() {
 #[test]
 fn open_windows_keep_their_model_and_prefer_the_conversation_model() {
     let env = Env::new("openmodel");
-    let check = |server: &Server| {
+    {
+        let mut server = env.start();
         let mut c = server.connect();
         c.call(json!({
             "op": "add_conversation", "project_id": 1, "kind": "todo",
             "number": 4, "session_id": S1, "agent": "claude",
             "title": "DeepSeek の会話", "model": "deepseek-v4.1-flash-1214"
+        }));
+        c.call(json!({
+            "op": "add_conversation", "project_id": 1, "kind": "todo",
+            "number": 6, "session_id": S4, "agent": "claude",
+            "title": "モデル未記録の会話"
         }));
         let r = c.call(json!({
             "op": "set_open_windows", "socket": "/s",
@@ -1989,25 +1995,26 @@ fn open_windows_keep_their_model_and_prefer_the_conversation_model() {
                 {"project_id": 1, "kind": "todo", "number": 4,
                  "agent": "claude", "resume_id": S1, "model": "opus"},
                 {"project_id": 1, "kind": "todo", "number": 5,
-                 "agent": "claude", "resume_id": S2, "model": "opus"}
+                 "agent": "claude", "resume_id": S2, "model": "opus"},
+                {"project_id": 1, "kind": "todo", "number": 6,
+                 "agent": "claude", "resume_id": S4, "model": "sonnet"}
             ]
         }));
         assert_eq!(r["ok"], true, "{r}");
-        let mut sub = server.connect();
-        sub.send(&json!({"op": "subscribe"}));
-        sub.send(&json!({"op": "list_open_windows", "socket": "/s"}));
-        let ev = recv_open_windows(&mut sub);
-        assert_eq!(ev["windows"][0]["model"], "deepseek-v4.1-flash-1214", "{ev}");
-        assert_eq!(ev["windows"][1]["model"], "opus", "{ev}");
-    };
-    {
-        let mut server = env.start();
-        check(&server);
         thread::sleep(Duration::from_millis(300));
         server.kill();
     }
     let server = env.start();
-    check(&server);
+    let mut sub = server.connect();
+    sub.send(&json!({"op": "subscribe"}));
+    sub.send(&json!({"op": "list_open_windows", "socket": "/s"}));
+    let ev = recv_open_windows(&mut sub);
+    assert_eq!(ev["windows"][0]["model"], "deepseek-v4.1-flash-1214", "{ev}");
+    assert_eq!(ev["windows"][1]["model"], "opus", "the window model survives a restart: {ev}");
+    assert!(
+        ev["windows"][2]["model"].is_null(),
+        "a conversation without a model clears the window's model: {ev}"
+    );
 }
 
 #[test]
