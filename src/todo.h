@@ -349,6 +349,7 @@ struct todo_conversation {
 	enum todo_card_kind	 kind;
 	int64_t			 number;
 	enum todo_agent		 agent;
+	char			*model;		/* NULL when none was set */
 	char			*session_id;
 	char			*title;		/* NULL until the first prompt */
 	char			*started_by;	/* NULL when no one was named */
@@ -449,6 +450,9 @@ const char *todo_agent_model_name(enum todo_agent, const char *);
  */
 char	*todo_agent_resolve(const char *, const char *, enum todo_agent *,
 	    const char **);
+
+/* The model settings.json gives the agent, or NULL for another or none. */
+const char *todo_agent_default_model(enum todo_agent);
 
 /* The effort levels for the model; NULL when the agent takes no effort. */
 u_int	todo_agent_efforts(enum todo_agent, const char *, const char ***);
@@ -795,7 +799,7 @@ struct winlink *todo_spawn_card(struct session *, struct client *,
 		    struct cmdq_item *, struct todo_card *, int);
 
 void	todo_reopen_card(int64_t, enum todo_card_kind, int64_t, const char *,
-		    const char *, const char *);
+		    const char *, const char *, const char *);
 
 struct winlink *todo_spawn_card_agent(struct session *, struct client *,
 		    struct cmdq_item *, struct todo_card *, enum todo_agent);

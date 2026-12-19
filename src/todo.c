@@ -157,6 +157,7 @@ struct todo_open_window {
 	enum todo_card_kind	 kind;
 	int64_t			 number;
 	char			*resume;
+	char			*model;
 	char			*state;
 
 	TAILQ_ENTRY(todo_open_window) entry;
@@ -1775,6 +1776,7 @@ todo_free_conversations(struct todo_project *p)
 
 	while ((tc = TAILQ_FIRST(&p->conversations)) != NULL) {
 		TAILQ_REMOVE(&p->conversations, tc, entry);
+		free(tc->model);
 		free(tc->session_id);
 		free(tc->title);
 		free(tc->started_by);
@@ -1790,7 +1792,7 @@ todo_conversations_update(int64_t project_id, struct json_node *array)
 	struct todo_conversation	*tc;
 	struct json_node		*node;
 	const char			*kind, *session_id, *title, *agent;
-	const char			*started_by;
+	const char			*started_by, *model;
 	enum todo_agent			 a;
 	int64_t				 number, created_at, order;
 	u_int				 i;
@@ -1824,6 +1826,9 @@ todo_conversations_update(int64_t project_id, struct json_node *array)
 			}
 		}
 		tc->session_id = json_decode_string(session_id);
+		if (json_find_string(node, "model", &model, NULL) == 0 &&
+		    *model != '\0')
+			tc->model = json_decode_string(model);
 		if (json_find_string(node, "title", &title, NULL) == 0)
 			tc->title = json_decode_string(title);
 		if (json_find_string(node, "started_by", &started_by, NULL) == 0)
@@ -1947,7 +1952,7 @@ todo_open_windows_update(struct json_node *array)
 {
 	struct json_node	*node;
 	struct todo_open_window	*ow;
-	const char	*agent, *kind, *session, *state;
+	const char	*agent, *kind, *session, *state, *model;
 	int64_t		 project_id, number;
 	u_int		 i;
 
@@ -1972,6 +1977,10 @@ todo_open_windows_update(struct json_node *array)
 		ow->kind = i;
 		ow->number = number;
 		ow->resume = json_decode_string(session);
+		model = NULL;
+		if (json_find_string(node, "model", &model, NULL) == 0 &&
+		    *model != '\0')
+			ow->model = json_decode_string(model);
 		state = NULL;
 		if (json_find_string(node, "state", &state, NULL) == 0)
 			ow->state = xstrdup(state);
@@ -2009,8 +2018,9 @@ todo_open_windows_step_callback(__unused int fd, __unused short events,
 		    strcmp(ow->state, "working") == 0) ?
 		    TODO_OPEN_WINDOWS_RESUME : NULL;
 		todo_reopen_card(ow->project_id, ow->kind, ow->number, prompt,
-		    ow->resume, ow->state);
+		    ow->resume, ow->model, ow->state);
 		free(ow->resume);
+		free(ow->model);
 		free(ow->state);
 		free(ow);
 	}
@@ -2668,6 +2678,13 @@ todo_send_open_windows(void)
 			    todo_card_kind_names[card.kind],
 			    (long long)card.id, agent, resume);
 			free(resume);
+			if (options_get_only(oo, "@card_model") != NULL) {
+				escaped = todo_json_escape(options_get_string(oo,
+				    "@card_model"));
+				evbuffer_add_printf(buffer,
+				    ",\"model\":\"%s\"", escaped);
+				free(escaped);
+			}
 			if (options_get_only(oo, "@ai_state") != NULL) {
 				state = options_get_string(oo, "@ai_state");
 				escaped = todo_json_escape(state);
