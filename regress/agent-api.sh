@@ -582,7 +582,7 @@ bad_start --at 2099-02-29T16:00+09:00
 bad_start --at 2099-01-01T16:00+25:00
 bad_start --delay 30m --at 2099-01-01T16:00+09:00
 
-env -u AMUX -u TMUX python3 - "$HOME" $AMUX <<'EOF' || fail "scheduled session start"
+env -u AMUX -u TMUX -u AMUX_BY python3 - "$HOME" $AMUX <<'EOF' || fail "scheduled session start"
 import datetime, json, pathlib, subprocess, sys, time
 home, *cmd = sys.argv[1:]
 
@@ -630,9 +630,19 @@ due = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=
 two = mcp("start", **args, at=due.isoformat(timespec="seconds"), message="scheduled twice")
 assert {r["id"] for r in cli("pending")["items"]} == {one["id"], two["id"]}
 assert not starts("scheduled once") and not starts("scheduled twice")
+route = pathlib.Path(home) / ".dsh-tui/model.json"
+original = route.read_text()
+mcp("start", project="proj", about="issue:7", agent="dsh-tui", model="deepseek-v4-pro",
+    delay="1s", message="scheduled provider", by="route-test")
+route.write_text('{"provider":"another","model":"another"}')
 time.sleep(max(0, 1.5 - (time.monotonic() - now)))
 assert not starts("scheduled once")
 time.sleep(3.5)
+route.write_text(original)
+argv, = [p.read_text().splitlines() for p in pathlib.Path(home).glob("dsh-tui-args-*")
+         if "scheduled provider" in p.read_text().splitlines()]
+assert any('provider: "deepseek-official"' in pathlib.Path(argv[i + 1]).read_text()
+           for i, arg in enumerate(argv) if arg == "--patch"), "scheduled provider changed"
 assert not cli("pending")["items"]
 for msg in ("invalid reservation", "cancelled", "future"):
     assert not starts(msg), msg
