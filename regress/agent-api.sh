@@ -152,8 +152,9 @@ $AMUX help --json | check 'd["api_version"] == 1 and
 # --- a project with a TODO, an issue and a PR ---
 
 cat >"$DIR/fake-github.py" <<'EOF'
-import socket, sys, threading
+import os, socket, sys, threading, time
 path = sys.argv[1]
+delay_file = sys.argv[2]
 cards = ('{"event":"cards","project":"1","banner":null,"cards":['
     '{"number":7,"kind":"issue","title":"Build the API","column":"implementation","issues":[],"pending":null,"failed":null,"state":"todo"},'
     '{"number":8,"kind":"pr","title":"Add the API","column":"review","issues":[7],"pending":null,"failed":null,"state":"review_waiting","ci":"success","conflict":"clean"},'
@@ -167,6 +168,8 @@ def serve(conn):
     try:
         for line in f:
             if b'"subscribe"' in line:
+                if os.path.exists(delay_file):
+                    time.sleep(float(open(delay_file).read().strip()))
                 f.write(cards)
             else:
                 f.write(b'{"ok":true}\n')
@@ -176,7 +179,7 @@ while True:
     c, _ = srv.accept()
     threading.Thread(target=serve, args=(c,), daemon=True).start()
 EOF
-python3 "$DIR/fake-github.py" "$AMUX_GITHUB_SOCKET" &
+python3 "$DIR/fake-github.py" "$AMUX_GITHUB_SOCKET" "$DIR/github-delay" &
 FAKE_PID=$!
 $TEST_AMUX_TODO serve &
 TODO_PID=$!
@@ -653,6 +656,251 @@ by = subprocess.check_output(cmd + ["list-windows", "-t", "proj", "-F", "#{@star
                              text=True).splitlines()
 assert by.count("scheduled-bot") == by.count("scheduler") == 1, by
 mcp("cancel", error=True, id=one["id"])
+EOF
+
+env -u AMUX -u TMUX -u AMUX_BY python3 - "$HOME" "$DIR" $AMUX <<'EOF' || fail "pending session persistence"
+import datetime, json, os, pathlib, stat, subprocess, sys, time
+home, workdir, *cmd = sys.argv[1:]
+home_path = pathlib.Path(home)
+delay_file = pathlib.Path(workdir) / "github-delay"
+
+def run_amux(*args, check=True, input_text=None):
+    return subprocess.run(cmd + list(args), input=input_text, text=True,
+                          capture_output=True, check=check)
+
+def cli(*args, message=""):
+    return json.loads(subprocess.check_output(cmd + ["session", *args, "--json"],
+                                              input=message, text=True))
+
+def mcp(action, error=False, **args):
+    requests = [{"id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": {"name": "persist-mcp", "version": "1"}}},
+        {"method": "notifications/initialized"},
+        {"id": 2, "method": "tools/call", "params": {
+            "name": "session_" + action, "arguments": args}}]
+    data = "".join(json.dumps(dict(r, jsonrpc="2.0")) + "\n" for r in requests)
+    out = subprocess.check_output(cmd + ["mcp"], input=data, text=True)
+    result = json.loads(out.splitlines()[-1])["result"]
+    assert bool(result.get("isError")) == error, result
+    if not error:
+        return json.loads(result["content"][0]["text"])
+
+def restart():
+    run_amux("kill-server", check=False)
+    for _ in range(100):
+        if run_amux("has-session", check=False).returncode != 0:
+            break
+        time.sleep(0.05)
+    run_amux("new-session", "-d", "-s", "main", "-x", "170", "-y", "30", "exec sleep 100")
+    for _ in range(100):
+        if run_amux("has-session", "-t", "proj", check=False).returncode == 0:
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("proj session did not return after restart")
+
+def wait_until(pred, msg, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if pred():
+            return
+        time.sleep(0.05)
+    raise AssertionError(msg)
+
+def pending_file_path():
+    sock = run_amux("display", "-p", "#{socket_path}").stdout.strip()
+    assert sock, "empty socket_path"
+    return home_path / ".local/state/amux/pending" / (sock.encode("utf-8").hex() + ".json")
+
+def read_persisted(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+def starts(prefix, message):
+    return [p.read_text(encoding="utf-8") for p in home_path.glob(prefix + "*")
+            if message in p.read_text(encoding="utf-8")]
+
+def messages():
+    return run_amux("show-messages", check=False).stdout
+
+pending_path = pending_file_path()
+pending_dir = pending_path.parent
+other_path = pending_dir / (b"/tmp/other-amux-socket".hex() + ".json")
+other_body = json.dumps({"items": [{
+    "id": "other-server-1",
+    "due_sec": int(time.time()) + 3600,
+    "due_usec": 0,
+    "clock": "at",
+    "project_id": 1,
+    "project": "proj",
+    "kind": "issue",
+    "number": 7,
+    "agent": "codex",
+    "by": "other",
+    "message": "belongs to another server",
+}]})
+
+p_delay = cli("start", "--project", "proj", "--about", "issue:7", "--agent", "codex",
+              "--model", "gpt-test", "--by", "persist-bot", "--delay", "30m",
+              "--message-stdin", message="kept delay")
+p_at = cli("start", "--project", "proj", "--about", "issue:7", "--agent", "codex",
+           "--at", "2099-12-20T16:00+09:00", "--message-stdin", message="kept at null model")
+assert p_at["model"] is None, p_at
+rich_msg = "日本語の予約\n\"quote\" \\slash"
+p_mcp = mcp("start", project="proj", about="issue:7", agent="codex", model="gpt-test",
+            delay="3s", message=rich_msg)
+p_cancel = mcp("start", project="proj", about="issue:7", agent="codex", model="gpt-test",
+               delay="30m", message="cancelled before restart")
+cli("cancel", p_cancel["id"])
+
+route_file = home_path / ".dsh-tui/model.json"
+orig_route = route_file.read_text(encoding="utf-8")
+p_dsh = mcp("start", project="proj", about="issue:7", agent="dsh-tui",
+            model="deepseek-v4-pro", delay="3s", message="persisted dsh route", by="route-persist")
+route_file.write_text('{"provider":"another","model":"another"}', encoding="utf-8")
+
+wait_until(lambda: pending_path.exists() and len(read_persisted(pending_path)["items"]) == 4,
+           "pending file did not record 4 live reservations")
+assert stat.S_IMODE(pending_dir.stat().st_mode) == 0o700, oct(pending_dir.stat().st_mode)
+assert stat.S_IMODE(pending_path.stat().st_mode) == 0o600, oct(pending_path.stat().st_mode)
+other_path.write_text(other_body, encoding="utf-8")
+
+restart()
+restored = {r["id"]: r for r in cli("pending")["items"]}
+assert set(restored) == {p_delay["id"], p_at["id"], p_mcp["id"], p_dsh["id"]}, restored
+assert "other-server-1" not in restored
+assert restored[p_delay["id"]]["model"] == "gpt-test"
+assert restored[p_delay["id"]]["by"] == "persist-bot"
+assert restored[p_at["id"]]["model"] is None
+assert restored[p_at["id"]]["at"] == p_at["at"]
+assert restored[p_mcp["id"]]["by"] == "persist-mcp"
+assert other_path.read_text(encoding="utf-8") == other_body
+
+wait_until(lambda: starts("codex-args-", rich_msg) and starts("dsh-tui-args-", "persisted dsh route"),
+           "restored reservations did not launch")
+route_file.write_text(orig_route, encoding="utf-8")
+assert len(starts("codex-args-", rich_msg)) == 1, "rich message did not round-trip intact"
+dsh_argv = starts("dsh-tui-args-", "persisted dsh route")[0].splitlines()
+assert any('provider: "deepseek-official"' in pathlib.Path(dsh_argv[i + 1]).read_text()
+           for i, arg in enumerate(dsh_argv) if arg == "--patch"), "restored dsh provider changed"
+wait_until(lambda: {r["id"] for r in read_persisted(pending_path)["items"]} == {p_delay["id"], p_at["id"]},
+           "launched reservations were not deleted from pending file")
+
+restart()
+assert {r["id"] for r in cli("pending")["items"]} == {p_delay["id"], p_at["id"]}
+assert len(starts("codex-args-", rich_msg)) == 1, "launched reservation fired twice after restart"
+cli("cancel", p_delay["id"])
+cli("cancel", p_at["id"])
+wait_until(lambda: read_persisted(pending_path)["items"] == [],
+           "cancelled reservations were not removed from pending file")
+
+# Expired reservation on restart must not launch and must be removed and logged.
+expired_id = "expired-persist-1"
+pending_path.write_text(json.dumps({"items": [{
+    "id": expired_id,
+    "due_sec": int(time.time()) - 60,
+    "due_usec": 0,
+    "clock": "at",
+    "project_id": 1,
+    "project": "proj",
+    "kind": "issue",
+    "number": 7,
+    "agent": "codex",
+    "by": "expire-test",
+    "message": "expired must not run",
+}]}), encoding="utf-8")
+os.chmod(pending_path, 0o600)
+restart()
+assert not cli("pending")["items"]
+assert not starts("codex-args-", "expired must not run")
+wait_until(lambda: read_persisted(pending_path)["items"] == [],
+           "expired reservation was not deleted from pending file")
+msgs = messages()
+assert expired_id in msgs and "expired" in msgs, msgs
+
+# Initial GitHub sync delay must not discard a restored reservation that hits due time early.
+delay_file.write_text("2.5\n", encoding="utf-8")
+try:
+    p_sync = cli("start", "--project", "proj", "--about", "issue:7", "--agent", "codex",
+                 "--model", "gpt-test", "--delay", "1s", "--message-stdin",
+                 message="wait for github sync")
+    wait_until(lambda: any(r["id"] == p_sync["id"] for r in read_persisted(pending_path)["items"]),
+               "sync test reservation was not saved")
+    restart()
+    time.sleep(1.5)
+    assert any(r["id"] == p_sync["id"] for r in cli("pending")["items"]), \
+        "restored reservation was dropped before GitHub cards loaded"
+    wait_until(lambda: starts("codex-args-", "wait for github sync"),
+               "restored reservation did not launch after delayed GitHub sync", timeout=8.0)
+    wait_until(lambda: read_persisted(pending_path)["items"] == [],
+               "sync test reservation stayed in pending file after launch")
+finally:
+    delay_file.unlink(missing_ok=True)
+
+# Timer firing while the server is exiting must not consume the reservation.
+p_exit = cli("start", "--project", "proj", "--about", "issue:7", "--agent", "codex",
+             "--model", "gpt-test", "--delay", "1s", "--message-stdin",
+             message="must survive exiting server")
+wait_until(lambda: any(r["id"] == p_exit["id"] for r in read_persisted(pending_path)["items"]),
+           "exit test reservation was not saved")
+run_amux("run-shell", "-b", "sleep 2")
+run_amux("kill-server")
+for _ in range(100):
+    if run_amux("has-session", check=False).returncode != 0:
+        break
+    time.sleep(0.05)
+time.sleep(2.2)
+assert any(r["id"] == p_exit["id"] for r in read_persisted(pending_path)["items"]), \
+    "exiting server deleted pending reservation on timer tick"
+assert not starts("codex-args-", "must survive exiting server")
+restart()
+assert not cli("pending")["items"]
+assert p_exit["id"] in messages() and "expired" in messages(), messages()
+
+# Corrupt JSON must not stop server startup and must be backed up.
+corrupt_backup = pathlib.Path(str(pending_path) + ".corrupt")
+corrupt_backup.unlink(missing_ok=True)
+pending_path.write_text("{broken", encoding="utf-8")
+os.chmod(pending_path, 0o600)
+restart()
+assert not cli("pending")["items"]
+assert corrupt_backup.read_text(encoding="utf-8") == "{broken"
+assert "could not load scheduled starts" in messages(), messages()
+
+if os.geteuid() != 0:
+    # Unreadable file must log a read error without renaming to .corrupt.
+    corrupt_backup.unlink(missing_ok=True)
+    pending_path.write_text('{"items":[]}', encoding="utf-8")
+    os.chmod(pending_path, 0o000)
+    try:
+        restart()
+        assert not cli("pending")["items"]
+        assert not corrupt_backup.exists(), "unreadable file was treated as corrupt"
+        assert "could not read scheduled starts" in messages(), messages()
+    finally:
+        os.chmod(pending_path, 0o600)
+
+    # Save failure on cancel must stay dirty and flush on next change or shutdown.
+    secret_msg = "do-not-leak-message-body"
+    p_fail = cli("start", "--project", "proj", "--about", "issue:7", "--agent", "codex",
+                 "--model", "gpt-test", "--delay", "30m", "--message-stdin",
+                 message=secret_msg)
+    wait_until(lambda: any(r["id"] == p_fail["id"] for r in read_persisted(pending_path)["items"]),
+               "save-failure test reservation was not saved")
+    os.chmod(pending_dir, 0o500)
+    try:
+        cli("cancel", p_fail["id"])
+        wait_until(lambda: "could not save scheduled starts" in messages(),
+                   "save failure was not logged")
+        assert secret_msg not in messages(), "message body leaked into show-messages"
+    finally:
+        os.chmod(pending_dir, 0o700)
+    restart()
+    assert not cli("pending")["items"], "cancelled reservation came back after save failure"
+    assert read_persisted(pending_path)["items"] == []
+
+assert other_path.read_text(encoding="utf-8") == other_body
+other_path.unlink(missing_ok=True)
 EOF
 
 # --- every agent picks its model per conversation, through CLI and MCP ---

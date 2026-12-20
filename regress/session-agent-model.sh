@@ -275,12 +275,15 @@ SID=$($AMUX display -p -t "$W" '#{@conversation}')
 OLD=$(start "$(todo_id restart)" "old reservation" --delay 30m) || exit 1
 sleep 2
 restart
-$AMUX session pending --json | python3 -c 'import json, sys; assert not json.load(sys.stdin)["items"]' ||
-	fail "a reservation survived restart"
+$AMUX session pending --json | python3 -c 'import json, sys; assert sys.argv[1] in [r["id"] for r in json.load(sys.stdin)["items"]]' "$OLD" ||
+	fail "a reservation did not survive restart"
 NEW=$(start "$(todo_id restart)" "new reservation" --delay 30m) || exit 1
-$AMUX session cancel "$OLD" 2>/dev/null && fail "an expired id cancelled a new reservation"
+[ "$OLD" != "$NEW" ] || fail "a restarted server reused a reservation id"
+$AMUX session cancel "$OLD" >/dev/null || fail "the restored reservation could not be cancelled"
 $AMUX session cancel "$NEW" >/dev/null || fail "the new reservation is missing"
-ok "old reservation ids expire on restart"
+$AMUX session pending --json | python3 -c 'import json, sys; assert not json.load(sys.stdin)["items"]' ||
+	fail "cancelled reservations remained pending"
+ok "reservations survive restart without id collisions"
 wait_for '[ "$(card_windows)" -eq 1 ]' "the open conversation was not reopened"
 wait_for 'f=$(args_with_pair --resume "$SID") && [ -n "$f" ] &&
     args_has "$f" --model opus' \
