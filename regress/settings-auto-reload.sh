@@ -99,7 +99,8 @@ write '{"keys":{"add":"F8"}}'
 wait_for 'bound F8' "the fixed file was not read"
 warned && fail "the warning stayed after the file was fixed"
 
-for hooks in '{}' '[{"url":"https://example.org","events":"waiting"}]' \
+for hooks in '{}' '[{"url":"https://:443/hook"}]' '["https://bad host/hook"]' \
+    '[{"url":"https://example.org","events":"waiting"}]' \
     '[{"projects":["proj"]}]' '[{"url":"https://example.org","kinds":[1]}]'; do
 	write "{\"webhooks\":$hooks}"
 	$TMUX reload-settings || fail "reload-settings failed"

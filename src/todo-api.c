@@ -201,7 +201,7 @@ todo_webhook_send(struct evbuffer *evb, struct todo_project *p,
 	struct todo_webhook_batch	*batch = NULL;
 	struct todo_webhook		*hook;
 	const char			*project = p == NULL ? NULL : p->name;
-	u_int				 i;
+	u_int				 i, j;
 
 	for (i = 0; i < todo_settings.nwebhooks; i++) {
 		hook = &todo_settings.webhooks[i];
@@ -216,7 +216,12 @@ todo_webhook_send(struct evbuffer *evb, struct todo_project *p,
 			batch->json = xstrndup((char *)EVBUFFER_DATA(evb),
 			    EVBUFFER_LENGTH(evb));
 		}
-		batch->urls[batch->count++] = xstrdup(hook->url);
+		for (j = 0; j < batch->count; j++) {
+			if (strcmp(batch->urls[j], hook->url) == 0)
+				break;
+		}
+		if (j == batch->count)
+			batch->urls[batch->count++] = xstrdup(hook->url);
 	}
 	if (batch != NULL && event_once(-1, EV_TIMEOUT, todo_webhook_dispatch,
 	    batch, NULL) == -1)

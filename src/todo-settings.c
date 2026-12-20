@@ -520,7 +520,7 @@ todo_webhook_parse(struct json_node *node, struct todo_webhook *hook)
 		"waiting", "replied", "review_waiting", "fix_waiting"
 	};
 	struct json_node	*object, *field;
-	const char		*key, *value;
+	const char		*key, *value, *host, *at;
 	int			 result;
 
 	if (json_get_string(node, &value) != 0) {
@@ -549,8 +549,18 @@ todo_webhook_parse(struct json_node *node, struct todo_webhook *hook)
 		}
 	}
 	hook->url = json_decode_string(value);
-	if ((strncmp(hook->url, "http://", 7) != 0 || !hook->url[7]) &&
-	    (strncmp(hook->url, "https://", 8) != 0 || !hook->url[8]))
+	if (strncmp(hook->url, "http://", 7) == 0)
+		host = hook->url + 7;
+	else if (strncmp(hook->url, "https://", 8) == 0)
+		host = hook->url + 8;
+	else
+		return (-1);
+	if (strpbrk(host, " \t\r\n\v\f") != NULL)
+		return (-1);
+	at = memchr(host, '@', strcspn(host, "/?#"));
+	if (at != NULL)
+		host = at + 1;
+	if (*host == '\0' || strchr(":/?#", *host) != NULL)
 		return (-1);
 	return (0);
 }

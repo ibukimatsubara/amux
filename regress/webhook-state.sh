@@ -162,6 +162,7 @@ cat >"$HOME/.config/amux/settings.json" <<EOF
 {"webhooks":[
   "$HOOK1", {"url":"$HOOK2"},
   {"url":"$HOOK1/todo","projects":["other","proj"],"kinds":["todo"],"events":["waiting"]},
+  {"url":"$HOOK1/todo","events":["waiting"]},
   {"url":"$HOOK1/pr","kinds":["pr"],"events":["fix_waiting"]},
   {"url":"$HOOK1/other","projects":["other"]},
   {"url":"$HOOK1/issue","kinds":["issue"]},
