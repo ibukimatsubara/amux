@@ -89,6 +89,7 @@ cleanup()
 {
 	$AMUX kill-server 2>/dev/null
 	[ -n "$TODO_PID" ] && kill "$TODO_PID" 2>/dev/null
+	[ -f "$DIR/todo.pid" ] && kill "$(cat "$DIR/todo.pid")" 2>/dev/null
 	[ -n "$FAKE_PID" ] && kill "$FAKE_PID" 2>/dev/null
 	rm -rf "$DIR"
 }
@@ -658,11 +659,40 @@ assert by.count("scheduled-bot") == by.count("scheduler") == 1, by
 mcp("cancel", error=True, id=one["id"])
 EOF
 
-env -u AMUX -u TMUX -u AMUX_BY python3 - "$HOME" "$DIR" $AMUX <<'EOF' || fail "pending session persistence"
-import datetime, json, os, pathlib, stat, subprocess, sys, time
-home, workdir, *cmd = sys.argv[1:]
+env -u AMUX -u TMUX -u AMUX_BY python3 - "$HOME" "$DIR" "$TEST_AMUX_TODO" "$SOCKET" "$TODO_PID" $AMUX <<'EOF' || fail "pending session persistence"
+import datetime, json, os, pathlib, signal, stat, subprocess, sys, time
+home, workdir, todo_bin, todo_sock, initial_todo_pid, *cmd = sys.argv[1:]
 home_path = pathlib.Path(home)
 delay_file = pathlib.Path(workdir) / "github-delay"
+todo_pid_file = pathlib.Path(workdir) / "todo.pid"
+todo_procs = []
+first_todo_pid = int(initial_todo_pid)
+
+def wait_pid_gone(pid):
+    for _ in range(100):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.05)
+
+def stop_todos():
+    global first_todo_pid
+    if first_todo_pid is not None:
+        try:
+            os.kill(first_todo_pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        wait_pid_gone(first_todo_pid)
+        first_todo_pid = None
+    while todo_procs:
+        proc = todo_procs.pop()
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
 
 def run_amux(*args, check=True, input_text=None):
     return subprocess.run(cmd + list(args), input=input_text, text=True,
@@ -692,6 +722,19 @@ def restart():
         if run_amux("has-session", check=False).returncode != 0:
             break
         time.sleep(0.05)
+    stop_todos()
+    pathlib.Path(todo_sock).unlink(missing_ok=True)
+    proc = subprocess.Popen([todo_bin, "serve"],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL)
+    todo_procs.append(proc)
+    todo_pid_file.write_text(str(proc.pid), encoding="utf-8")
+    for _ in range(100):
+        if os.path.exists(todo_sock):
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("restarted amux-todo did not create socket")
     run_amux("new-session", "-d", "-s", "main", "-x", "170", "-y", "30", "exec sleep 100")
     for _ in range(100):
         if run_amux("has-session", "-t", "proj", check=False).returncode == 0:
@@ -794,7 +837,6 @@ cli("cancel", p_at["id"])
 wait_until(lambda: read_persisted(pending_path)["items"] == [],
            "cancelled reservations were not removed from pending file")
 
-# Expired reservation on restart must not launch and must be removed and logged.
 expired_id = "expired-persist-1"
 pending_path.write_text(json.dumps({"items": [{
     "id": expired_id,
@@ -818,7 +860,6 @@ wait_until(lambda: read_persisted(pending_path)["items"] == [],
 msgs = messages()
 assert expired_id in msgs and "expired" in msgs, msgs
 
-# Initial GitHub sync delay must not discard a restored reservation that hits due time early.
 delay_file.write_text("2.5\n", encoding="utf-8")
 try:
     p_sync = cli("start", "--project", "proj", "--about", "issue:7", "--agent", "codex",
@@ -837,7 +878,6 @@ try:
 finally:
     delay_file.unlink(missing_ok=True)
 
-# Timer firing while the server is exiting must not consume the reservation.
 p_exit = cli("start", "--project", "proj", "--about", "issue:7", "--agent", "codex",
              "--model", "gpt-test", "--delay", "1s", "--message-stdin",
              message="must survive exiting server")
@@ -857,7 +897,6 @@ restart()
 assert not cli("pending")["items"]
 assert p_exit["id"] in messages() and "expired" in messages(), messages()
 
-# Corrupt JSON must not stop server startup and must be backed up.
 corrupt_backup = pathlib.Path(str(pending_path) + ".corrupt")
 corrupt_backup.unlink(missing_ok=True)
 pending_path.write_text("{broken", encoding="utf-8")
@@ -868,7 +907,6 @@ assert corrupt_backup.read_text(encoding="utf-8") == "{broken"
 assert "could not load scheduled starts" in messages(), messages()
 
 if os.geteuid() != 0:
-    # Unreadable file must log a read error without renaming to .corrupt.
     corrupt_backup.unlink(missing_ok=True)
     pending_path.write_text('{"items":[]}', encoding="utf-8")
     os.chmod(pending_path, 0o000)
@@ -880,7 +918,6 @@ if os.geteuid() != 0:
     finally:
         os.chmod(pending_path, 0o600)
 
-    # Save failure on cancel must stay dirty and flush on next change or shutdown.
     secret_msg = "do-not-leak-message-body"
     p_fail = cli("start", "--project", "proj", "--about", "issue:7", "--agent", "codex",
                  "--model", "gpt-test", "--delay", "30m", "--message-stdin",
