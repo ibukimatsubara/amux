@@ -6,6 +6,24 @@ tmux 本家の変更は [CHANGES](CHANGES) にある。
 
 ## [未リリース]
 
+## [0.4.0] - 2026-12-20
+
+元にした tmux: master の 4d437007（tmux 2026-11-23 時点）
+
+### 追加
+
+- `settings.json` の `webhooks` に、URL 文字列と条件付きオブジェクト（`url` と任意の `projects`・`kinds`・`events`）を混在させ、プロジェクト名・カード種別（`todo`・`issue`・`pr`）・イベント（`waiting`・`replied`・`review_waiting`・`fix_waiting`）で通知の送り先を振り分けられるようにした。省略した条件は絞り込まず（`events` 省略時は4つすべて）、空配列は何も送らない。複数の条件が同じ URL に一致しても送信は1回で、送信は通知関数を待たせずに非同期で行う（#83）。
+- `amux session start` に `--delay`（MCP の `session_start` は `delay`。正の整数と単位 `s`・`m`・`h`）と `--at`（MCP は `at`。`Z` または `+09:00` などタイムゾーン付きの未来日時）を追加し、会話の開始を予約できるようにした（両方省略すると即時起動）。予約した一覧は `amux session pending`（MCP は `session_pending`）で確認でき、開始前は `amux session cancel ID`（MCP は `session_cancel` に `id` を指定）で取り消せる。予約時に決まったエージェント・モデル（dsh-tui は解決したプロバイダー付き）・依頼者名・メッセージで一度だけ起動する。予約は実行中のサーバーのメモリに保持し、サーバーを再起動すると未実行の予約は失効する。期限到来時に対象が見つからない場合や会話用ウィンドウを作成できなかった場合は、`amux show-messages` で予約 ID と理由を確認できる（#85）。
+
+### 変更
+
+- `settings.json` の `webhooks` の検証を厳密にした。`webhooks` が配列でない場合、要素が文字列かオブジェクトでない場合、不明なキーや不正なフィルタ値（空文字・配列以外・未対応の値）がある場合、`url` が `http://`・`https://` で始まらない場合、ホスト名がない場合、空白を含む場合は、画面に警告を出して直前の設定（初回読み込み時は既定値）を保つ（#83）。
+
+### 修正
+
+- `amux session start` で `--agent` と `--model` を省略すると settings.json の `agent`・`agent_model` を使わず、モデルを指定せずに起動していた。そのため `claude_command` が既定のモデルを選ぶ環境では、設定した `agent_model` ではなく Claude Opus など別のモデルで起動していた。省略時は設定の `agent`・`agent_model` を使い、`--agent` で別のエージェントを指定したときは設定の `agent_model` を使わない。明示した `--model` が設定より優先される（#81）。
+- amux サーバーを再起動して開いていた Claude Code の会話を開き直すときや、カードの `m` から会話を再開するときに、その会話のモデルが落ちて別のモデルで起動していた。会話を始めたときのモデルを amux-todo に覚え、再開時に使う（dsh-tui の `m` からの再開は従来どおり dsh-tui が保存したモデル）。モデルを記録していない会話は、設定の `agent` と同じエージェントなら設定の `agent_model` を使う（#81）。
+
 ## [0.3.1] - 2026-12-08
 
 元にした tmux: master の 4d437007（tmux 2026-11-23 時点）
@@ -107,7 +125,8 @@ tmux 本家の変更は [CHANGES](CHANGES) にある。
 - 〜できるようにした（#番号）
 -->
 
-[未リリース]: https://github.com/ibukimatsubara/amux/compare/v0.3.1...main
+[未リリース]: https://github.com/ibukimatsubara/amux/compare/v0.4.0...main
+[0.4.0]: https://github.com/ibukimatsubara/amux/releases/tag/v0.4.0
 [0.3.1]: https://github.com/ibukimatsubara/amux/releases/tag/v0.3.1
 [0.3.0]: https://github.com/ibukimatsubara/amux/releases/tag/v0.3.0
 [0.2.0]: https://github.com/ibukimatsubara/amux/releases/tag/v0.2.0

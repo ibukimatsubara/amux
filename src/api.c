@@ -44,21 +44,36 @@ static const struct api_command api_commands[] = {
 	  { { "ID", API_STRING, 1, "The conversation id, like @12." } } },
 	{ "session start",
 	  "session start --project P --about issue:N|pr:N|todo:ID "
-	  "[--agent A] [--model M] [--by NAME] --message-stdin",
+	  "[--agent A] [--model M] [--by NAME] [--delay D | --at TIME] "
+	  "--message-stdin",
 	  "Start a conversation on a card; the first message is read from "
-	  "stdin.", "Session", todo_api_session_start,
+	  "stdin. With --delay or --at, returns a PendingSession instead; "
+	  "use its id to find it in session pending or cancel it with "
+	  "session cancel ID.", "Session", todo_api_session_start,
 	  { { "--project", API_STRING, 1, "The project (name or id)." },
 	    { "--about", API_STRING, 1, "The card: issue:N, pr:N or todo:ID." },
 	    { "--agent", API_STRING, 0, "The agent: claude, codex, pi, "
-	        "dsh-tui or agy; Claude Code without it." },
+	        "dsh-tui or agy; settings.json's agent without it." },
 	    { "--model", API_STRING, 0, "The agent's model, from the list "
-	        "the settings screen and schedules use; the agent's own "
-	        "without it." },
+	        "the settings screen and schedules use; settings.json's "
+	        "agent_model for the default agent without it, otherwise the "
+	        "agent's own." },
 	    { "--by", API_STRING, 0, "Who starts it, like my-bot; without it "
 	        "AMUX_BY, the card of the window that ran it (#N), the MCP "
 	        "client's name, then CLI decides, and the card shows "
 	        "\"by NAME\"." },
+	    { "--delay", API_STRING, 0, "Start after a positive duration, "
+	        "like 30s, 5m or 2h." },
+	    { "--at", API_STRING, 0, "Start at a future time, "
+	        "YYYY-MM-DDTHH:MM[:SS] with Z or +/-HH:MM." },
 	    { "--message-stdin", API_FLAG, 1, "The first message." } } },
+	{ "session pending", "session pending",
+	  "List scheduled starts; they expire on server restart.",
+	  "PendingSessionList", todo_api_session_pending,
+	  { { NULL, API_FLAG, 0, NULL } } },
+	{ "session cancel", "session cancel ID",
+	  "Cancel a scheduled start.", "PendingSession", todo_api_session_cancel,
+	  { { "ID", API_STRING, 1, "The scheduled start id." } } },
 	{ "session send", "session send ID --message-stdin",
 	  "Type a message into a conversation; it is read from stdin.",
 	  "Session", todo_api_session_send,
@@ -790,7 +805,15 @@ api_mcp_call(const char *id, struct json_node *params, const char *socket)
 		}
 		if (json_get_string(value, &s) == 0)
 			text = json_decode_string(s);
-		else if (json_get_number(value, &number) == 0)
+		else if (strcmp(o->name, "--delay") == 0 ||
+		    strcmp(o->name, "--at") == 0) {
+			out = evbuffer_new();
+			evbuffer_add_printf(out, "{\"error\":\"invalid_argument\","
+			    "\"reason\":\"%s must be a string\",\"retryable\":false,"
+			    "\"details\":{},\"exitCode\":2}", o->name);
+			code = 2;
+			goto reply;
+		} else if (json_get_number(value, &number) == 0)
 			xasprintf(&text, "%lld", (long long)number);
 		else
 			continue;
@@ -813,6 +836,7 @@ api_mcp_call(const char *id, struct json_node *params, const char *socket)
 	if (code != 0 && EVBUFFER_LENGTH(out) == 0)
 		evbuffer_add_printf(out, "amux exited %d; is the amux server "
 		    "running?", code);
+reply:
 	evbuffer_add(out, "", 1);
 	result = evbuffer_new();
 	evbuffer_add_printf(result, "{\"content\":[{\"type\":\"text\","
