@@ -171,6 +171,29 @@ JSON として読めないときは前の設定のまま動き、いちばん上
 GitHub の列は、プロジェクトのフォルダの `git remote` の `origin` を60秒おきに確かめて出します。
 Claude Code の返答が終わったときは、待たずにすぐ確かめます。
 
+### 会話の開始を予約する
+
+複数の依頼をまとめて渡すときは、`session start` に待ち時間か開始時刻を指定すると、起動のタイミングをずらせます。
+どちらも省くとすぐに始まります。
+
+```sh
+printf '%s\n' '再現手順を確認して' | amux session start --project app --about issue:7 --delay 30m --agent codex --by Favi --message-stdin
+printf '%s\n' '変更点を確認して' | amux session start --project app --about pr:8 --at 2026-12-20T16:00+09:00 --message-stdin
+amux session pending
+amux session cancel ID
+```
+
+`--delay` には正の整数と単位（秒 `s`、分 `m`、時間 `h`）を指定します。
+`--at` にはタイムゾーン（`Z` または `+09:00` など）を含む未来の日時を指定します。
+取り消すときは、`ID` を予約時の応答か一覧に出た予約 ID に置き換えます。
+
+MCP では `session_start` に `delay` か `at` を追加します。
+たとえば `{"project":"app","about":"issue:7","message":"再現手順を確認して","delay":"30m"}` で予約し、`session_pending` で一覧を確認し、`session_cancel` に `id` を渡して取り消せます。
+
+予約時に決まったエージェント、モデル、依頼者名、メッセージで一度だけ起動します。
+予約は実行中の amux サーバーがメモリに保持します。
+サーバーを再起動すると未実行の予約は失効するため、必要なものは予約し直してください。
+
 ## 置き場所
 
 - TODO とプロジェクト: `~/.local/state/amux/todo.db`
