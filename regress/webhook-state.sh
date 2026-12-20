@@ -1,6 +1,6 @@
 #!/bin/sh
 
-# amux posts a card's state changes to every URL in settings.json's webhooks:
+# amux posts a card's state changes to each matching URL in settings.json's webhooks:
 # a conversation starting to wait for confirmation or replying, and a PR moving
 # to review_waiting or fix_waiting. Each change is told once, with the amux
 # server it came from. A URL that does not answer does not stop the others, and
@@ -123,7 +123,7 @@ EOF
 }
 
 cat >"$DIR/receiver.py" <<'EOF'
-import http.server, sys
+import http.server, json, sys
 
 log, portfile = sys.argv[1:3]
 
@@ -131,8 +131,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
 	def do_POST(self):
 		n = int(self.headers.get("Content-Length", 0))
 		body = self.rfile.read(n)
-		with open(log, "ab") as f:
-			f.write(body + b"\n")
+		if self.path == "/hook":
+			with open(log, "ab") as f:
+				f.write(body + b"\n")
+		else:
+			with open(log + ".filtered", "a") as f:
+				print(self.path, json.loads(body)["to"], file=f)
 		self.send_response(200)
 		self.end_headers()
 
@@ -154,8 +158,17 @@ PORT1=$(cat "$DIR/port1")
 PORT2=$(cat "$DIR/port2")
 HOOK1="http://127.0.0.1:$PORT1/hook"
 HOOK2="http://127.0.0.1:$PORT2/hook"
-printf '{"webhooks":["%s","%s"]}\n' "$HOOK1" "$HOOK2" \
-    >"$HOME/.config/amux/settings.json"
+cat >"$HOME/.config/amux/settings.json" <<EOF
+{"webhooks":[
+  "$HOOK1", {"url":"$HOOK2"},
+  {"url":"$HOOK1/todo","projects":["other","proj"],"kinds":["todo"],"events":["waiting"]},
+  {"url":"$HOOK1/pr","kinds":["pr"],"events":["fix_waiting"]},
+  {"url":"$HOOK1/other","projects":["other"]},
+  {"url":"$HOOK1/issue","kinds":["issue"]},
+  {"url":"$HOOK1/empty","events":[]}
+]}
+EOF
+: >"$LOG1.filtered"
 
 cards()
 {
@@ -247,6 +260,11 @@ wait_for '[ "$(count "$LOG1" session replied)" -eq 1 ] &&
     [ "$(count "$LOG2" session replied)" -eq 1 ]' \
     "replied was not sent to both hooks"
 
+# An invalid edit must not replace the active routes.
+printf '%s\n' '{"webhooks":[{"url":"http://localhost","events":false}]}' \
+    >"$HOME/.config/amux/settings.json"
+$INNER reload-settings || fail "reload-settings failed"
+
 # One hook stops answering. The other still gets the next change, and the
 # server stays up.
 kill "$RECV2" 2>/dev/null
@@ -275,5 +293,12 @@ cards "$(gh 10 "Old pr" fix_waiting)"
 sleep 0.3
 [ "$(count "$LOG1" card fix_waiting)" -eq 1 ] ||
 	fail "a state that did not change was sent again"
+
+wait_for 'grep -q "^/hook/pr fix_waiting$" "$LOG1.filtered"' \
+    "filtered PR notification missing"
+[ "$(sort "$LOG1.filtered")" = "/hook/pr fix_waiting
+/hook/todo waiting
+/hook/todo waiting" ] ||
+    fail "unexpected filtered deliveries: $(cat "$LOG1.filtered")"
 
 exit 0

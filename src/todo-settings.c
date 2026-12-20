@@ -453,6 +453,131 @@ todo_settings_locale_language(void)
 }
 
 static void
+todo_webhook_filter_free(char **filter)
+{
+	u_int	i;
+
+	if (filter == NULL)
+		return;
+	for (i = 0; filter[i] != NULL; i++)
+		free(filter[i]);
+	free(filter);
+}
+
+static void
+todo_webhooks_free(struct todo_webhook *hooks, u_int count)
+{
+	u_int	i;
+
+	for (i = 0; i < count; i++) {
+		free(hooks[i].url);
+		todo_webhook_filter_free(hooks[i].projects);
+		todo_webhook_filter_free(hooks[i].kinds);
+		todo_webhook_filter_free(hooks[i].events);
+	}
+	free(hooks);
+}
+
+static int
+todo_webhook_filter(struct json_node *node, char ***filter,
+    const char *const *choices, u_int nchoices)
+{
+	struct json_node	*array, *item;
+	const char		*value;
+	char			*text;
+	u_int			 i, n = 0;
+
+	if (json_get_array(node, &array) != 0)
+		return (-1);
+	/* NULL means unrestricted; an empty list matches nothing. */
+	*filter = xcalloc(1, sizeof **filter);
+	for (item = json_array_first(array); item != NULL;
+	    item = json_array_next(item)) {
+		if (json_get_string(item, &value) != 0 || *value == '\0')
+			return (-1);
+		text = json_decode_string(value);
+		if (choices != NULL) {
+			for (i = 0; i < nchoices; i++) {
+				if (strcmp(text, choices[i]) == 0)
+					break;
+			}
+			if (i == nchoices) {
+				free(text);
+				return (-1);
+			}
+		}
+		*filter = xreallocarray(*filter, n + 2, sizeof **filter);
+		(*filter)[n++] = text;
+		(*filter)[n] = NULL;
+	}
+	return (0);
+}
+
+static int
+todo_webhook_parse(struct json_node *node, struct todo_webhook *hook)
+{
+	static const char *const events[] = {
+		"waiting", "replied", "review_waiting", "fix_waiting"
+	};
+	struct json_node	*object, *field;
+	const char		*key, *value;
+	int			 result;
+
+	if (json_get_string(node, &value) != 0) {
+		if (json_get_object(node, &object) != 0 ||
+		    json_find_string(object, "url", &value, NULL) != 0)
+			return (-1);
+		for (field = json_object_first(object); field != NULL;
+		    field = json_object_next(field)) {
+			key = json_get_key(field);
+			if (strcmp(key, "url") == 0)
+				continue;
+			if (strcmp(key, "projects") == 0)
+				result = todo_webhook_filter(field,
+				    &hook->projects, NULL, 0);
+			else if (strcmp(key, "kinds") == 0)
+				result = todo_webhook_filter(field,
+				    &hook->kinds, todo_card_kind_names,
+				    nitems(todo_card_kind_names));
+			else if (strcmp(key, "events") == 0)
+				result = todo_webhook_filter(field,
+				    &hook->events, events, nitems(events));
+			else
+				return (-1);
+			if (result != 0)
+				return (-1);
+		}
+	}
+	hook->url = json_decode_string(value);
+	if ((strncmp(hook->url, "http://", 7) != 0 || !hook->url[7]) &&
+	    (strncmp(hook->url, "https://", 8) != 0 || !hook->url[8]))
+		return (-1);
+	return (0);
+}
+
+static int
+todo_webhooks_parse(struct json_node *root, struct todo_webhook **hooks,
+    u_int *count)
+{
+	struct json_node	*node, *array, *item;
+	struct todo_webhook	*hook;
+
+	if ((node = json_find(root, "webhooks")) == NULL)
+		return (0);
+	if (json_get_array(node, &array) != 0)
+		return (-1);
+	for (item = json_array_first(array); item != NULL;
+	    item = json_array_next(item)) {
+		*hooks = xreallocarray(*hooks, *count + 1, sizeof **hooks);
+		hook = &(*hooks)[(*count)++];
+		memset(hook, 0, sizeof *hook);
+		if (todo_webhook_parse(item, hook) != 0)
+			return (-1);
+	}
+	return (0);
+}
+
+static void
 todo_settings_defaults(void)
 {
 	u_int	i, j;
@@ -489,9 +614,7 @@ todo_settings_defaults(void)
 	free(todo_settings.snippets);
 	todo_settings.snippets = NULL;
 	todo_settings.nsnippets = 0;
-	for (i = 0; i < todo_settings.nwebhooks; i++)
-		free(todo_settings.webhooks[i]);
-	free(todo_settings.webhooks);
+	todo_webhooks_free(todo_settings.webhooks, todo_settings.nwebhooks);
 	todo_settings.webhooks = NULL;
 	todo_settings.nwebhooks = 0;
 	for (i = 0; i < todo_settings.nstarted_by_colours; i++) {
@@ -516,14 +639,14 @@ todo_settings_defaults(void)
 static void
 todo_settings_parse(struct json_node *root)
 {
-	struct json_node	*keys, *snippets, *webhooks, *colours, *member;
+	struct json_node	*keys, *snippets, *colours, *member;
 	struct json_node	*models, *node;
 	struct todo_model	*entry;
 	struct todo_started_colour *started;
 	enum todo_agent		 agent;
 	const char		*value, *id, *shown;
 	key_code		 key;
-	char			*copy, *cp, *text, *decoded, *name, *desc, *url;
+	char			*copy, *cp, *text, *decoded, *name, *desc;
 	char			*model, *effort, *colour;
 	int64_t			 width, number, title_lines;
 	int			 agent_set, parsed;
@@ -645,24 +768,6 @@ todo_settings_parse(struct json_node *root)
 			}
 			todo_settings_add_snippet(text, agent_set, agent,
 			    model, effort);
-		}
-	}
-	if (json_find_array(root, "webhooks", &webhooks, NULL) == 0) {
-		for (member = json_array_first(webhooks); member != NULL;
-		    member = json_array_next(member)) {
-			if (json_get_string(member, &value) != 0)
-				continue;
-			url = json_decode_string(value);
-			if (strncmp(url, "http://", 7) != 0 &&
-			    strncmp(url, "https://", 8) != 0) {
-				free(url);
-				continue;
-			}
-			todo_settings.webhooks = xreallocarray(
-			    todo_settings.webhooks,
-			    todo_settings.nwebhooks + 1,
-			    sizeof *todo_settings.webhooks);
-			todo_settings.webhooks[todo_settings.nwebhooks++] = url;
 		}
 	}
 	if (json_find_object(root, "started_by_colors", &colours, NULL) == 0) {
@@ -1092,6 +1197,8 @@ todo_reload_settings(struct client *c)
 {
 	static int		 loaded;
 	struct json_node	*root = NULL, *object;
+	struct todo_webhook	*hooks = NULL;
+	u_int			 nhooks = 0;
 	char			*input;
 	int			 missing, broken;
 	time_t			 now;
@@ -1107,12 +1214,14 @@ todo_reload_settings(struct client *c)
 		free(input);
 	}
 	/*
-	 * A file that is there but not an object keeps what is in use, or the
-	 * defaults when nothing has been loaded yet.
+	 * Invalid settings keep what is in use, or the defaults when nothing
+	 * has been loaded yet.
 	 */
 	broken = !missing &&
-	    (root == NULL || json_get_object(root, &object) != 0);
+	    (root == NULL || json_get_object(root, &object) != 0 ||
+	    todo_webhooks_parse(root, &hooks, &nhooks) != 0);
 	if (broken && root != NULL) {
+		todo_webhooks_free(hooks, nhooks);
 		json_destroy_node(root);
 		root = NULL;
 	}
@@ -1126,6 +1235,8 @@ todo_reload_settings(struct client *c)
 	todo_settings_defaults();
 	todo_theme_defaults();
 	if (root != NULL) {
+		todo_settings.webhooks = hooks;
+		todo_settings.nwebhooks = nhooks;
 		todo_settings_parse(root);
 		json_destroy_node(root);
 	}

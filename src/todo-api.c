@@ -11,10 +11,8 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
-#include <sys/wait.h>
 
 #include <dirent.h>
-#include <errno.h>
 #include <event.h>
 #include <limits.h>
 #include <signal.h>
@@ -56,7 +54,7 @@ static void
 todo_api_add_session(struct evbuffer *evb, struct winlink *wl,
     struct window_pane *wp);
 static void
-todo_webhook_head(struct evbuffer *, int64_t);
+todo_webhook_head(struct evbuffer *, struct todo_project *);
 static void
 todo_webhook_tail(struct evbuffer *, const char *, const char *);
 static void printflike(2, 3) todo_api_add_text(struct evbuffer *, const char *,
@@ -141,63 +139,100 @@ todo_api_add_project(struct evbuffer *evb, struct todo_project *p, int full)
 	evbuffer_add(evb, "}", 1);
 }
 
-/*
- * POST a state change to every webhook. Each URL gets its own child that
- * forks once more and leaves; only the child is reaped, so a URL that hangs
- * cannot hold up the others or the server.
- */
-void
-todo_webhook_send(struct evbuffer *evb)
+static int
+todo_webhook_matches(char **filter, const char *value)
 {
-	char	*json;
-	size_t	 len;
-	pid_t	 pid, child;
-	u_int	 i;
+	if (filter == NULL)
+		return (1);
+	if (value == NULL)
+		return (0);
+	for (; *filter != NULL; filter++) {
+		if (strcmp(*filter, value) == 0)
+			return (1);
+	}
+	return (0);
+}
 
-	if (todo_settings.nwebhooks == 0)
-		return;
-	len = EVBUFFER_LENGTH(evb);
-	json = xmalloc(len + 1);
-	memcpy(json, EVBUFFER_DATA(evb), len);
-	json[len] = '\0';
-	for (i = 0; i < todo_settings.nwebhooks; i++) {
-		switch (pid = fork()) {
-		case -1:
-			continue;
-		case 0:
-			switch (child = fork()) {
-			case -1:
-				break;
-			case 0:
-				closefrom(STDERR_FILENO + 1);
-				execlp("curl", "curl", "-sS", "-m", "5", "-X",
-				    "POST", "-H",
-				    "Content-Type: application/json",
-				    "--data-binary", json, "--url",
-				    todo_settings.webhooks[i], "-o", "/dev/null",
-				    (char *)NULL);
-				break;
-			}
+struct todo_webhook_batch {
+	char	 *json;
+	char	**urls;
+	u_int	  count;
+};
+
+static void
+todo_webhook_free(struct todo_webhook_batch *batch)
+{
+	u_int	i;
+
+	for (i = 0; i < batch->count; i++)
+		free(batch->urls[i]);
+	free(batch->urls);
+	free(batch->json);
+	free(batch);
+}
+
+static void
+todo_webhook_dispatch(__unused int fd, __unused short events, void *data)
+{
+	struct todo_webhook_batch	*batch = data;
+	u_int				 i;
+
+	if (fork() == 0) {
+		signal(SIGCHLD, SIG_DFL);
+		closefrom(STDERR_FILENO + 1);
+		for (i = 0; i < batch->count; i++) {
+			if (i + 1 < batch->count && fork() != 0)
+				continue;
+			execlp("curl", "curl", "-sS", "-m", "5", "-X", "POST",
+			    "-H", "Content-Type: application/json",
+			    "--data-binary", batch->json, "--url",
+			    batch->urls[i], "-o", "/dev/null", (char *)NULL);
 			_exit(1);
 		}
-		while (waitpid(pid, NULL, 0) == -1 && errno == EINTR)
-			;
+		_exit(0);
 	}
-	free(json);
+	todo_webhook_free(batch);
+}
+
+static void
+todo_webhook_send(struct evbuffer *evb, struct todo_project *p,
+    const char *kind, const char *to)
+{
+	struct todo_webhook_batch	*batch = NULL;
+	struct todo_webhook		*hook;
+	const char			*project = p == NULL ? NULL : p->name;
+	u_int				 i;
+
+	for (i = 0; i < todo_settings.nwebhooks; i++) {
+		hook = &todo_settings.webhooks[i];
+		if (!todo_webhook_matches(hook->projects, project) ||
+		    !todo_webhook_matches(hook->kinds, kind) ||
+		    !todo_webhook_matches(hook->events, to))
+			continue;
+		if (batch == NULL) {
+			batch = xcalloc(1, sizeof *batch);
+			batch->urls = xcalloc(todo_settings.nwebhooks,
+			    sizeof *batch->urls);
+			batch->json = xstrndup((char *)EVBUFFER_DATA(evb),
+			    EVBUFFER_LENGTH(evb));
+		}
+		batch->urls[batch->count++] = xstrdup(hook->url);
+	}
+	if (batch != NULL && event_once(-1, EV_TIMEOUT, todo_webhook_dispatch,
+	    batch, NULL) == -1)
+		todo_webhook_free(batch);
 }
 
 /* The fields every webhook carries up to the target object. */
 static void
-todo_webhook_head(struct evbuffer *evb, int64_t project_id)
+todo_webhook_head(struct evbuffer *evb, struct todo_project *p)
 {
-	struct todo_project	*p;
-
 	evbuffer_add(evb, "{\"event\":\"state_changed\","
 	    "\"server_socket\":", 41);
 	api_string(evb, socket_path);
 	evbuffer_add_printf(evb, ",\"at\":%lld,\"project\":",
 	    (long long)time(NULL));
-	if ((p = todo_find_project(project_id)) != NULL && p->name != NULL)
+	if (p != NULL && p->name != NULL)
 		todo_api_add_project(evb, p, 0);
 	else
 		evbuffer_add(evb, "null", 4);
@@ -228,7 +263,8 @@ todo_webhook_ai_state(struct session *s, struct window *w, const char *from,
 	int64_t			 project_id = 0;
 	u_int			 column;
 
-	if (w == NULL || !todo_window_card(w, &card))
+	if (todo_settings.nwebhooks == 0 || w == NULL ||
+	    !todo_window_card(w, &card))
 		return;
 	if (options_get_only(w->options, "@card_project") != NULL) {
 		value = options_get_string(w->options, "@card_project");
@@ -250,7 +286,7 @@ todo_webhook_ai_state(struct session *s, struct window *w, const char *from,
 
 	if ((evb = evbuffer_new()) == NULL)
 		return;
-	todo_webhook_head(evb, project_id);
+	todo_webhook_head(evb, p);
 	evbuffer_add_printf(evb, "{\"type\":\"session\",\"id\":\"@%u\","
 	    "\"about\":{\"kind\":\"%s\",", w->id,
 	    todo_card_kind_names[card.kind]);
@@ -264,7 +300,7 @@ todo_webhook_ai_state(struct session *s, struct window *w, const char *from,
 	api_string(evb, title);
 	evbuffer_add(evb, "}}", 2);
 	todo_webhook_tail(evb, from, to);
-	todo_webhook_send(evb);
+	todo_webhook_send(evb, p, todo_card_kind_names[card.kind], to);
 	evbuffer_free(evb);
 }
 
@@ -273,17 +309,19 @@ void
 todo_webhook_card_state(int64_t project_id, int64_t number, const char *title,
     const char *from, const char *to)
 {
-	struct evbuffer	*evb;
+	struct evbuffer		*evb;
+	struct todo_project	*p;
 
-	if ((evb = evbuffer_new()) == NULL)
+	if (todo_settings.nwebhooks == 0 || (evb = evbuffer_new()) == NULL)
 		return;
-	todo_webhook_head(evb, project_id);
+	p = todo_find_project(project_id);
+	todo_webhook_head(evb, p);
 	evbuffer_add_printf(evb, "{\"type\":\"card\",\"kind\":\"pr\","
 	    "\"number\":%lld,\"title\":", (long long)number);
 	api_string(evb, title);
 	evbuffer_add(evb, "}", 1);
 	todo_webhook_tail(evb, from, to);
-	todo_webhook_send(evb);
+	todo_webhook_send(evb, p, todo_card_kind_names[TODO_CARD_PR], to);
 	evbuffer_free(evb);
 }
 

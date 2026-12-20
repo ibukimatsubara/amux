@@ -99,6 +99,14 @@ write '{"keys":{"add":"F8"}}'
 wait_for 'bound F8' "the fixed file was not read"
 warned && fail "the warning stayed after the file was fixed"
 
+for hooks in '{}' '[{"url":"https://example.org","events":"waiting"}]' \
+    '[{"projects":["proj"]}]' '[{"url":"https://example.org","kinds":[1]}]'; do
+	write "{\"webhooks\":$hooks}"
+	$TMUX reload-settings || fail "reload-settings failed"
+	warned || fail "no warning for $hooks"
+	bound F8 || fail "invalid webhooks lost F8"
+done
+
 # reload-settings on a broken file keeps the settings too.
 write '[1,'
 wait_for warned "no warning for the second broken file"

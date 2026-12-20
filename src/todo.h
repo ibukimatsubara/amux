@@ -503,6 +503,13 @@ struct todo_started_colour {
 	char		*colour;
 };
 
+struct todo_webhook {
+	char		*url;
+	char		**projects;
+	char		**kinds;
+	char		**events;
+};
+
 /* TODO settings from settings.json. */
 struct todo_settings {
 	key_code	keys[TODO_ACTION_COUNT][TODO_KEYS_MAX];
@@ -519,7 +526,7 @@ struct todo_settings {
 	u_int		done_limit;	/* 0: show every done TODO */
 	struct todo_snippet *snippets;	/* what Enter can send to a card */
 	u_int		nsnippets;
-	char		**webhooks;	/* where a state change is POSTed */
+	struct todo_webhook *webhooks;	/* where a state change is POSTed */
 	u_int		nwebhooks;
 	struct todo_started_colour *started_by_colours;	/* by name */
 	u_int		nstarted_by_colours;
@@ -810,8 +817,6 @@ int	todo_card_enter_conversation(struct client *);
 void	todo_snippet_dialog(struct client *);
 
 struct window_pane *todo_api_card_pane(struct window *);
-
-void	todo_webhook_send(struct evbuffer *);
 
 void	todo_webhook_ai_state(struct session *, struct window *,
 	    const char *, const char *);
