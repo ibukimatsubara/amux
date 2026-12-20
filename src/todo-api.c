@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #ifdef __APPLE__
@@ -1087,6 +1088,212 @@ todo_api_session_show(struct cmdq_item *item, struct api_call *call)
 		todo_api_add_session(call->json, wl, wp);
 }
 
+struct todo_pending_start {
+	TAILQ_ENTRY(todo_pending_start) entry;
+	struct event		 timer;
+	char			 id[32];
+	char			 at[21];
+	int64_t			 project_id;
+	char			 *project;
+	struct todo_card	 card;
+	enum todo_agent		 agent;
+	char			 *model, *by, *message;
+};
+static TAILQ_HEAD(, todo_pending_start) todo_pending =
+    TAILQ_HEAD_INITIALIZER(todo_pending);
+
+static time_t
+todo_api_parse_at(const char *at)
+{
+	struct tm	 tm = { 0 };
+	char		 check[32];
+	const char	*zone;
+	time_t		 when;
+	int		 h, m, offset = 0;
+	size_t		 len;
+
+	if (strlen(at) < 17 || sscanf(at, "%4d-%2d-%2dT%2d:%2d",
+	    &tm.tm_year, &tm.tm_mon, &tm.tm_mday, &tm.tm_hour,
+	    &tm.tm_min) != 5)
+		return (-1);
+	tm.tm_year -= 1900;
+	tm.tm_mon--;
+	len = 16;
+	if (at[len] == ':') {
+		if (sscanf(at + len, ":%2d", &tm.tm_sec) != 1)
+			return (-1);
+		len += 3;
+	}
+	when = timegm(&tm);
+	if (when == -1 || strftime(check, sizeof check,
+	    len == 16 ? "%Y-%m-%dT%H:%M" : "%Y-%m-%dT%H:%M:%S", &tm) != len ||
+	    strncmp(check, at, len) != 0)
+		return (-1);
+	zone = at + len;
+	if (strcmp(zone, "Z") != 0) {
+		if ((*zone != '+' && *zone != '-') ||
+		    sscanf(zone + 1, "%2d:%2d", &h, &m) != 2 ||
+		    h < 0 || h > 23 || m < 0 || m > 59)
+			return (-1);
+		xsnprintf(check, sizeof check, "%02d:%02d", h, m);
+		if (strcmp(check, zone + 1) != 0)
+			return (-1);
+		offset = (h * 60 + m) * 60;
+		if (*zone == '-')
+			offset = -offset;
+	}
+	return (when - offset);
+}
+
+static int
+todo_api_start_time(const char *delay, const char *at, struct timeval *wait,
+    char *stamp, size_t size)
+{
+	struct timeval	 now, due = { 0 };
+	struct tm	 tm;
+	char		*end;
+	long long	 n;
+	int		 unit;
+
+	gettimeofday(&now, NULL);
+	if (delay != NULL) {
+		if (at != NULL || *delay < '0' || *delay > '9')
+			return (-1);
+		n = strtoll(delay, &end, 10);
+		if (strcmp(end, "s") == 0)
+			unit = 1;
+		else if (strcmp(end, "m") == 0)
+			unit = 60;
+		else if (strcmp(end, "h") == 0)
+			unit = 3600;
+		else
+			return (-1);
+		if (n < 1 || n > INT_MAX / unit)
+			return (-1);
+		due = now;
+		due.tv_sec += n * unit;
+	} else
+		due.tv_sec = todo_api_parse_at(at);
+	if (!timercmp(&due, &now, >) || gmtime_r(&due.tv_sec, &tm) == NULL ||
+	    strftime(stamp, size, "%Y-%m-%dT%H:%M:%SZ", &tm) != 20)
+		return (-1);
+	timersub(&due, &now, wait);
+	return (0);
+}
+
+static const char *
+todo_api_card_error(int64_t project_id, struct todo_card card)
+{
+	if (card.kind == TODO_CARD_TODO) {
+		if (todo_todo_title(project_id, card.id) == NULL)
+			return ("todo_not_found");
+	} else if (!github_card_exists_project(project_id,
+	    card.kind == TODO_CARD_PR, card.id))
+		return (card.kind == TODO_CARD_PR ? "pr_not_found" :
+		    "issue_not_found");
+	return (NULL);
+}
+
+static struct winlink *
+todo_api_launch(struct session *s, struct todo_card *card, enum todo_agent agent,
+    const char *message, const char *model, const char *by)
+{
+	struct winlink	*wl;
+	struct options	*oo;
+
+	wl = todo_spawn_card_common(s, NULL, NULL, card, 0, agent,
+	    message, model, NULL, NULL,
+	    TODO_SPAWN_DETACHED|TODO_SPAWN_DSH_ROUTE, by);
+	if (wl == NULL)
+		return (NULL);
+	/* Show it working now; the agent reports its own state from here. */
+	oo = wl->window->options;
+	options_set_string(oo, "@ai_state", 0, "working");
+	window_ai_state_changed(oo, s, wl->window, NULL, "working", 1);
+	return (wl);
+}
+
+static void
+todo_api_free_pending(struct todo_pending_start *start)
+{
+	free(start->project);
+	free(start->model);
+	free(start->by);
+	free(start->message);
+	free(start);
+}
+
+static void
+todo_api_start_timer(__unused int fd, __unused short events, void *data)
+{
+	struct todo_pending_start	*start = data;
+	struct session			*s;
+
+	TAILQ_REMOVE(&todo_pending, start, entry);
+	s = todo_project_session(start->project_id);
+	if (s == NULL || todo_find_project(start->project_id) == NULL ||
+	    todo_api_card_error(start->project_id, start->card) != NULL ||
+	    todo_api_launch(s, &start->card, start->agent, start->message,
+	    start->model, start->by) == NULL)
+		log_debug("scheduled start %s failed", start->id);
+	todo_api_free_pending(start);
+}
+
+static void
+todo_api_add_pending(struct api_call *call, struct todo_pending_start *start)
+{
+	struct evbuffer	*json = call->json;
+	const char	*kind = todo_card_kind_names[start->card.kind];
+	const char	*agent = todo_agent_names[start->agent];
+
+	evbuffer_add_printf(json, "{\"id\":\"%s\",\"at\":\"%s\",\"project\":",
+	    start->id, start->at);
+	api_string(json, start->project);
+	evbuffer_add_printf(json, ",\"about\":\"%s:%lld\",\"agent\":", kind,
+	    (long long)start->card.id);
+	api_string(json, agent);
+	evbuffer_add(json, ",\"model\":", 9);
+	api_string(json, start->model);
+	evbuffer_add(json, ",\"by\":", 6);
+	api_string(json, start->by);
+	evbuffer_add(json, "}", 1);
+	todo_api_add_text(call->text, "%s\t%s\t%s\t%s:%lld\t%s\t%s\t%s",
+	    start->id, start->at, start->project, kind, (long long)start->card.id,
+	    agent, start->model == NULL ? "-" : start->model, start->by);
+}
+
+void
+todo_api_session_pending(__unused struct cmdq_item *item, struct api_call *call)
+{
+	struct todo_pending_start	*start;
+
+	evbuffer_add(call->json, "{\"items\":[", 10);
+	TAILQ_FOREACH(start, &todo_pending, entry) {
+		if (start != TAILQ_FIRST(&todo_pending))
+			evbuffer_add(call->json, ",", 1);
+		todo_api_add_pending(call, start);
+	}
+	evbuffer_add(call->json, "],\"next_cursor\":null}", 21);
+}
+
+void
+todo_api_session_cancel(struct cmdq_item *item, struct api_call *call)
+{
+	struct todo_pending_start	*start;
+	const char			*id = api_get(call, "ID");
+
+	TAILQ_FOREACH(start, &todo_pending, entry) {
+		if (strcmp(start->id, id) != 0)
+			continue;
+		evtimer_del(&start->timer);
+		TAILQ_REMOVE(&todo_pending, start, entry);
+		todo_api_add_pending(call, start);
+		todo_api_free_pending(start);
+		return;
+	}
+	api_error(item, call, "session_not_found", "no scheduled start: %s", id);
+}
+
 /* Start an agent on a card in the background, like a schedule does. */
 void
 todo_api_session_start(struct cmdq_item *item, struct api_call *call)
@@ -1095,7 +1302,11 @@ todo_api_session_start(struct cmdq_item *item, struct api_call *call)
 	struct session		*s;
 	struct winlink		*wl;
 	struct todo_card	 card;
-	struct options		*oo;
+	struct todo_pending_start *start;
+	struct timeval		 wait;
+	const char		*delay = api_get(call, "--delay");
+	const char		*at = api_get(call, "--at");
+	static unsigned long long next_id;
 	struct client		*c = cmdq_get_client(item);
 	struct environ_entry	*ee;
 	struct window_pane	*wp;
@@ -1159,14 +1370,7 @@ todo_api_session_start(struct cmdq_item *item, struct api_call *call)
 		    "project %s has no session", p->name);
 		return;
 	}
-	error = NULL;
-	if (card.kind == TODO_CARD_TODO) {
-		if (todo_todo_title(p->project_id, card.id) == NULL)
-			error = "todo_not_found";
-	} else if (!github_card_exists_project(p->project_id,
-	    card.kind == TODO_CARD_PR, card.id))
-		error = card.kind == TODO_CARD_PR ? "pr_not_found" :
-		    "issue_not_found";
+	error = todo_api_card_error(p->project_id, card);
 	if (error != NULL) {
 		api_error(item, call, error, "no %s in %s", about, p->name);
 		return;
@@ -1200,18 +1404,43 @@ todo_api_session_start(struct cmdq_item *item, struct api_call *call)
 		if (by == NULL)
 			by = "CLI";
 	}
-	wl = todo_spawn_card_common(s, NULL, NULL, &card, 0, agent,
-	    call->input, model, NULL, NULL,
-	    TODO_SPAWN_DETACHED|TODO_SPAWN_DSH_ROUTE, by);
+	if (delay != NULL || at != NULL) {
+		start = xcalloc(1, sizeof *start);
+		if (todo_api_start_time(delay, at, &wait, start->at,
+		    sizeof start->at) != 0) {
+			free(start);
+			free(card_by);
+			api_error(item, call, "invalid_argument",
+			    "use either --delay (like 30s) or a future --at "
+			    "(YYYY-MM-DDTHH:MM[:SS] with Z or +/-HH:MM)");
+			return;
+		}
+		xsnprintf(start->id, sizeof start->id, "%llu", ++next_id);
+		start->project_id = p->project_id;
+		start->project = xstrdup(p->name);
+		start->card = card;
+		start->agent = agent;
+		start->model = model == NULL ? NULL : xstrdup(model);
+		start->by = xstrdup(by);
+		start->message = xstrdup(call->input);
+		free(card_by);
+		evtimer_set(&start->timer, todo_api_start_timer, start);
+		if (evtimer_add(&start->timer, &wait) != 0) {
+			todo_api_free_pending(start);
+			api_error(item, call, "unexpected", "could not schedule %s",
+			    about);
+			return;
+		}
+		TAILQ_INSERT_TAIL(&todo_pending, start, entry);
+		todo_api_add_pending(call, start);
+		return;
+	}
+	wl = todo_api_launch(s, &card, agent, call->input, model, by);
 	free(card_by);
 	if (wl == NULL) {
 		api_error(item, call, "unexpected", "could not start %s", about);
 		return;
 	}
-	/* Show it working now; the agent reports its own state from here. */
-	oo = wl->window->options;
-	options_set_string(oo, "@ai_state", 0, "working");
-	window_ai_state_changed(oo, s, wl->window, NULL, "working", 1);
 	todo_api_add_session(call->json, wl, NULL);
 	todo_api_add_text(call->text, "@%u", wl->window->id);
 }
