@@ -3538,6 +3538,7 @@ cmd_todo_exec(struct cmd *self, struct cmdq_item *item)
 void
 todo_stop(void)
 {
+	todo_pending_flush();
 	if (todo_helper_pid != -1)
 		kill(todo_helper_pid, SIGTERM);
 }
@@ -3554,6 +3555,7 @@ todo_start(void)
 	evtimer_set(&todo_close_finished_timer, todo_close_finished_callback,
 	    NULL);
 	todo_reload_settings(NULL);
+	todo_pending_restore();
 	todo_settings_watch_start();
 	todo_retry_callback(-1, 0, NULL);
 	events_add_sink("client-session-changed", todo_session_changed, NULL);

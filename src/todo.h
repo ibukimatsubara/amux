@@ -755,6 +755,9 @@ const char *todo_colour(enum todo_colour_role);
 const char *todo_started_by_custom(const char *);
 
 void	todo_make_dir(const char *);
+int	todo_write_private_file(const char *, const char *);
+void	todo_pending_restore(void);
+void	todo_pending_flush(void);
 
 char	*todo_json_escape(const char *);
 
