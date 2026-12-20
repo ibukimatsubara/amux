@@ -142,7 +142,7 @@ for want in "session start" "session send" "session stop" "project list" \
 done
 $AMUX has-session 2>/dev/null && fail "help started a server"
 $AMUX help --json | check 'd["api_version"] == 1 and
-    {"session start", "session send", "session stop", "session list",
+    {"session start", "session pending", "session cancel", "session send", "session stop", "session list",
      "session show", "project list", "project add", "todo list", "todo show",
      "issue list", "issue show", "pr list", "pr show", "schedule list",
      "schedule show", "schedule create", "schedule edit", "schedule enable",
@@ -532,12 +532,12 @@ assert set(r) == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}, r
 assert r[1]["result"]["serverInfo"]["name"] == "amux"
 tools = {t["name"]: t for t in r[2]["result"]["tools"]}
 assert {"session_start", "session_send", "session_stop", "project_list",
-        "schedule_edit", "todo_list"} <= set(tools)
+        "schedule_edit", "todo_list", "session_pending", "session_cancel"} <= set(tools)
 assert "message" in tools["session_start"]["inputSchema"]["properties"]
 assert "message" in tools["session_start"]["inputSchema"]["required"]
 assert "by" in tools["session_start"]["inputSchema"]["properties"]
 assert "by" not in tools["session_start"]["inputSchema"]["required"]
-for name in ("agent", "model"):
+for name in ("agent", "model", "delay", "at"):
     assert name in tools["session_start"]["inputSchema"]["properties"], name
     assert name not in tools["session_start"]["inputSchema"]["required"], name
 out = json.loads(r[3]["result"]["content"][0]["text"])
@@ -572,6 +572,78 @@ started "$HOME/codex-args-" "from mcp" 'a[a.index("-m") + 1] == "gpt-test"' ||
 	fail "session_start over MCP did not give Codex the model"
 started "$HOME/codex-args-" "never from mcp" True &&
 	fail "a refused session_start over MCP started Codex"
+
+bad_start --delay 0s
+bad_start --delay -1m
+bad_start --delay 30min
+bad_start --delay 999999999999999999999h
+bad_start --at 2000-01-01T00:00Z
+bad_start --at 2099-02-29T16:00+09:00
+bad_start --at 2099-01-01T16:00+25:00
+bad_start --delay 30m --at 2099-01-01T16:00+09:00
+
+env -u AMUX -u TMUX python3 - "$HOME" $AMUX <<'EOF' || fail "scheduled session start"
+import datetime, json, pathlib, subprocess, sys, time
+home, *cmd = sys.argv[1:]
+
+def cli(*args, message=""):
+    return json.loads(subprocess.check_output(cmd + ["session", *args, "--json"],
+                                              input=message, text=True))
+
+def mcp(action, error=False, **args):
+    requests = [{"id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": {"name": "scheduler", "version": "1"}}},
+        {"method": "notifications/initialized"},
+        {"id": 2, "method": "tools/call", "params": {
+            "name": "session_" + action, "arguments": args}}]
+    data = "".join(json.dumps(dict(r, jsonrpc="2.0")) + "\n" for r in requests)
+    out = subprocess.check_output(cmd + ["mcp"], input=data, text=True)
+    result = json.loads(out.splitlines()[-1])["result"]
+    assert bool(result.get("isError")) == error, result
+    if not error:
+        return json.loads(result["content"][0]["text"])
+
+def starts(message):
+    return [p.read_text().splitlines() for p in pathlib.Path(home).glob("codex-args-*")
+            if message in p.read_text().splitlines()]
+
+args = dict(project="proj", about="issue:7", agent="codex", model="gpt-test")
+later = cli("start", "--project", "proj", "--about", "issue:7", "--delay", "30m",
+            "--message-stdin", message="later")
+assert later["id"] in [r["id"] for r in mcp("pending")["items"]]
+mcp("cancel", id=later["id"])
+for invalid in ({"delay": None}, {"at": False}, {"delay": "bad"}):
+    mcp("start", error=True, **args, **invalid, message="invalid reservation")
+at = "2099-12-20T16:00+09:00"
+future = mcp("start", **args, at=at, message="future")
+assert datetime.datetime.fromisoformat(future["at"].replace("Z", "+00:00")) == datetime.datetime.fromisoformat(at)
+cli("cancel", future["id"])
+cancelled = mcp("start", **args, delay="1s", message="cancelled")
+cli("cancel", cancelled["id"])
+mcp("cancel", error=True, id=cancelled["id"])
+now = time.monotonic()
+one = cli("start", "--project", "proj", "--about", "issue:7", "--agent", "codex",
+          "--model", "gpt-test", "--by", "scheduled-bot", "--delay", "2s",
+          "--message-stdin", message="scheduled once")
+due = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=4)
+two = mcp("start", **args, at=due.isoformat(timespec="seconds"), message="scheduled twice")
+assert {r["id"] for r in cli("pending")["items"]} == {one["id"], two["id"]}
+assert not starts("scheduled once") and not starts("scheduled twice")
+time.sleep(max(0, 1.5 - (time.monotonic() - now)))
+assert not starts("scheduled once")
+time.sleep(3.5)
+assert not cli("pending")["items"]
+for msg in ("invalid reservation", "cancelled", "future"):
+    assert not starts(msg), msg
+for msg in ("scheduled once", "scheduled twice"):
+    argv, = starts(msg)
+    assert argv[argv.index("-m") + 1] == "gpt-test", argv
+by = subprocess.check_output(cmd + ["list-windows", "-t", "proj", "-F", "#{@started_by}"],
+                             text=True).splitlines()
+assert by.count("scheduled-bot") == by.count("scheduler") == 1, by
+mcp("cancel", error=True, id=one["id"])
+EOF
 
 # --- every agent picks its model per conversation, through CLI and MCP ---
 
