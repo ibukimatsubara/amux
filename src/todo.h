@@ -349,6 +349,7 @@ struct todo_conversation {
 	enum todo_card_kind	 kind;
 	int64_t			 number;
 	enum todo_agent		 agent;
+	char			*model;		/* NULL when none was set */
 	char			*session_id;
 	char			*title;		/* NULL until the first prompt */
 	char			*started_by;	/* NULL when no one was named */
@@ -450,6 +451,11 @@ const char *todo_agent_model_name(enum todo_agent, const char *);
 char	*todo_agent_resolve(const char *, const char *, enum todo_agent *,
 	    const char **);
 
+char	*todo_dsh_tui_route(const char *, char **, char **);
+
+/* The model settings.json gives the agent, or NULL for another or none. */
+const char *todo_agent_default_model(enum todo_agent);
+
 /* The effort levels for the model; NULL when the agent takes no effort. */
 u_int	todo_agent_efforts(enum todo_agent, const char *, const char ***);
 
@@ -499,6 +505,13 @@ struct todo_started_colour {
 	char		*colour;
 };
 
+struct todo_webhook {
+	char		*url;
+	char		**projects;
+	char		**kinds;
+	char		**events;
+};
+
 /* TODO settings from settings.json. */
 struct todo_settings {
 	key_code	keys[TODO_ACTION_COUNT][TODO_KEYS_MAX];
@@ -515,7 +528,7 @@ struct todo_settings {
 	u_int		done_limit;	/* 0: show every done TODO */
 	struct todo_snippet *snippets;	/* what Enter can send to a card */
 	u_int		nsnippets;
-	char		**webhooks;	/* where a state change is POSTed */
+	struct todo_webhook *webhooks;	/* where a state change is POSTed */
 	u_int		nwebhooks;
 	struct todo_started_colour *started_by_colours;	/* by name */
 	u_int		nstarted_by_colours;
@@ -795,7 +808,7 @@ struct winlink *todo_spawn_card(struct session *, struct client *,
 		    struct cmdq_item *, struct todo_card *, int);
 
 void	todo_reopen_card(int64_t, enum todo_card_kind, int64_t, const char *,
-		    const char *, const char *);
+		    const char *, const char *, const char *);
 
 struct winlink *todo_spawn_card_agent(struct session *, struct client *,
 		    struct cmdq_item *, struct todo_card *, enum todo_agent);
@@ -806,8 +819,6 @@ int	todo_card_enter_conversation(struct client *);
 void	todo_snippet_dialog(struct client *);
 
 struct window_pane *todo_api_card_pane(struct window *);
-
-void	todo_webhook_send(struct evbuffer *);
 
 void	todo_webhook_ai_state(struct session *, struct window *,
 	    const char *, const char *);

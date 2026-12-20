@@ -919,15 +919,23 @@ const S3: &str = "33333333-3333-4333-8333-333333333333";
 const S4: &str = "44444444-4444-4444-8444-444444444444";
 
 // The UserPromptSubmit hook amux gives Claude Code for a card's conversation.
-fn prompt_hook(env: &Env, card: &[&str], session_id: &str, prompt: &str) {
-    let mut child = env
-        .command()
+fn prompt_hook_with_model(
+    env: &Env,
+    card: &[&str],
+    session_id: &str,
+    prompt: &str,
+    model: Option<&str>,
+) {
+    let mut command = env.command();
+    command
         .arg("conversation-title")
         .args(card)
         .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stdout(std::process::Stdio::piped());
+    if let Some(model) = model {
+        command.env("AMUX_CARD_MODEL", model);
+    }
+    let mut child = command.spawn().unwrap();
     let input = json!({"session_id": session_id, "hook_event_name": "UserPromptSubmit", "prompt": prompt});
     child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
     let out = child.wait_with_output().unwrap();
@@ -935,25 +943,51 @@ fn prompt_hook(env: &Env, card: &[&str], session_id: &str, prompt: &str) {
     assert!(out.stdout.is_empty(), "the hook's output would be added to the prompt");
 }
 
+fn prompt_hook(env: &Env, card: &[&str], session_id: &str, prompt: &str) {
+    prompt_hook_with_model(env, card, session_id, prompt, None);
+}
+
 // The SessionStart hook amux gives Claude Code when /clear or /resume changes
 // the conversation of a card.
+fn session_start_hook_with_model(
+    env: &Env,
+    card: &[&str],
+    session_id: &str,
+    source: &str,
+    model: Option<&str>,
+) -> Output {
+    let mut command = env.command();
+    command
+        .arg("conversation-session")
+        .args(card)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped());
+    if let Some(model) = model {
+        command.env("AMUX_CARD_MODEL", model);
+    }
+    let mut child = command.spawn().unwrap();
+    let input = json!({"session_id": session_id, "hook_event_name": "SessionStart", "source": source});
+    child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+    child.wait_with_output().unwrap()
+}
+
 fn session_start_hook(
     env: &Env,
     card: &[&str],
     session_id: &str,
     source: &str,
 ) -> Output {
-    let mut child = env
-        .command()
-        .arg("conversation-session")
-        .args(card)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let input = json!({"session_id": session_id, "hook_event_name": "SessionStart", "source": source});
-    child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
-    child.wait_with_output().unwrap()
+    session_start_hook_with_model(env, card, session_id, source, None)
+}
+
+fn recv_open_windows(sub: &mut Conn) -> Value {
+    for _ in 0..50 {
+        let ev = sub.recv();
+        if ev["event"] == "open_windows" {
+            return ev;
+        }
+    }
+    panic!("no open_windows event");
 }
 
 fn now_secs() -> u64 {
@@ -1864,7 +1898,20 @@ fn conversations_saved_before_agents_were_kept_are_claude_code() {
                 title TEXT,
                 created_at INTEGER NOT NULL
             );
-            INSERT INTO conversations VALUES ('{S1}', 1, 'todo', 4, '古い会話', 1);"
+            INSERT INTO conversations VALUES ('{S1}', 1, 'todo', 4, '古い会話', 1);
+            CREATE TABLE open_windows (
+                socket TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                project_id INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                number INTEGER NOT NULL,
+                agent TEXT NOT NULL,
+                resume_id TEXT NOT NULL,
+                state TEXT,
+                PRIMARY KEY (socket, position)
+            );
+            INSERT INTO open_windows VALUES
+                ('/old', 0, 1, 'todo', 4, 'claude', 'old-session', NULL);"
         ))
         .unwrap();
     }
@@ -1872,9 +1919,103 @@ fn conversations_saved_before_agents_were_kept_are_claude_code() {
     let mut c = server.connect();
     let l = c.call(json!({"op": "list_conversations", "project_id": 1}));
     assert_eq!(l["conversations"][0]["agent"], "claude", "{l}");
+    assert_eq!(
+        l["conversations"][0].as_object().unwrap().get("model"),
+        Some(&Value::Null),
+        "an old conversation has no model: {l}"
+    );
+    let mut sub = server.connect();
+    sub.send(&json!({"op": "subscribe"}));
+    sub.send(&json!({"op": "list_open_windows", "socket": "/old"}));
+    let ev = recv_open_windows(&mut sub);
+    assert_eq!(ev["windows"][0]["resume_id"], "old-session", "{ev}");
+    assert!(ev["windows"][0]["model"].is_null(), "an old open window has no model: {ev}");
     prompt_hook(&env, &["1", "todo", "4", "codex"], S2, "新しい会話");
     let l = c.call(json!({"op": "list_conversations", "project_id": 1}));
     assert_eq!(l["conversations"].as_array().unwrap().len(), 2, "{l}");
+}
+
+#[test]
+fn a_conversation_remembers_the_model_it_started_with() {
+    let env = Env::new("convmodel");
+    {
+        let mut server = env.start();
+        let mut c = server.connect();
+        prompt_hook_with_model(
+            &env,
+            &["1", "todo", "4"],
+            S1,
+            "DeepSeek の依頼",
+            Some("deepseek-v4.1-flash-1214"),
+        );
+        let out = session_start_hook_with_model(
+            &env,
+            &["1", "todo", "4"],
+            S2,
+            "resume",
+            Some("opus"),
+        );
+        assert!(out.status.success(), "conversation-session failed");
+        prompt_hook_with_model(&env, &["1", "todo", "4"], S2, "Opus の依頼", None);
+        let l = c.call(json!({"op": "list_conversations", "project_id": 1}));
+        let list = l["conversations"].as_array().unwrap();
+        let model = |id: &str| list.iter().find(|v| v["session_id"] == id).unwrap()["model"].clone();
+        assert_eq!(model(S1), "deepseek-v4.1-flash-1214", "{l}");
+        assert_eq!(model(S2), "opus", "the title prompt kept the model: {l}");
+        thread::sleep(Duration::from_millis(300));
+        server.kill();
+    }
+    let server = env.start();
+    let l = server.connect().call(json!({"op": "list_conversations", "project_id": 1}));
+    let list = l["conversations"].as_array().unwrap();
+    let model = |id: &str| list.iter().find(|v| v["session_id"] == id).unwrap()["model"].clone();
+    assert_eq!(model(S1), "deepseek-v4.1-flash-1214", "the model survives a restart: {l}");
+    assert_eq!(model(S2), "opus", "the model survives a restart: {l}");
+}
+
+#[test]
+fn open_windows_keep_their_model_and_prefer_the_conversation_model() {
+    let env = Env::new("openmodel");
+    {
+        let mut server = env.start();
+        let mut c = server.connect();
+        c.call(json!({
+            "op": "add_conversation", "project_id": 1, "kind": "todo",
+            "number": 4, "session_id": S1, "agent": "claude",
+            "title": "DeepSeek の会話", "model": "deepseek-v4.1-flash-1214"
+        }));
+        c.call(json!({
+            "op": "add_conversation", "project_id": 1, "kind": "todo",
+            "number": 6, "session_id": S4, "agent": "claude",
+            "title": "モデル未記録の会話"
+        }));
+        let r = c.call(json!({
+            "op": "set_open_windows", "socket": "/s",
+            "windows": [
+                {"project_id": 1, "kind": "todo", "number": 4,
+                 "agent": "claude", "resume_id": S1, "model": "opus"},
+                {"project_id": 1, "kind": "todo", "number": 5,
+                 "agent": "claude", "resume_id": S2, "model": "opus"},
+                {"project_id": 1, "kind": "todo", "number": 6,
+                 "agent": "claude", "resume_id": S4, "model": "sonnet"}
+            ]
+        }));
+        assert_eq!(r["ok"], true, "{r}");
+        thread::sleep(Duration::from_millis(300));
+        server.kill();
+    }
+    let server = env.start();
+    let mut sub = server.connect();
+    sub.send(&json!({"op": "subscribe"}));
+    sub.send(&json!({"op": "list_open_windows", "socket": "/s"}));
+    let ev = recv_open_windows(&mut sub);
+    assert_eq!(ev["windows"][0]["model"], "deepseek-v4.1-flash-1214", "{ev}");
+    assert_eq!(ev["windows"][1]["model"], "opus", "the window model survives a restart: {ev}");
+    assert_eq!(ev["windows"][2]["resume_id"], S4, "{ev}");
+    assert!(
+        ev["windows"][2]["model"].is_null(),
+        "a conversation without a model clears the window's model: {ev}"
+    );
 }
 
 #[test]

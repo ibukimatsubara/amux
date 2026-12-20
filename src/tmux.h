@@ -4638,6 +4638,8 @@ void		 todo_api_pr_list(struct cmdq_item *, struct api_call *);
 void		 todo_api_pr_show(struct cmdq_item *, struct api_call *);
 void		 todo_api_session_list(struct cmdq_item *, struct api_call *);
 void		 todo_api_session_show(struct cmdq_item *, struct api_call *);
+void		 todo_api_session_pending(struct cmdq_item *, struct api_call *);
+void		 todo_api_session_cancel(struct cmdq_item *, struct api_call *);
 void		 todo_api_session_start(struct cmdq_item *, struct api_call *);
 void		 todo_api_session_send(struct cmdq_item *, struct api_call *);
 void		 todo_api_session_stop(struct cmdq_item *, struct api_call *);

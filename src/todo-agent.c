@@ -59,7 +59,6 @@ static void	todo_agy_hooks(struct client *);
 static char	*todo_agy_session_start(const char *);
 static void	todo_agy_hook_add(struct json_node *);
 static char	*todo_pi_extension(void);
-static char	*todo_dsh_tui_route(const char *, char **, char **);
 static char	*todo_dsh_tui_home(const char *, const char *, char **);
 static char	*todo_dsh_tui_patch(void);
 static char	*todo_dsh_tui_backend_patch(void);
@@ -232,7 +231,7 @@ todo_agent_model_name(enum todo_agent agent, const char *id)
  * cannot be used, or NULL with *providerp and *modelp set (the caller frees
  * both).
  */
-static char *
+char *
 todo_dsh_tui_route(const char *model, char **providerp, char **modelp)
 {
 	const char		*home, *slash, *provider;
@@ -345,6 +344,14 @@ todo_agent_resolve(const char *name, const char *model,
 	todo_agent_models_free(models);
 	free(list);
 	return (reason);
+}
+
+const char *
+todo_agent_default_model(enum todo_agent agent)
+{
+	if (agent != todo_settings.agent)
+		return (NULL);
+	return (todo_settings.model);
 }
 
 u_int
@@ -1971,12 +1978,20 @@ todo_spawn_card_common(struct session *s, struct client *c,
 	char				*route = NULL, *dsh_home = NULL, *reason = NULL;
 	char				*dsh_backend = NULL;
 	const char			*login_shell, *title;
+	const char			*applied_model = model;
 	u_int				 argc = 0;
 
 	todo_project_id(s, &project_id);
+	if (shell || (agent == TODO_AGENT_DSH_TUI &&
+	    ((flags & TODO_SPAWN_DSH_ROUTE) == 0 || model == NULL)))
+		applied_model = NULL;
 	env = environ_create();
 	amux = todo_amux_path();
 	environ_set(env, "AMUX_BIN", 0, "%s", amux);
+	if (applied_model != NULL)
+		environ_set(env, "AMUX_CARD_MODEL", 0, "%s", applied_model);
+	else
+		environ_clear(env, "AMUX_CARD_MODEL");
 	if (!shell && card->kind == TODO_CARD_TODO) {
 		environ_set(env, "AMUX_TODO_ID", 0, "%lld",
 		    (long long)card->id);
@@ -2209,6 +2224,10 @@ todo_spawn_card_common(struct session *s, struct client *c,
 		}
 		options_set_string(wl->window->options, "@card_agent", 0, "%s",
 		    todo_agent_names[agent]);
+		if (applied_model != NULL) {
+			options_set_string(wl->window->options, "@card_model", 0,
+			    "%s", applied_model);
+		}
 		/* An agent: a header with the AI mark, agent and title. */
 		options_set_number(wl->window->options, "pane-border-status",
 		    PANE_STATUS_TOP);
@@ -2266,7 +2285,8 @@ todo_spawn_card_agent(struct session *sp, struct client *c,
 /* Open a card's conversation again after the amux server restarted. */
 void
 todo_reopen_card(int64_t project_id, enum todo_card_kind kind, int64_t number,
-    const char *prompt, const char *resume, const char *state)
+    const char *prompt, const char *resume, const char *model,
+    const char *state)
 {
 	struct session		*s;
 	struct todo_card	 card;
@@ -2277,8 +2297,10 @@ todo_reopen_card(int64_t project_id, enum todo_card_kind kind, int64_t number,
 		return;
 	card.kind = kind;
 	card.id = number;
+	if (model == NULL)
+		model = todo_agent_default_model(TODO_AGENT_CLAUDE);
 	wl = todo_spawn_card_common(s, NULL, NULL, &card, 0, TODO_AGENT_CLAUDE,
-	    prompt, NULL, NULL, resume, 1, NULL);
+	    prompt, model, NULL, resume, 1, NULL);
 	if (wl == NULL || state == NULL)
 		return;
 	/*

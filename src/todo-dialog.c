@@ -494,7 +494,9 @@ todo_dialog_conversation(struct client *c, struct cmdq_item *item,
 		}
 	}
 	wl = todo_spawn_card_common(sp, c, item, card, 0, row->agent,
-	    NULL, NULL, NULL, row->session_id, sp != c->session, NULL);
+	    NULL, row->model != NULL ? row->model :
+	    todo_agent_default_model(row->agent), NULL, row->session_id,
+	    sp != c->session, NULL);
 	if (wl != NULL)
 		todo_enter_card(c, sp, wl);
 }
@@ -797,6 +799,9 @@ todo_dialog_open(struct client *c, int all)
 			rows[n - 1].session_id =
 			    xstrdup(list[i].conv->session_id);
 			rows[n - 1].agent = list[i].conv->agent;
+			if (list[i].conv->model != NULL)
+				rows[n - 1].model =
+				    xstrdup(list[i].conv->model);
 		} else
 			rows[n - 1].window = list[i].wl->window->id;
 	}
