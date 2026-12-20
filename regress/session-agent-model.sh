@@ -272,8 +272,15 @@ wait_for 'f=$(args_with "explicit opus") && [ -n "$f" ] &&
     args_has "$f" --model opus' "the conversation did not start with --model opus"
 SID=$($AMUX display -p -t "$W" '#{@conversation}')
 [ -n "$SID" ] || fail "the conversation has no id"
+OLD=$(start "$(todo_id restart)" "old reservation" --delay 30m) || exit 1
 sleep 2
 restart
+$AMUX session pending --json | python3 -c 'import json, sys; assert not json.load(sys.stdin)["items"]' ||
+	fail "a reservation survived restart"
+NEW=$(start "$(todo_id restart)" "new reservation" --delay 30m) || exit 1
+$AMUX session cancel "$OLD" 2>/dev/null && fail "an expired id cancelled a new reservation"
+$AMUX session cancel "$NEW" >/dev/null || fail "the new reservation is missing"
+ok "old reservation ids expire on restart"
 wait_for '[ "$(card_windows)" -eq 1 ]' "the open conversation was not reopened"
 wait_for 'f=$(args_with_pair --resume "$SID") && [ -n "$f" ] &&
     args_has "$f" --model opus' \
