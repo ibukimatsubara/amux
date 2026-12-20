@@ -197,7 +197,10 @@ def serve(conn):
 		if b'"subscribe"' in line:
 			threading.Thread(target=push, args=(f,), daemon=True).start()
 		else:
-			f.write(b'{"ok":true}\n')
+			try:
+				f.write(b'{"ok":true}\n')
+			except BrokenPipeError:
+				return
 
 def push(f):
 	last = None
