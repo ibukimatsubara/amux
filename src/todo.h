@@ -451,6 +451,8 @@ const char *todo_agent_model_name(enum todo_agent, const char *);
 char	*todo_agent_resolve(const char *, const char *, enum todo_agent *,
 	    const char **);
 
+char	*todo_dsh_tui_route(const char *, char **, char **);
+
 /* The model settings.json gives the agent, or NULL for another or none. */
 const char *todo_agent_default_model(enum todo_agent);
 

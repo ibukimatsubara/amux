@@ -59,7 +59,6 @@ static void	todo_agy_hooks(struct client *);
 static char	*todo_agy_session_start(const char *);
 static void	todo_agy_hook_add(struct json_node *);
 static char	*todo_pi_extension(void);
-static char	*todo_dsh_tui_route(const char *, char **, char **);
 static char	*todo_dsh_tui_home(const char *, const char *, char **);
 static char	*todo_dsh_tui_patch(void);
 static char	*todo_dsh_tui_backend_patch(void);
@@ -232,7 +231,7 @@ todo_agent_model_name(enum todo_agent agent, const char *id)
  * cannot be used, or NULL with *providerp and *modelp set (the caller frees
  * both).
  */
-static char *
+char *
 todo_dsh_tui_route(const char *model, char **providerp, char **modelp)
 {
 	const char		*home, *slash, *provider;

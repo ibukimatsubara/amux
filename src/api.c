@@ -47,7 +47,9 @@ static const struct api_command api_commands[] = {
 	  "[--agent A] [--model M] [--by NAME] [--delay D | --at TIME] "
 	  "--message-stdin",
 	  "Start a conversation on a card; the first message is read from "
-	  "stdin.", "Session", todo_api_session_start,
+	  "stdin. With --delay or --at, returns a PendingSession instead; "
+	  "use its id to find it in session pending or cancel it with "
+	  "session cancel ID.", "Session", todo_api_session_start,
 	  { { "--project", API_STRING, 1, "The project (name or id)." },
 	    { "--about", API_STRING, 1, "The card: issue:N, pr:N or todo:ID." },
 	    { "--agent", API_STRING, 0, "The agent: claude, codex, pi, "
