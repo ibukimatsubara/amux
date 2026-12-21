@@ -1151,13 +1151,20 @@ p_reuse = cli("start", "--project", "proj", "--about", f"todo:{w_reuse['id']}", 
               message="must not run on replacement")
 wait_until(lambda: any(r["id"] == p_reuse["id"] for r in read_persisted(pending_path)["items"]),
            "reuse test reservation was not saved")
-run_amux("kill-server")
-for _ in range(100):
-    if run_amux("has-session", check=False).returncode != 0:
-        break
-    time.sleep(0.05)
-todo_rpc({"op": "discard_waiting", "id": w_reuse["id"]})
-time.sleep(0.3)
+import socket as sock_mod
+holder = sock_mod.socket(sock_mod.AF_UNIX, sock_mod.SOCK_STREAM)
+holder.connect(todo_sock)
+holder.sendall(b'{"op":"subscribe"}\n')
+try:
+    run_amux("kill-server")
+    for _ in range(100):
+        if run_amux("has-session", check=False).returncode != 0:
+            break
+        time.sleep(0.05)
+    todo_rpc({"op": "discard_waiting", "id": w_reuse["id"]})
+    time.sleep(0.3)
+finally:
+    holder.close()
 stop_todos()
 pathlib.Path(todo_sock).unlink(missing_ok=True)
 proc = subprocess.Popen([todo_bin, "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
