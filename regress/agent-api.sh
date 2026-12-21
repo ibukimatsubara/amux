@@ -1061,9 +1061,9 @@ if os.geteuid() != 0:
         assert not cli("pending")["items"]
         assert not corrupt_backup.exists()
         assert "could not load scheduled starts" in messages(), messages()
+        assert pending_path.read_text(encoding="utf-8") == "{broken-keep"
     finally:
         os.chmod(pending_dir, 0o700)
-    assert pending_path.read_text(encoding="utf-8") == "{broken-keep"
     p_after_corrupt = cli("start", "--project", "proj", "--about", "issue:7", "--agent", "codex",
                           "--model", "gpt-test", "--delay", "30m", "--message-stdin",
                           message="saved after corrupt backup recovered")
@@ -1113,6 +1113,64 @@ if pathlib.Path("/proc").is_dir():
     restart()
     assert not cli("pending")["items"], "cancelled reservation came back after writer died during flush"
     assert read_persisted(pending_path)["items"] == []
+
+    old_f7 = cli("start", "--project", "proj", "--about", "issue:7", "--agent", "codex",
+                 "--model", "gpt-test", "--delay", "30m", "--message-stdin",
+                 message="must survive flush retry after L")
+    wait_until(lambda: any(r["id"] == old_f7["id"] for r in read_persisted(pending_path)["items"]),
+               "f7 old reservation was not saved")
+    os.chmod(pending_path, 0o000)
+    try:
+        restart()
+        assert not cli("pending")["items"]
+        w_list = writer_pids()
+        assert len(w_list) == 1, w_list
+        wpid = w_list[0]
+        os.kill(wpid, signal.SIGSTOP)
+        new_f7_ids = []
+        for i in range(60):
+            p = cli("start", "--project", "proj", "--about", "issue:7", "--agent", "codex",
+                    "--model", "gpt-test", "--delay", "30m", "--message-stdin",
+                    message=f"f7-new-{i}-" + ("z" * 4096))
+            new_f7_ids.append(p["id"])
+        os.chmod(pending_path, 0o600)
+        spid = server_pid()
+        orig_ino = pending_path.stat().st_ino
+        killer = subprocess.Popen(cmd + ["kill-server"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(0.15)
+        os.kill(wpid, signal.SIGCONT)
+        killed_mid_flush = False
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            try:
+                cur_ino = pending_path.stat().st_ino
+            except OSError:
+                continue
+            if cur_ino != orig_ino:
+                time.sleep(0.005)
+                try:
+                    os.kill(wpid, signal.SIGKILL)
+                    killed_mid_flush = True
+                except ProcessLookupError:
+                    pass
+                break
+            try:
+                os.kill(spid, 0)
+            except ProcessLookupError:
+                break
+        killer.wait(timeout=10)
+        wait_pid_gone(spid)
+    finally:
+        if pending_path.exists():
+            os.chmod(pending_path, 0o600)
+    assert killed_mid_flush, "did not hit mid-flush window after L recovery"
+    restart()
+    after_f7 = {r["id"] for r in cli("pending")["items"]}
+    assert old_f7["id"] in after_f7, f"old reservation lost on flush retry after L: {len(after_f7)} items"
+    for rid in list(after_f7):
+        cli("cancel", rid)
+    wait_until(lambda: read_persisted(pending_path)["items"] == [],
+               "f7 cleanup failed")
 
 if os.geteuid() != 0:
     os.chmod(pending_dir, 0o500)
@@ -1292,6 +1350,41 @@ wait_until(lambda: all(r["id"] != p_unflushed["id"] for r in cli("pending")["ite
 assert not starts("codex-args-", "must not run on unflushed replacement"), \
     "stale reservation fired on a different TODO with reused id"
 assert p_unflushed["id"] in messages() and "todo was replaced" in messages(), messages()
+
+proj_real = str((home_path / "proj").resolve())
+p_proj_dir = cli("start", "--project", "proj", "--about", "issue:7", "--agent", "codex",
+                 "--model", "gpt-test", "--delay", "30m", "--message-stdin",
+                 message="records project dir")
+wait_until(lambda: any(r["id"] == p_proj_dir["id"] for r in read_persisted(pending_path)["items"]),
+           "project_dir reservation was not saved")
+saved_proj_dir = [r for r in read_persisted(pending_path)["items"] if r["id"] == p_proj_dir["id"]][0]
+assert saved_proj_dir.get("project_dir") == proj_real, saved_proj_dir
+cli("cancel", p_proj_dir["id"])
+wait_until(lambda: read_persisted(pending_path)["items"] == [],
+           "project_dir test reservation was not removed")
+
+wrong_proj_id = "wrong-project-dir-1"
+pending_path.write_text(json.dumps({"items": [{
+    "id": wrong_proj_id,
+    "due_sec": int(time.time()) + 3,
+    "due_usec": 0,
+    "clock": "at",
+    "project_id": proj_id,
+    "project": "proj",
+    "project_dir": str(home_path / "alpha"),
+    "kind": "issue",
+    "number": 7,
+    "agent": "codex",
+    "by": "proj-check",
+    "message": "must not run on wrong project dir",
+}]}), encoding="utf-8")
+os.chmod(pending_path, 0o600)
+restart()
+wait_until(lambda: all(r["id"] != wrong_proj_id for r in cli("pending")["items"]),
+           "wrong project_dir reservation was not cleared", timeout=10.0)
+assert not starts("codex-args-", "must not run on wrong project dir"), \
+    "reservation launched on a different project directory"
+assert wrong_proj_id in messages() and "project was replaced" in messages(), messages()
 
 assert other_path.read_text(encoding="utf-8") == other_body
 other_path.unlink(missing_ok=True)
