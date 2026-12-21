@@ -344,8 +344,6 @@ todo_settings_selectable(const struct todo_settings_row *row);
 static void
 todo_settings_clamp(struct client *c, struct todo_settings_row *rows, u_int n);
 static void
-todo_redraw_clients(void);
-static void
 todo_save_soon(int flag);
 static int
 todo_name_cmp(const void *a, const void *b);
@@ -1327,7 +1325,7 @@ todo_settings_rows(u_int category, struct client *c,
 	char				*label, *value, *menu, *dir, *trigger,
 					 *projects, *agent_dir;
 	char				*prompt, *text;
-	u_int				 n = 0, i, count;
+	u_int				 n = 0, i, j, count;
 
 	switch (category) {
 	case TODO_SETTINGS_DISPLAY:
@@ -1423,6 +1421,11 @@ todo_settings_rows(u_int category, struct client *c,
 			free(trigger);
 			todo_settings_add(&rows, &n, TODO_SETTINGS_SCHEDULE,
 			    label, NULL, i);
+			for (j = 0; (label = schedule_precheck_status(i, j)) !=
+			    NULL; j++) {
+				todo_settings_add(&rows, &n,
+				    TODO_SETTINGS_HEADING, label, NULL, i);
+			}
 			if (p != NULL) {
 				xasprintf(&label, "    %s  %s",
 				    schedule_lists_project(i, p->project_id) ?
@@ -1774,7 +1777,7 @@ todo_settings_open(struct client *c)
 	c->flags |= CLIENT_REDRAWSTATUS;
 }
 
-static void
+void
 todo_redraw_clients(void)
 {
 	struct client	*c;

@@ -21,6 +21,7 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 
+#include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -50,6 +51,7 @@ struct job {
 
 	char			*cmd;
 	pid_t			 pid;
+	pid_t			 pgid;
 	char			 tty[TTY_NAME_MAX];
 	int			 status;
 
@@ -123,7 +125,7 @@ job_run(const char *cmd, int argc, char **argv, struct environ *e,
 		cmd_log_argv(argc, argv, "%s:", __func__);
 		log_debug("%s: cwd=%s, shell=%s", __func__,
 		    cwd == NULL ? "" : cwd, shell);
-	} else {
+	} else if (~flags & JOB_PGROUP) {
 		log_debug("%s: cmd=%s, cwd=%s, shell=%s", __func__, cmd,
 		    cwd == NULL ? "" : cwd, shell);
 	}
@@ -136,12 +138,17 @@ job_run(const char *cmd, int argc, char **argv, struct environ *e,
 		}
 		goto fail;
 	case 0:
+		if ((flags & JOB_PGROUP) && (~flags & JOB_PTY) &&
+		    setpgid(0, 0) != 0)
+			_exit(1);
 		proc_clear_signals(server_proc, 1);
 		sigprocmask(SIG_SETMASK, &oldset, NULL);
 
 		if (cwd != NULL) {
 			if (chdir(cwd) == 0)
 				environ_set(env, "PWD", 0, "%s", cwd);
+			else if (flags & JOB_REQUIRE_CWD)
+				_exit(126);
 			else if ((home = find_home()) != NULL && chdir(home) == 0)
 				environ_set(env, "PWD", 0, "%s", home);
 			else if (chdir("/") == 0)
@@ -182,7 +189,14 @@ job_run(const char *cmd, int argc, char **argv, struct environ *e,
 		if (cmd != NULL) {
 			if (flags & JOB_DEFAULTSHELL)
 				setenv("SHELL", shell, 1);
-			execl(shell, argv0, "-c", cmd, (char *)NULL);
+			/* Preserve signal status for a bare executable path. */
+			if ((flags & JOB_PGROUP) && strchr(cmd, '/') != NULL &&
+			    cmd[strspn(cmd, "abcdefghijklmnopqrstuvwxyz"
+			    "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./-")] == '\0')
+				execl(shell, argv0, "-c", "exec \"$1\"", argv0,
+				    cmd, (char *)NULL);
+			else
+				execl(shell, argv0, "-c", cmd, (char *)NULL);
 			_exit(1);
 		} else {
 			argvp = cmd_copy_argv(argc, argv);
@@ -199,11 +213,19 @@ job_run(const char *cmd, int argc, char **argv, struct environ *e,
 	job->state = JOB_RUNNING;
 	job->flags = flags;
 
-	if (cmd != NULL)
+	if (flags & JOB_PGROUP)
+		job->cmd = xstrdup("group job");
+	else if (cmd != NULL)
 		job->cmd = xstrdup(cmd);
 	else
 		job->cmd = cmd_stringify_argv(argc, argv);
 	job->pid = pid;
+	job->pgid = -1;
+	if ((flags & JOB_PGROUP) && (~flags & JOB_PTY)) {
+		if (setpgid(pid, pid) != 0 && errno != EACCES && errno != ESRCH)
+			log_debug("setpgid failed: %s", strerror(errno));
+		job->pgid = pid;
+	}
 	if (flags & JOB_PTY)
 		strlcpy(job->tty, tty, sizeof job->tty);
 	job->status = 0;
@@ -276,7 +298,7 @@ job_free(struct job *job)
 	if (job->freecb != NULL && job->data != NULL)
 		job->freecb(job->data);
 
-	if (job->pid != -1)
+	if (job->pid != -1 && job->pgid != -2)
 		kill(job->pid, SIGTERM);
 	if (job->event != NULL)
 		bufferevent_free(job->event);
@@ -406,6 +428,15 @@ job_get_event(struct job *job)
 	return (job->event);
 }
 
+void
+job_kill_group(struct job *job)
+{
+	if (job->pgid > 0) {
+		killpg(job->pgid, SIGKILL);
+		job->pgid = -2;
+	}
+}
+
 /* Kill all jobs. */
 void
 job_kill_all(void)
@@ -413,7 +444,9 @@ job_kill_all(void)
 	struct job	*job;
 
 	LIST_FOREACH(job, &all_jobs, entry) {
-		if (job->pid != -1)
+		if (job->pgid > 0)
+			job_kill_group(job);
+		else if (job->pid != -1)
 			kill(job->pid, SIGTERM);
 	}
 }

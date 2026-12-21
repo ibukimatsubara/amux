@@ -3055,6 +3055,8 @@ typedef void (*job_free_cb) (void *);
 #define JOB_PTY 0x4
 #define JOB_DEFAULTSHELL 0x8
 #define JOB_SHOWSTDERR 0x10
+#define JOB_PGROUP 0x20
+#define JOB_REQUIRE_CWD 0x40
 struct job	*job_run(const char *, int, char **, struct environ *,
 		     struct session *, const char *, job_update_cb,
 		     job_complete_cb, job_free_cb, void *, int, int, int);
@@ -3065,6 +3067,7 @@ void		 job_check_died(pid_t, int);
 int		 job_get_status(struct job *);
 void		*job_get_data(struct job *);
 struct bufferevent *job_get_event(struct job *);
+void		 job_kill_group(struct job *);
 void		 job_kill_all(void);
 int		 job_still_running(void);
 void		 job_print_summary(struct cmdq_item *, int);

@@ -236,6 +236,16 @@ enum todo_message {
 	MSG_DUE_TODAY,
 	MSG_DUE_IN,
 	MSG_DUE_LATE,
+	MSG_PRECHECK_FAILED,
+	MSG_PRECHECK_PENDING,
+	MSG_PRECHECK_CHECKING,
+	MSG_PRECHECK_RUN,
+	MSG_PRECHECK_SKIP,
+	MSG_PRECHECK_EXIT,
+	MSG_PRECHECK_SIGNAL,
+	MSG_PRECHECK_TIMEOUT,
+	MSG_PRECHECK_START,
+	MSG_PRECHECK_CWD,
 	MSG_SETTINGS_BROKEN,
 	MSG_COUNT
 };
@@ -464,6 +474,9 @@ u_int	todo_agent_efforts(enum todo_agent, const char *, const char ***);
 
 extern const enum todo_agent schedule_agents[SCHEDULE_AGENT_COUNT];
 
+void		todo_redraw_clients(void);
+u_int		schedule_precheck_failures(void);
+char	       *schedule_precheck_status(u_int, u_int);
 enum todo_agent	schedule_agent(u_int);
 
 const char	*schedule_model(u_int);
