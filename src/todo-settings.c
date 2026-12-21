@@ -517,7 +517,8 @@ static int
 todo_webhook_parse(struct json_node *node, struct todo_webhook *hook)
 {
 	static const char *const events[] = {
-		"waiting", "replied", "review_waiting", "fix_waiting"
+		"waiting", "replied", "review_waiting", "fix_waiting",
+		"merge_waiting"
 	};
 	struct json_node	*object, *field;
 	const char		*key, *value, *host, *at;

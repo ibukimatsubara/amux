@@ -590,7 +590,8 @@ github_update(int64_t project_id, const char *repo, const char *login,
 			c->due = json_decode_string(value);
 		if (old != NULL && c->is_pr && c->state != NULL &&
 		    (strcmp(c->state, "review_waiting") == 0 ||
-		    strcmp(c->state, "fix_waiting") == 0) &&
+		    strcmp(c->state, "fix_waiting") == 0 ||
+		    strcmp(c->state, "merge_waiting") == 0) &&
 		    (old->state == NULL ||
 		    strcmp(old->state, c->state) != 0))
 			todo_webhook_card_state(project_id, c->number, c->title,
