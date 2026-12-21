@@ -2127,3 +2127,37 @@ fn discarded_waiting_todo_id_is_not_reused_after_restart() {
     let next_id = next["todo"]["id"].as_i64().unwrap();
     assert!(next_id > first_id, "id was reused: first={first_id} next={next_id}");
 }
+
+#[test]
+fn todo_uid_differs_when_restarted_with_unflushed_db() {
+    let env = Env::new("uidreuse");
+    let first_id;
+    let first_uid;
+    {
+        let mut server = env.start();
+        let lock_conn = rusqlite::Connection::open(env.db()).unwrap();
+        lock_conn.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let mut c = server.connect();
+        let added = c.call(json!({
+            "op": "add",
+            "project_id": 1,
+            "title": "指示待ち",
+            "waiting": true
+        }));
+        first_id = added["todo"]["id"].as_i64().unwrap();
+        first_uid = added["todo"]["uid"].as_str().unwrap_or("").to_string();
+        assert!(!first_uid.is_empty(), "new todo must carry a uid: {added}");
+        let discarded = c.call(json!({"op": "discard_waiting", "id": first_id}));
+        assert_eq!(discarded["ok"], true, "{discarded}");
+        server.kill();
+        lock_conn.execute_batch("ROLLBACK").unwrap();
+    }
+    let server = env.start();
+    let mut c = server.connect();
+    let next = c.call(json!({"op": "add", "project_id": 1, "title": "Replacement"}));
+    let next_id = next["todo"]["id"].as_i64().unwrap();
+    let next_uid = next["todo"]["uid"].as_str().unwrap_or("").to_string();
+    assert_eq!(next_id, first_id, "expected id reuse with unflushed db");
+    assert!(!next_uid.is_empty(), "replacement todo must carry a uid: {next}");
+    assert_ne!(next_uid, first_uid, "distinct todos reused uid={first_uid}");
+}
