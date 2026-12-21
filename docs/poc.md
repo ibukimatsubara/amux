@@ -32,7 +32,7 @@ amux の看板（TODO・Issue・PR）と Claude Code を使うまでの手順で
 }
 ```
 
-この例では `/all` に下表の4つの状態変化をすべて送ります。
+この例では `/all` に下表の5つの状態変化をすべて送ります。
 `/confirm` には、my-app または my-docs の TODO・Issue の会話が確認待ちになったときだけ送ります。
 返答済みの通知も受け取るには、`events` に `"replied"` を加えてください。
 
@@ -41,7 +41,7 @@ amux の看板（TODO・Issue・PR）と Claude Code を使うまでの手順で
 
 - `projects` はプロジェクト名で指定します。省略すると全プロジェクトが対象です。
 - `kinds` はカードの種別（`todo`・`issue`・`pr`）で指定します。省略すると全種別が対象です。
-- `events` は下表の `to` で指定します。省略すると URL 文字列だけの場合と同じく4つすべてが対象です。
+- `events` は下表の `to` で指定します。省略すると URL 文字列だけの場合と同じく5つすべてが対象です。
 
 同じ URL の条件が複数一致しても、その URL への送信は1回です。
 オブジェクトには `url` が必要です。
@@ -54,6 +54,7 @@ amux の看板（TODO・Issue・PR）と Claude Code を使うまでの手順で
 | `replied` | カードの会話が返答済みになったとき |
 | `review_waiting` | PR がレビュー待ちになったとき |
 | `fix_waiting` | PR が修正待ち（Waiting for fixes）になったとき |
+| `merge_waiting` | PR がマージ待ちになったとき |
 
 JSON は `event`（`state_changed`）・`server_socket`・`at`・`project`・`target`・`from`・`to` を持ちます。
 `target` は、会話なら `{"type":"session","id":"@12","about":{"kind":"todo","id":"5","title":"..."}}`、PR なら `{"type":"card","kind":"pr","number":10,"title":"..."}` です。

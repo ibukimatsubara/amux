@@ -46,7 +46,7 @@ replied, so when you have a moment you can go through the waiting cards first.
   PR cards show CI, conflict and review status, and you can approve, merge or
   close a PR from the board.
 - **Notifications**: When a conversation is waiting or has replied, or a PR
-  is waiting for review or fixes, amux sends an asynchronous POST to each matching URL
+  is waiting for review, fixes or merge, amux sends an asynchronous POST to each matching URL
   listed in `webhooks` in `settings.json`.
 - **CLI and MCP**: Commands such as `amux session start` and the built-in MCP
   server (`amux mcp`) let other agents start conversations on cards and manage

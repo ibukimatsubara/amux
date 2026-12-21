@@ -310,7 +310,6 @@ todo_webhook_ai_state(struct session *s, struct window *w, const char *from,
 	evbuffer_free(evb);
 }
 
-/* A PR card entering review_waiting or fix_waiting. */
 void
 todo_webhook_card_state(int64_t project_id, int64_t number, const char *title,
     const char *from, const char *to)
