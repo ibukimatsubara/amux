@@ -758,6 +758,7 @@ void	todo_make_dir(const char *);
 int	todo_write_private_file(const char *, const char *);
 void	todo_pending_restore(void);
 void	todo_pending_flush(void);
+void	todo_pending_todo_removed(int64_t, int64_t);
 
 char	*todo_json_escape(const char *);
 

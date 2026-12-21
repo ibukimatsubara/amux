@@ -1677,7 +1677,7 @@ todo_move_windows(int64_t project_id, struct todo_items *todos)
 static void
 todo_update(int64_t project_id, struct json_node *todos)
 {
-	struct todo_project	*p;
+	struct todo_project	*p, *other;
 	struct todo_items	 new_todos;
 	struct todo		*todo, *todo1;
 	struct json_node	*node;
@@ -1714,6 +1714,15 @@ todo_update(int64_t project_id, struct json_node *todos)
 	}
 	todo_keep_selection(project_id, &p->todos, &new_todos);
 	TAILQ_FOREACH_SAFE(todo, &p->todos, entry, todo1) {
+		if (p->has_todos && todo_item_find(&new_todos, todo->id) == NULL) {
+			RB_FOREACH(other, todo_projects, &todo_projects) {
+				if (other != p &&
+				    todo_item_find(&other->todos, todo->id) != NULL)
+					break;
+			}
+			if (other == NULL)
+				todo_pending_todo_removed(project_id, todo->id);
+		}
 		TAILQ_REMOVE(&p->todos, todo, entry);
 		free(todo->title);
 		free(todo->due);

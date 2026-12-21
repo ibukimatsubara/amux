@@ -834,7 +834,8 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.busy_timeout(Duration::from_millis(100))?;
     conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS todos (
+        "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS todos (
             id INTEGER PRIMARY KEY,
             project_id INTEGER NOT NULL,
             title TEXT NOT NULL,
@@ -989,7 +990,12 @@ fn load(conn: &Connection) -> rusqlite::Result<(BTreeMap<i64, Todo>, i64)> {
         todos.insert(todo.id, todo);
     }
 
-    Ok((todos, max_todo_id + 1))
+    let next_todo_id: i64 = conn.query_row(
+        "SELECT COALESCE((SELECT value FROM meta WHERE key = 'next_todo_id'), 1)",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok((todos, next_todo_id.max(max_todo_id + 1)))
 }
 
 // A database made before TODOs had a due date keeps its table, so the column
@@ -1226,6 +1232,11 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
     for change in batch {
         match change {
             Change::Todo(todo) => {
+                tx.execute(
+                    "INSERT INTO meta (key, value) VALUES ('next_todo_id', ?1)
+                     ON CONFLICT(key) DO UPDATE SET value = MAX(value, excluded.value)",
+                    params![todo.id + 1],
+                )?;
                 tx.execute(
                     "INSERT INTO todos (id, project_id, title, status, due, created_at, updated_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
@@ -1490,7 +1501,6 @@ fn handle_connection(
                                 let removed = Change::TodoRemoved { project_id, id };
                                 publish(&mut guard, &removed);
                                 let mut changes = vec![removed];
-                                // The id comes back on a later TODO after a restart.
                                 let card = DeferredCard {
                                     kind: DeferredKind::Todo,
                                     project_id: 0,
