@@ -317,6 +317,7 @@ enum todo_date_format {
 
 /* TODO item. */
 struct todo {
+	char			*uid;
 	int64_t			 id;
 	char			*title;
 	enum todo_status	 status;
@@ -758,7 +759,7 @@ void	todo_make_dir(const char *);
 int	todo_write_private_file(const char *, const char *);
 void	todo_pending_restore(void);
 void	todo_pending_flush(void);
-void	todo_pending_todo_removed(int64_t, int64_t);
+void	todo_pending_todos_updated(int64_t, struct todo_items *, struct todo_items *);
 
 char	*todo_json_escape(const char *);
 
@@ -778,6 +779,7 @@ int	todo_selected_card(struct client *, struct todo_card *,
 		    int64_t *);
 
 struct todo *todo_find_todo(int64_t, int64_t);
+const char *todo_todo_uid(int64_t, int64_t);
 
 void	todo_move_project(struct client *, struct todo_card *, int64_t);
 

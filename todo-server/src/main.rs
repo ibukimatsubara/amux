@@ -53,6 +53,7 @@ impl Status {
 #[derive(Debug, Clone, Serialize)]
 struct Todo {
     id: i64,
+    uid: String,
     project_id: i64,
     title: String,
     status: Status,
@@ -969,13 +970,14 @@ fn load(conn: &Connection) -> rusqlite::Result<(BTreeMap<i64, Todo>, i64)> {
     let mut todos = BTreeMap::new();
     let mut max_todo_id = 0;
     let mut stmt = conn.prepare(
-        "SELECT id, project_id, title, status, due, created_at, updated_at
+        "SELECT id, project_id, title, status, due, created_at, updated_at, uid
          FROM todos ORDER BY id",
     )?;
     let rows = stmt.query_map([], |row| {
         let status: String = row.get(3)?;
         Ok(Todo {
             id: row.get(0)?,
+            uid: row.get(7)?,
             project_id: row.get(1)?,
             title: row.get(2)?,
             status: Status::from_db(&status),
@@ -1007,6 +1009,9 @@ fn add_todo_columns(conn: &Connection) -> rusqlite::Result<()> {
         .collect::<rusqlite::Result<_>>()?;
     if !columns.iter().any(|c| c == "due") {
         conn.execute_batch("ALTER TABLE todos ADD COLUMN due TEXT")?;
+    }
+    if !columns.iter().any(|c| c == "uid") {
+        conn.execute_batch("ALTER TABLE todos ADD COLUMN uid TEXT NOT NULL DEFAULT ''")?;
     }
     Ok(())
 }
@@ -1238,15 +1243,16 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
                     params![todo.id + 1],
                 )?;
                 tx.execute(
-                    "INSERT INTO todos (id, project_id, title, status, due, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                    "INSERT INTO todos (id, project_id, title, status, due, created_at, updated_at, uid)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                      ON CONFLICT(id) DO UPDATE SET
                         project_id = excluded.project_id,
                         title = excluded.title,
                         status = excluded.status,
                         due = excluded.due,
                         created_at = excluded.created_at,
-                        updated_at = excluded.updated_at",
+                        updated_at = excluded.updated_at,
+                        uid = excluded.uid",
                     params![
                         todo.id,
                         todo.project_id,
@@ -1254,7 +1260,8 @@ fn save_batch(conn: &mut Connection, batch: &[Change]) -> rusqlite::Result<()> {
                         todo.status.as_str(),
                         &todo.due,
                         todo.created_at,
-                        todo.updated_at
+                        todo.updated_at,
+                        &todo.uid
                     ],
                 )?;
             }
@@ -1426,6 +1433,15 @@ fn handle_connection(
                         let now = now();
                         let todo = Todo {
                             id: guard.next_todo_id,
+                            uid: format!(
+                                "{}-{}-{}",
+                                SystemTime::now()
+                                    .duration_since(UNIX_EPOCH)
+                                    .unwrap_or_default()
+                                    .as_nanos(),
+                                std::process::id(),
+                                guard.next_todo_id
+                            ),
                             project_id,
                             title,
                             status: Status::Todo,

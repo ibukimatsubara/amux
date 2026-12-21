@@ -1104,7 +1104,7 @@ struct todo_pending_start {
 	char			 *project;
 	struct todo_card	 card;
 	enum todo_agent		 agent;
-	char			 *model, *by, *message;
+	char			 *model, *by, *message, *todo_uid;
 };
 static TAILQ_HEAD(, todo_pending_start) todo_pending =
     TAILQ_HEAD_INITIALIZER(todo_pending);
@@ -1120,7 +1120,7 @@ struct todo_pending_frame {
 	int64_t			 project_id;
 	struct todo_card	 card;
 	enum todo_agent		 agent;
-	size_t			 project, model, by, message;
+	size_t			 project, model, by, message, todo_uid;
 };
 
 struct todo_pending_deleted {
@@ -1196,6 +1196,10 @@ todo_pending_json(struct evbuffer *json, struct todo_pending_start *start)
 	evbuffer_add_printf(json, ",\"project_id\":%lld,\"project\":",
 	    (long long)start->project_id);
 	api_string(json, start->project);
+	if (start->todo_uid != NULL) {
+		evbuffer_add(json, ",\"todo_uid\":", 12);
+		api_string(json, start->todo_uid);
+	}
 	evbuffer_add(json, ",\"kind\":", 8);
 	api_string(json, todo_card_kind_names[start->card.kind]);
 	evbuffer_add_printf(json, ",\"number\":%lld,\"agent\":",
@@ -1341,6 +1345,7 @@ static void
 todo_api_free_pending(struct todo_pending_start *start)
 {
 	free(start->project);
+	free(start->todo_uid);
 	free(start->model);
 	free(start->by);
 	free(start->message);
@@ -1364,7 +1369,7 @@ todo_api_start_timer(__unused int fd, __unused short events, void *data)
 	struct todo_project		*p;
 	struct session			*s;
 	struct timeval			 now, wait;
-	const char			*error;
+	const char			*error, *uid;
 
 	if (server_is_exiting())
 		return;
@@ -1398,6 +1403,12 @@ todo_api_start_timer(__unused int fd, __unused short events, void *data)
 		error = "project has no session";
 	else {
 		error = todo_api_card_error(start->project_id, start->card);
+		if (error == NULL && start->card.kind == TODO_CARD_TODO) {
+			uid = todo_todo_uid(start->project_id, start->card.id);
+			if ((uid == NULL) != (start->todo_uid == NULL) ||
+			    (uid != NULL && strcmp(uid, start->todo_uid) != 0))
+				error = "todo was replaced";
+		}
 		if (error == NULL && todo_api_launch(s, &start->card,
 		    start->agent, start->message, start->model, start->by) == NULL)
 			error = "could not start agent";
@@ -1490,6 +1501,11 @@ todo_pending_parse(struct json_node *item)
 	start->message = todo_pending_string(item, "message");
 	if (start->project == NULL || start->by == NULL || start->message == NULL)
 		goto invalid;
+	if (json_find(item, "todo_uid") != NULL) {
+		start->todo_uid = todo_pending_string(item, "todo_uid");
+		if (start->todo_uid == NULL)
+			goto invalid;
+	}
 	model = json_find(item, "model");
 	if (model != NULL) {
 		start->model = todo_pending_string(item, "model");
@@ -1608,12 +1624,9 @@ todo_pending_load(int fd, int exiting)
 	root = json_parse_extended(input, NULL);
 	free(input);
 	if (root == NULL || json_find_array(root, "items", &items, NULL) != 0) {
-		failed = -1;
-		if (fd == -1) {
-			xasprintf(&corrupt, "%s.corrupt", path);
-			failed = rename(path, corrupt);
-			free(corrupt);
-		}
+		xasprintf(&corrupt, "%s.corrupt", path);
+		failed = rename(path, corrupt);
+		free(corrupt);
 		todo_pending_error(fd, "could not load scheduled starts from %s",
 		    path);
 		goto out;
@@ -1695,6 +1708,26 @@ todo_pending_save(int fd, int exiting)
 	free(path);
 }
 
+static int
+todo_pending_recv_all(int fd, void *data, size_t len)
+{
+	char	*buf = data;
+	ssize_t	 n;
+
+	while (len != 0) {
+		n = recv(fd, buf, len, 0);
+		if (n == -1 && errno == EINTR)
+			continue;
+		if (n == 0 && buf == data)
+			return (0);
+		if (n <= 0)
+			_exit(1);
+		buf += n;
+		len -= n;
+	}
+	return (1);
+}
+
 static char *
 todo_pending_receive(int fd, size_t len)
 {
@@ -1703,7 +1736,7 @@ todo_pending_receive(int fd, size_t len)
 	if (len == 0)
 		return (NULL);
 	s = xmalloc(len);
-	if (recv(fd, s, len, MSG_WAITALL) != (ssize_t)len)
+	if (!todo_pending_recv_all(fd, s, len))
 		_exit(1);
 	return (s);
 }
@@ -1713,13 +1746,25 @@ todo_pending_writer_loop(int fd)
 {
 	struct todo_pending_frame	 frame;
 	struct todo_pending_start	*start;
-	ssize_t				 n;
+	struct pollfd			 pfd = { .fd = fd, .events = POLLIN };
+	int				 n;
 
 	if (todo_pending_dirty)
 		todo_pending_save(fd, 0);
-	while ((n = recv(fd, &frame, sizeof frame, MSG_WAITALL)) != 0) {
-		if (n != sizeof frame)
-			_exit(1);
+	for (;;) {
+		if (todo_pending_load_failed) {
+			n = poll(&pfd, 1, 1000);
+			if (n == -1 && errno == EINTR)
+				continue;
+			if (n == -1)
+				_exit(1);
+			if (n == 0) {
+				todo_pending_save(fd, 0);
+				continue;
+			}
+		}
+		if (!todo_pending_recv_all(fd, &frame, sizeof frame))
+			break;
 		if (frame.op == OP_DEL) {
 			todo_pending_deleted(frame.id);
 			TAILQ_FOREACH(start, &todo_pending, entry) {
@@ -1741,6 +1786,7 @@ todo_pending_writer_loop(int fd)
 			start->model = todo_pending_receive(fd, frame.model);
 			start->by = todo_pending_receive(fd, frame.by);
 			start->message = todo_pending_receive(fd, frame.message);
+			start->todo_uid = todo_pending_receive(fd, frame.todo_uid);
 			TAILQ_INSERT_TAIL(&todo_pending, start, entry);
 		}
 		todo_pending_gen = frame.gen;
@@ -1887,12 +1933,16 @@ todo_pending_changed(enum todo_pending_op op, struct todo_pending_start *start)
 		frame.model = strlen(start->model) + 1;
 	frame.by = strlen(start->by) + 1;
 	frame.message = strlen(start->message) + 1;
+	if (start->todo_uid != NULL)
+		frame.todo_uid = strlen(start->todo_uid) + 1;
 	bufferevent_write(todo_pending_writer, &frame, sizeof frame);
 	bufferevent_write(todo_pending_writer, start->project, frame.project);
 	if (frame.model != 0)
 		bufferevent_write(todo_pending_writer, start->model, frame.model);
 	bufferevent_write(todo_pending_writer, start->by, frame.by);
 	bufferevent_write(todo_pending_writer, start->message, frame.message);
+	if (frame.todo_uid != 0)
+		bufferevent_write(todo_pending_writer, start->todo_uid, frame.todo_uid);
 }
 
 void
@@ -1901,8 +1951,10 @@ todo_pending_flush(void)
 	struct pollfd		 pfd;
 	struct bufferevent	*bev;
 	pid_t			 pid;
-	int			 status, n, writing = 1;
+	int			 status, n, writing, retried = 0;
 
+retry:
+	writing = 1;
 	if (todo_pending_writer_pid == -1 && todo_pending_dirty)
 		todo_pending_writer_spawn();
 	if ((pid = todo_pending_writer_pid) == -1)
@@ -1936,24 +1988,41 @@ todo_pending_flush(void)
 			break;
 	}
 	todo_pending_writer_close();
-	while (waitpid(pid, &status, 0) == -1) {
-		if (errno == EINTR)
-			continue;
-		if (errno != ECHILD)
-			server_add_message("could not wait for scheduled starts writer: %s",
-			    strerror(errno));
-		break;
+	do {
+		n = waitpid(pid, &status, 0);
+	} while (n == -1 && errno == EINTR);
+	if (n == -1 && errno != ECHILD) {
+		server_add_message("could not wait for scheduled starts writer: %s",
+		    strerror(errno));
+		return;
+	}
+	if (todo_pending_dirty && !retried && (n == -1 || WIFSIGNALED(status) ||
+	    (WIFEXITED(status) && WEXITSTATUS(status) != 0))) {
+		retried = 1;
+		goto retry;
 	}
 }
 
 void
-todo_pending_todo_removed(int64_t project_id, int64_t id)
+todo_pending_todos_updated(int64_t project_id, struct todo_items *old_todos,
+    struct todo_items *new_todos)
 {
 	struct todo_pending_start *start, *next;
+	struct todo_project *other;
 
+	if (TAILQ_EMPTY(&todo_pending))
+		return;
 	TAILQ_FOREACH_SAFE(start, &todo_pending, entry, next) {
-		if (start->project_id != project_id ||
-		    start->card.kind != TODO_CARD_TODO || start->card.id != id)
+		if (start->card.kind != TODO_CARD_TODO ||
+		    todo_item_find(old_todos, start->card.id) == NULL ||
+		    todo_item_find(new_todos, start->card.id) != NULL)
+			continue;
+		RB_FOREACH(other, todo_projects, &todo_projects) {
+			if (other->project_id != project_id &&
+			    todo_item_find(&other->todos, start->card.id) != NULL)
+				break;
+		}
+		if (other != NULL)
 			continue;
 		evtimer_del(&start->timer);
 		TAILQ_REMOVE(&todo_pending, start, entry);
@@ -2043,7 +2112,7 @@ todo_api_session_start(struct cmdq_item *item, struct api_call *call)
 	const char		*name = api_get(call, "--agent");
 	const char		*requested = api_get(call, "--model");
 	const char		*model;
-	const char		*error, *value;
+	const char		*error, *value, *uid;
 	enum todo_agent		 agent;
 	char			*kind, *reason, *card_by = NULL;
 	u_int			 i;
@@ -2171,6 +2240,11 @@ todo_api_session_start(struct cmdq_item *item, struct api_call *call)
 		start->project_id = p->project_id;
 		start->project = xstrdup(p->name);
 		start->card = card;
+		if (card.kind == TODO_CARD_TODO) {
+			uid = todo_todo_uid(p->project_id, card.id);
+			if (uid != NULL)
+				start->todo_uid = xstrdup(uid);
+		}
 		start->agent = agent;
 		start->by = xstrdup(by);
 		start->message = xstrdup(call->input);
