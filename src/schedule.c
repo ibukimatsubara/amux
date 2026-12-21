@@ -1769,35 +1769,31 @@ schedule_reload(void)
 	struct schedule		*old = schedules, *sc;
 	struct schedule_check	*check, *next;
 	u_int			 count = schedule_count, i, j;
-	int			*matched = NULL;
 
 	if (!schedule_started)
 		return;
 	schedules = NULL;
 	schedule_count = 0;
 	schedule_load();
-	if (schedule_count != 0)
-		matched = xcalloc(schedule_count, sizeof *matched);
 	for (i = 0; i < count; i++) {
-		for (j = 0; j < schedule_count; j++) {
-			sc = &schedules[j];
-			if (matched[j] || !schedule_same_config(&old[i], sc))
-				continue;
-			matched[j] = 1;
-			for (check = LIST_FIRST(&old[i].checks); check != NULL;
-			    check = next) {
-				next = LIST_NEXT(check, entry);
-				if (!schedule_has_project(sc, check->project_id))
+		for (check = LIST_FIRST(&old[i].checks); check != NULL;
+		    check = next) {
+			next = LIST_NEXT(check, entry);
+			for (j = 0; j < schedule_count; j++) {
+				sc = &schedules[j];
+				if (!schedule_same_config(&old[i], sc) ||
+				    sc->precheck == NULL ||
+				    !schedule_has_project(sc, check->project_id) ||
+				    schedule_check_find(sc, check->project_id) != NULL)
 					continue;
 				LIST_REMOVE(check, entry);
 				check->owner = sc;
 				LIST_INSERT_HEAD(&sc->checks, check, entry);
+				break;
 			}
-			break;
 		}
 		schedule_free(&old[i]);
 	}
-	free(matched);
 	free(old);
 	todo_redraw_clients();
 	for (i = 0; i < schedule_count; i++) {
