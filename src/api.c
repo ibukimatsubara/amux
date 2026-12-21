@@ -68,7 +68,7 @@ static const struct api_command api_commands[] = {
 	        "YYYY-MM-DDTHH:MM[:SS] with Z or +/-HH:MM." },
 	    { "--message-stdin", API_FLAG, 1, "The first message." } } },
 	{ "session pending", "session pending",
-	  "List scheduled starts; they expire on server restart.",
+	  "List scheduled starts; they survive server restart (expired ones are skipped).",
 	  "PendingSessionList", todo_api_session_pending,
 	  { { NULL, API_FLAG, 0, NULL } } },
 	{ "session cancel", "session cancel ID",

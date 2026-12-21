@@ -404,6 +404,7 @@ todo_clear(void)
 		while (!TAILQ_EMPTY(&p->todos)) {
 			t = TAILQ_FIRST(&p->todos);
 			TAILQ_REMOVE(&p->todos, t, entry);
+			free(t->uid);
 			free(t->title);
 			free(t->due);
 			free(t);
@@ -1681,7 +1682,7 @@ todo_update(int64_t project_id, struct json_node *todos)
 	struct todo_items	 new_todos;
 	struct todo		*todo, *todo1;
 	struct json_node	*node;
-	const char		*title, *status, *due;
+	const char		*title, *status, *due, *uid;
 	int64_t			 id, updated_at = 0;
 	enum todo_status	 st;
 
@@ -1703,6 +1704,9 @@ todo_update(int64_t project_id, struct json_node *todos)
 
 		todo = xmalloc(sizeof *todo);
 		todo->id = id;
+		todo->uid = NULL;
+		if (json_find_string(node, "uid", &uid, NULL) == 0 && *uid != '\0')
+			todo->uid = json_decode_string(uid);
 		todo->title = json_decode_string(title);
 		todo->status = st;
 		todo->due = NULL;
@@ -1713,8 +1717,11 @@ todo_update(int64_t project_id, struct json_node *todos)
 		TAILQ_INSERT_TAIL(&new_todos, todo, entry);
 	}
 	todo_keep_selection(project_id, &p->todos, &new_todos);
+	if (p->has_todos)
+		todo_pending_todos_updated(project_id, &p->todos, &new_todos);
 	TAILQ_FOREACH_SAFE(todo, &p->todos, entry, todo1) {
 		TAILQ_REMOVE(&p->todos, todo, entry);
+		free(todo->uid);
 		free(todo->title);
 		free(todo->due);
 		free(todo);
@@ -2577,6 +2584,14 @@ todo_find_todo(int64_t project_id, int64_t id)
 	if ((p = todo_find_project(project_id)) == NULL)
 		return (NULL);
 	return (todo_item_find(&p->todos, id));
+}
+
+const char *
+todo_todo_uid(int64_t project_id, int64_t id)
+{
+	struct todo *todo = todo_find_todo(project_id, id);
+
+	return (todo == NULL ? NULL : todo->uid);
 }
 
 static void
@@ -3538,6 +3553,7 @@ cmd_todo_exec(struct cmd *self, struct cmdq_item *item)
 void
 todo_stop(void)
 {
+	todo_pending_flush();
 	if (todo_helper_pid != -1)
 		kill(todo_helper_pid, SIGTERM);
 }
@@ -3554,6 +3570,7 @@ todo_start(void)
 	evtimer_set(&todo_close_finished_timer, todo_close_finished_callback,
 	    NULL);
 	todo_reload_settings(NULL);
+	todo_pending_restore();
 	todo_settings_watch_start();
 	todo_retry_callback(-1, 0, NULL);
 	events_add_sink("client-session-changed", todo_session_changed, NULL);

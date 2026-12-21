@@ -11,10 +11,13 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 
 #include <dirent.h>
+#include <errno.h>
 #include <event.h>
 #include <limits.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1087,20 +1090,136 @@ todo_api_session_show(struct cmdq_item *item, struct api_call *call)
 		todo_api_add_session(call->json, wl, wp);
 }
 
+enum todo_pending_clock { TODO_PENDING_DELAY, TODO_PENDING_AT };
+
 struct todo_pending_start {
 	TAILQ_ENTRY(todo_pending_start) entry;
 	struct event		 timer;
 	struct timeval		 due;
+	enum todo_pending_clock	 clock;
+	int			 restored;
 	char			 id[64];
 	char			 at[21];
 	int64_t			 project_id;
-	char			 *project;
+	char			 *project, *project_dir;
 	struct todo_card	 card;
 	enum todo_agent		 agent;
-	char			 *model, *by, *message;
+	char			 *model, *by, *message, *todo_uid;
 };
 static TAILQ_HEAD(, todo_pending_start) todo_pending =
     TAILQ_HEAD_INITIALIZER(todo_pending);
+
+enum todo_pending_op { OP_PUT, OP_DEL };
+
+struct todo_pending_frame {
+	enum todo_pending_op	 op;
+	uint64_t		 gen;
+	char			 id[64];
+	struct timeval		 due;
+	enum todo_pending_clock	 clock;
+	int64_t			 project_id;
+	struct todo_card	 card;
+	enum todo_agent		 agent;
+	size_t			 project, project_dir;
+	size_t			 model, by, message, todo_uid;
+};
+
+struct todo_pending_deleted {
+	LIST_ENTRY(todo_pending_deleted) entry;
+	char id[64];
+};
+static LIST_HEAD(, todo_pending_deleted) todo_pending_deleted_ids =
+    LIST_HEAD_INITIALIZER(todo_pending_deleted_ids);
+static int todo_pending_dirty, todo_pending_load_failed;
+static uint64_t todo_pending_gen;
+static pid_t todo_pending_writer_pid = -1;
+static int todo_pending_writer_fd = -1;
+static struct bufferevent *todo_pending_writer;
+static char *todo_pending_last_error;
+
+static void todo_pending_changed(enum todo_pending_op, struct todo_pending_start *);
+
+static void
+todo_pending_deleted(const char *id)
+{
+	struct todo_pending_deleted *deleted;
+
+	if (!todo_pending_load_failed)
+		return;
+	deleted = xmalloc(sizeof *deleted);
+	strlcpy(deleted->id, id, sizeof deleted->id);
+	LIST_INSERT_HEAD(&todo_pending_deleted_ids, deleted, entry);
+}
+
+static void
+todo_pending_loaded(void)
+{
+	struct todo_pending_deleted *deleted;
+
+	todo_pending_load_failed = 0;
+	while ((deleted = LIST_FIRST(&todo_pending_deleted_ids)) != NULL) {
+		LIST_REMOVE(deleted, entry);
+		free(deleted);
+	}
+}
+
+static char *
+todo_pending_path(int create)
+{
+	const char	*home = find_home();
+	char		*dir, *hex, *path;
+	size_t		 i, len;
+
+	if (home == NULL || socket_path == NULL)
+		return (NULL);
+	xasprintf(&dir, "%s/.local/state/amux/pending", home);
+	if (create)
+		todo_make_dir(dir);
+	len = strlen(socket_path);
+	hex = xcalloc(2 * len + 1, 1);
+	for (i = 0; i < len; i++)
+		xsnprintf(hex + 2 * i, 3, "%02x", (u_char)socket_path[i]);
+	xasprintf(&path, "%s/%s.json", dir, hex);
+	free(hex);
+	free(dir);
+	return (path);
+}
+
+static void
+todo_pending_json(struct evbuffer *json, struct todo_pending_start *start)
+{
+	evbuffer_add(json, "{\"id\":", 6);
+	api_string(json, start->id);
+	evbuffer_add_printf(json, ",\"due_sec\":%lld,\"due_usec\":%ld,"
+	    "\"clock\":", (long long)start->due.tv_sec,
+	    (long)start->due.tv_usec);
+	api_string(json, start->clock == TODO_PENDING_AT ? "at" : "delay");
+	evbuffer_add_printf(json, ",\"project_id\":%lld,\"project\":",
+	    (long long)start->project_id);
+	api_string(json, start->project);
+	if (start->project_dir != NULL) {
+		evbuffer_add(json, ",\"project_dir\":", 15);
+		api_string(json, start->project_dir);
+	}
+	if (start->todo_uid != NULL) {
+		evbuffer_add(json, ",\"todo_uid\":", 12);
+		api_string(json, start->todo_uid);
+	}
+	evbuffer_add(json, ",\"kind\":", 8);
+	api_string(json, todo_card_kind_names[start->card.kind]);
+	evbuffer_add_printf(json, ",\"number\":%lld,\"agent\":",
+	    (long long)start->card.id);
+	api_string(json, todo_agent_names[start->agent]);
+	if (start->model != NULL) {
+		evbuffer_add(json, ",\"model\":", 9);
+		api_string(json, start->model);
+	}
+	evbuffer_add(json, ",\"by\":", 6);
+	api_string(json, start->by);
+	evbuffer_add(json, ",\"message\":", 11);
+	api_string(json, start->message);
+	evbuffer_add(json, "}", 1);
+}
 
 static time_t
 todo_api_parse_at(const char *at)
@@ -1146,11 +1265,21 @@ todo_api_parse_at(const char *at)
 }
 
 static int
+todo_api_format_at(time_t when, char at[21])
+{
+	struct tm	 tm;
+
+	if (gmtime_r(&when, &tm) == NULL ||
+	    strftime(at, 21, "%Y-%m-%dT%H:%M:%SZ", &tm) != 20)
+		return (-1);
+	return (0);
+}
+
+static int
 todo_api_start_time(const char *delay, const char *at, struct timeval *wait,
     struct todo_pending_start *start)
 {
 	struct timeval	 now, due = { 0 };
-	struct tm	 tm;
 	char		*end;
 	long long	 n;
 	int		 unit;
@@ -1172,14 +1301,15 @@ todo_api_start_time(const char *delay, const char *at, struct timeval *wait,
 			return (-1);
 		due = now;
 		due.tv_sec += n * unit;
-	} else
+		start->clock = TODO_PENDING_DELAY;
+	} else {
 		due.tv_sec = todo_api_parse_at(at);
-	if (!timercmp(&due, &now, >) || gmtime_r(&due.tv_sec, &tm) == NULL ||
-	    strftime(start->at, sizeof start->at, "%Y-%m-%dT%H:%M:%SZ",
-	    &tm) != 20)
+		start->clock = TODO_PENDING_AT;
+	}
+	if (!timercmp(&due, &now, >) ||
+	    todo_api_format_at(due.tv_sec, start->at) != 0)
 		return (-1);
-	if (at != NULL)
-		start->due = due;
+	start->due = due;
 	timersub(&due, &now, wait);
 	return (0);
 }
@@ -1220,6 +1350,8 @@ static void
 todo_api_free_pending(struct todo_pending_start *start)
 {
 	free(start->project);
+	free(start->project_dir);
+	free(start->todo_uid);
 	free(start->model);
 	free(start->by);
 	free(start->message);
@@ -1229,7 +1361,7 @@ todo_api_free_pending(struct todo_pending_start *start)
 static int
 todo_api_arm_start(struct todo_pending_start *start, struct timeval *wait)
 {
-	if (start->due.tv_sec != 0 && wait->tv_sec >= 1) {
+	if (start->clock == TODO_PENDING_AT && wait->tv_sec >= 1) {
 		wait->tv_sec = 1;
 		wait->tv_usec = 0;
 	}
@@ -1240,12 +1372,15 @@ static void
 todo_api_start_timer(__unused int fd, __unused short events, void *data)
 {
 	struct todo_pending_start	*start = data;
+	struct todo_project		*p;
 	struct session			*s;
 	struct timeval			 now, wait;
-	const char			*error;
+	const char			*error, *uid;
 
-	if (start->due.tv_sec != 0) {
-		gettimeofday(&now, NULL);
+	if (server_is_exiting())
+		return;
+	gettimeofday(&now, NULL);
+	if (start->clock == TODO_PENDING_AT) {
 		if (timercmp(&now, &start->due, <)) {
 			timersub(&start->due, &now, &wait);
 			if (todo_api_arm_start(start, &wait) == 0)
@@ -1254,13 +1389,35 @@ todo_api_start_timer(__unused int fd, __unused short events, void *data)
 			goto done;
 		}
 	}
+	p = todo_find_project(start->project_id);
 	s = todo_project_session(start->project_id);
-	if (todo_find_project(start->project_id) == NULL)
+	if (start->restored && now.tv_sec - start_time.tv_sec < 30 &&
+	    (p == NULL || s == NULL ||
+	    (start->card.kind == TODO_CARD_TODO && !p->has_todos) ||
+	    (start->card.kind != TODO_CARD_TODO &&
+	    !github_cards_loaded(start->project_id)))) {
+		wait.tv_sec = 1;
+		wait.tv_usec = 0;
+		if (todo_api_arm_start(start, &wait) == 0)
+			return;
+		error = "could not rearm timer";
+		goto done;
+	}
+	if (p == NULL)
 		error = "project not found";
+	else if (start->project_dir != NULL && (p->dir == NULL ||
+	    strcmp(p->dir, start->project_dir) != 0))
+		error = "project was replaced";
 	else if (s == NULL)
 		error = "project has no session";
 	else {
 		error = todo_api_card_error(start->project_id, start->card);
+		if (error == NULL && start->card.kind == TODO_CARD_TODO) {
+			uid = todo_todo_uid(start->project_id, start->card.id);
+			if ((uid == NULL) != (start->todo_uid == NULL) ||
+			    (uid != NULL && strcmp(uid, start->todo_uid) != 0))
+				error = "todo was replaced";
+		}
 		if (error == NULL && todo_api_launch(s, &start->card,
 		    start->agent, start->message, start->model, start->by) == NULL)
 			error = "could not start agent";
@@ -1268,10 +1425,634 @@ todo_api_start_timer(__unused int fd, __unused short events, void *data)
 
 done:
 	TAILQ_REMOVE(&todo_pending, start, entry);
+	todo_pending_changed(OP_DEL, start);
 	if (error != NULL)
 		server_add_message("scheduled start %s failed: %s", start->id,
 		    error);
 	todo_api_free_pending(start);
+}
+
+static char *
+todo_pending_string(struct json_node *item, const char *key)
+{
+	const char	*raw;
+	char		*value;
+
+	if (json_find_string(item, key, &raw, NULL) != 0)
+		return (NULL);
+	value = json_decode_string(raw);
+	if (*value != '\0')
+		return (value);
+	free(value);
+	return (NULL);
+}
+
+static struct todo_pending_start *
+todo_pending_parse(struct json_node *item)
+{
+	struct todo_pending_start	*start, *other;
+	struct todo_pending_deleted	*deleted;
+	struct json_node		*model;
+	char				*id, *clock, *kind, *agent, *value;
+	int64_t				 sec, usec;
+	u_int				 i;
+
+	start = xcalloc(1, sizeof *start);
+	id = todo_pending_string(item, "id");
+	clock = todo_pending_string(item, "clock");
+	kind = todo_pending_string(item, "kind");
+	agent = todo_pending_string(item, "agent");
+	if (id == NULL || strlcpy(start->id, id, sizeof start->id) >=
+	    sizeof start->id || clock == NULL || kind == NULL || agent == NULL)
+		goto invalid;
+	LIST_FOREACH(deleted, &todo_pending_deleted_ids, entry) {
+		if (strcmp(deleted->id, id) == 0)
+			goto invalid;
+	}
+	TAILQ_FOREACH(other, &todo_pending, entry) {
+		if (strcmp(other->id, id) == 0)
+			goto invalid;
+	}
+	if (json_find_number(item, "due_sec", &sec, NULL) != 0 || sec <= 0 ||
+	    json_find_number(item, "due_usec", &usec, NULL) != 0 ||
+	    usec < 0 || usec >= 1000000 ||
+	    json_find_number(item, "project_id", &start->project_id, NULL) != 0 ||
+	    start->project_id < 0 ||
+	    json_find_number(item, "number", &start->card.id, NULL) != 0 ||
+	    start->card.id < 1)
+		goto invalid;
+	start->due.tv_sec = sec;
+	start->due.tv_usec = usec;
+	if (start->due.tv_sec != sec || todo_api_format_at(sec, start->at) != 0)
+		goto invalid;
+	if (strcmp(clock, "delay") == 0)
+		start->clock = TODO_PENDING_DELAY;
+	else if (strcmp(clock, "at") == 0)
+		start->clock = TODO_PENDING_AT;
+	else
+		goto invalid;
+	for (i = 0; i < nitems(todo_card_kind_names); i++) {
+		if (strcmp(kind, todo_card_kind_names[i]) == 0)
+			break;
+	}
+	if (i == nitems(todo_card_kind_names))
+		goto invalid;
+	start->card.kind = i;
+	for (i = 0; i < TODO_AGENT_COUNT; i++) {
+		if (strcmp(agent, todo_agent_names[i]) == 0)
+			break;
+	}
+	if (i == TODO_AGENT_COUNT)
+		goto invalid;
+	start->agent = i;
+	start->project = todo_pending_string(item, "project");
+	start->by = todo_pending_string(item, "by");
+	start->message = todo_pending_string(item, "message");
+	if (start->project == NULL || start->by == NULL || start->message == NULL)
+		goto invalid;
+	if (json_find(item, "project_dir") != NULL) {
+		start->project_dir = todo_pending_string(item, "project_dir");
+		if (start->project_dir == NULL)
+			goto invalid;
+	}
+	if (json_find(item, "todo_uid") != NULL) {
+		start->todo_uid = todo_pending_string(item, "todo_uid");
+		if (start->todo_uid == NULL)
+			goto invalid;
+	}
+	model = json_find(item, "model");
+	if (model != NULL) {
+		start->model = todo_pending_string(item, "model");
+		if (start->model == NULL) {
+			value = json_to_string(model);
+			if (strcmp(value, "null") != 0) {
+				free(value);
+				goto invalid;
+			}
+			free(value);
+		}
+	}
+	goto out;
+
+invalid:
+	todo_api_free_pending(start);
+	start = NULL;
+out:
+	free(id);
+	free(clock);
+	free(kind);
+	free(agent);
+	return (start);
+}
+
+static void
+todo_pending_error(int fd, const char *fmt, ...)
+{
+	va_list	 ap;
+	char	*text, *line;
+	int	 len;
+
+	va_start(ap, fmt);
+	xvasprintf(&text, fmt, ap);
+	va_end(ap);
+	if (fd == -1) {
+		server_add_message("%s", text);
+		free(text);
+		return;
+	}
+	if (todo_pending_last_error != NULL &&
+	    strcmp(todo_pending_last_error, text) == 0) {
+		free(text);
+		return;
+	}
+	free(todo_pending_last_error);
+	todo_pending_last_error = text;
+	len = xasprintf(&line, "\nE %s\n", text);
+	send(fd, line, len, MSG_DONTWAIT);
+	free(line);
+}
+
+static void
+todo_pending_reply(int fd, const char *data, size_t len)
+{
+	ssize_t n;
+
+	while (len != 0) {
+		n = write(fd, data, len);
+		if (n == -1 && errno == EINTR)
+			continue;
+		if (n <= 0)
+			_exit(1);
+		data += n;
+		len -= n;
+	}
+}
+
+static int
+todo_pending_arm(struct todo_pending_start *start)
+{
+	struct timeval now, wait;
+
+	gettimeofday(&now, NULL);
+	if (!timercmp(&start->due, &now, >)) {
+		server_add_message("scheduled start %s expired while server "
+		    "was stopped (%s)", start->id, start->at);
+		return (-1);
+	}
+	start->restored = 1;
+	timersub(&start->due, &now, &wait);
+	evtimer_set(&start->timer, todo_api_start_timer, start);
+	if (todo_api_arm_start(start, &wait) != 0) {
+		server_add_message("could not restore scheduled start %s", start->id);
+		return (-1);
+	}
+	TAILQ_INSERT_TAIL(&todo_pending, start, entry);
+	return (0);
+}
+
+static int
+todo_pending_load(int fd, int exiting)
+{
+	struct todo_pending_start	*start;
+	struct json_node		*root, *items, *item;
+	struct evbuffer			*line;
+	struct timeval			 now;
+	char				*path, *input, *corrupt;
+	int				 failed = 0;
+
+	if ((path = todo_pending_path(0)) == NULL)
+		return (-1);
+	if ((input = todo_read_file(path)) == NULL) {
+		if (errno != ENOENT) {
+			failed = -1;
+			if (fd == -1)
+				todo_pending_error(fd, "could not read scheduled "
+				    "starts from %s: %s", path, strerror(errno));
+			else
+				todo_pending_error(fd, "could not save scheduled "
+				    "starts to %s: %s", path, strerror(errno));
+		}
+		free(path);
+		return (failed);
+	}
+	root = json_parse_extended(input, NULL);
+	free(input);
+	if (root == NULL || json_find_array(root, "items", &items, NULL) != 0) {
+		xasprintf(&corrupt, "%s.corrupt", path);
+		failed = rename(path, corrupt);
+		free(corrupt);
+		todo_pending_error(fd, "could not load scheduled starts from %s",
+		    path);
+		goto out;
+	}
+	gettimeofday(&now, NULL);
+	for (item = json_array_first(items); item != NULL;
+	    item = json_array_next(item)) {
+		start = todo_pending_parse(item);
+		if (start == NULL) {
+			if (fd == -1)
+				server_add_message("invalid scheduled start in %s", path);
+			todo_pending_dirty = 1;
+			continue;
+		}
+		if (fd == -1) {
+			if (todo_pending_arm(start) != 0) {
+				todo_api_free_pending(start);
+				todo_pending_dirty = 1;
+			}
+			continue;
+		}
+		if (!exiting && !timercmp(&start->due, &now, >)) {
+			todo_pending_error(fd, "scheduled start %s expired while "
+			    "server was stopped (%s)", start->id, start->at);
+			todo_api_free_pending(start);
+			continue;
+		}
+		TAILQ_INSERT_TAIL(&todo_pending, start, entry);
+		if (!exiting) {
+			line = evbuffer_new();
+			evbuffer_add(line, "\nI ", 3);
+			todo_pending_json(line, start);
+			evbuffer_add(line, "\n", 1);
+			todo_pending_reply(fd, EVBUFFER_DATA(line), EVBUFFER_LENGTH(line));
+			evbuffer_free(line);
+		}
+	}
+out:
+	json_destroy_node(root);
+	free(path);
+	return (failed);
+}
+
+static void
+todo_pending_save(int fd, int exiting)
+{
+	struct todo_pending_start	*start;
+	struct evbuffer			*json;
+	char				*path, reply[64];
+	int				 len;
+
+	if (todo_pending_load_failed) {
+		if (todo_pending_load(fd, exiting) != 0)
+			return;
+		todo_pending_loaded();
+		todo_pending_reply(fd, "\nL\n", 3);
+	}
+	if ((path = todo_pending_path(1)) == NULL)
+		return;
+	json = evbuffer_new();
+	evbuffer_add(json, "{\"items\":[", 10);
+	TAILQ_FOREACH(start, &todo_pending, entry) {
+		if (start != TAILQ_FIRST(&todo_pending))
+			evbuffer_add(json, ",", 1);
+		todo_pending_json(json, start);
+	}
+	evbuffer_add(json, "]}", 3);
+	if (todo_write_private_file(path, EVBUFFER_DATA(json)) == 0) {
+		todo_pending_dirty = 0;
+		free(todo_pending_last_error);
+		todo_pending_last_error = NULL;
+		len = xsnprintf(reply, sizeof reply, "\nS %llu\n",
+		    (unsigned long long)todo_pending_gen);
+		todo_pending_reply(fd, reply, len);
+	} else
+		todo_pending_error(fd, "could not save scheduled starts to %s: %s",
+		    path, strerror(errno));
+	evbuffer_free(json);
+	free(path);
+}
+
+static int
+todo_pending_recv_all(int fd, void *data, size_t len)
+{
+	char	*buf = data;
+	ssize_t	 n;
+
+	while (len != 0) {
+		n = recv(fd, buf, len, 0);
+		if (n == -1 && errno == EINTR)
+			continue;
+		if (n == 0 && buf == data)
+			return (0);
+		if (n <= 0)
+			_exit(1);
+		buf += n;
+		len -= n;
+	}
+	return (1);
+}
+
+static char *
+todo_pending_receive(int fd, size_t len)
+{
+	char *s;
+
+	if (len == 0)
+		return (NULL);
+	s = xmalloc(len);
+	if (!todo_pending_recv_all(fd, s, len))
+		_exit(1);
+	return (s);
+}
+
+static void
+todo_pending_writer_loop(int fd)
+{
+	struct todo_pending_frame	 frame;
+	struct todo_pending_start	*start;
+	struct pollfd			 pfd = { .fd = fd, .events = POLLIN };
+	int				 n;
+
+	if (todo_pending_dirty)
+		todo_pending_save(fd, 0);
+	for (;;) {
+		if (todo_pending_load_failed) {
+			n = poll(&pfd, 1, 1000);
+			if (n == -1 && errno == EINTR)
+				continue;
+			if (n == -1)
+				_exit(1);
+			if (n == 0) {
+				todo_pending_save(fd, 0);
+				continue;
+			}
+		}
+		if (!todo_pending_recv_all(fd, &frame, sizeof frame))
+			break;
+		if (frame.op == OP_DEL) {
+			todo_pending_deleted(frame.id);
+			TAILQ_FOREACH(start, &todo_pending, entry) {
+				if (strcmp(start->id, frame.id) != 0)
+					continue;
+				TAILQ_REMOVE(&todo_pending, start, entry);
+				todo_api_free_pending(start);
+				break;
+			}
+		} else {
+			start = xcalloc(1, sizeof *start);
+			strlcpy(start->id, frame.id, sizeof start->id);
+			start->due = frame.due;
+			start->clock = frame.clock;
+			start->project_id = frame.project_id;
+			start->card = frame.card;
+			start->agent = frame.agent;
+			start->project = todo_pending_receive(fd, frame.project);
+			start->project_dir = todo_pending_receive(fd,
+			    frame.project_dir);
+			start->model = todo_pending_receive(fd, frame.model);
+			start->by = todo_pending_receive(fd, frame.by);
+			start->message = todo_pending_receive(fd, frame.message);
+			start->todo_uid = todo_pending_receive(fd, frame.todo_uid);
+			TAILQ_INSERT_TAIL(&todo_pending, start, entry);
+		}
+		todo_pending_gen = frame.gen;
+		todo_pending_dirty = 1;
+		todo_pending_save(fd, 0);
+	}
+	if (todo_pending_dirty || todo_pending_load_failed)
+		todo_pending_save(fd, 1);
+	_exit(0);
+}
+
+static void
+todo_pending_read(struct bufferevent *bev, void *flushing)
+{
+	struct todo_pending_start	*start;
+	struct json_node		*item;
+	char				*line;
+
+	while ((line = evbuffer_readln(bev->input, NULL, EVBUFFER_EOL_LF)) != NULL) {
+		if (strncmp(line, "E ", 2) == 0)
+			server_add_message("%s", line + 2);
+		else if (strcmp(line, "L") == 0 && flushing == NULL &&
+		    !server_is_exiting())
+			todo_pending_loaded();
+		else if (strncmp(line, "S ", 2) == 0) {
+			if (strtoull(line + 2, NULL, 10) >= todo_pending_gen)
+				todo_pending_dirty = 0;
+		} else if (strncmp(line, "I ", 2) == 0 && flushing == NULL &&
+		    !server_is_exiting()) {
+			item = json_parse_extended(line + 2, NULL);
+			start = item == NULL ? NULL : todo_pending_parse(item);
+			json_destroy_node(item);
+			if (start != NULL && todo_pending_arm(start) != 0) {
+				todo_pending_changed(OP_DEL, start);
+				todo_api_free_pending(start);
+			}
+		}
+		free(line);
+	}
+}
+
+static void
+todo_pending_writer_close(void)
+{
+	bufferevent_free(todo_pending_writer);
+	close(todo_pending_writer_fd);
+	todo_pending_writer = NULL;
+	todo_pending_writer_fd = -1;
+	todo_pending_writer_pid = -1;
+}
+
+static void
+todo_pending_writer_error(__unused struct bufferevent *bev, short events,
+    __unused void *data)
+{
+	if (events & (EVBUFFER_EOF|EVBUFFER_ERROR)) {
+		todo_pending_writer_close();
+		if (!server_is_exiting())
+			server_add_message("scheduled starts writer exited unexpectedly");
+	}
+}
+
+static void
+todo_pending_writer_spawn(void)
+{
+	int		 fds[2];
+	pid_t		 pid;
+	sigset_t	 set, oldset;
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, PF_UNSPEC, fds) != 0)
+		goto fail;
+	sigfillset(&set);
+	sigprocmask(SIG_BLOCK, &set, &oldset);
+	pid = fork();
+	if (pid == 0) {
+		proc_clear_signals(server_proc, 1);
+		signal(SIGINT, SIG_IGN);
+		signal(SIGTERM, SIG_IGN);
+		signal(SIGPIPE, SIG_IGN);
+		sigprocmask(SIG_SETMASK, &oldset, NULL);
+		close(fds[0]);
+		if (dup2(fds[1], STDIN_FILENO) == -1)
+			_exit(1);
+		close(STDOUT_FILENO);
+		close(STDERR_FILENO);
+		closefrom(STDERR_FILENO + 1);
+		todo_pending_writer_loop(STDIN_FILENO);
+	}
+	sigprocmask(SIG_SETMASK, &oldset, NULL);
+	close(fds[1]);
+	if (pid == -1) {
+		close(fds[0]);
+		goto fail;
+	}
+	setblocking(fds[0], 0);
+	todo_pending_writer = bufferevent_new(fds[0], todo_pending_read, NULL,
+	    todo_pending_writer_error, NULL);
+	if (todo_pending_writer == NULL) {
+		close(fds[0]);
+		goto fail;
+	}
+	todo_pending_writer_fd = fds[0];
+	todo_pending_writer_pid = pid;
+	bufferevent_enable(todo_pending_writer, EV_READ|EV_WRITE);
+	return;
+
+fail:
+	server_add_message("could not start scheduled starts writer: %s",
+	    strerror(errno));
+}
+
+void
+todo_pending_restore(void)
+{
+	todo_pending_load_failed = (todo_pending_load(-1, 0) != 0);
+	todo_pending_writer_spawn();
+}
+
+static void
+todo_pending_changed(enum todo_pending_op op, struct todo_pending_start *start)
+{
+	struct todo_pending_frame frame = { 0 };
+
+	todo_pending_dirty = 1;
+	frame.gen = ++todo_pending_gen;
+	if (op == OP_DEL)
+		todo_pending_deleted(start->id);
+	if (todo_pending_writer_pid == -1) {
+		todo_pending_writer_spawn();
+		return;
+	}
+	frame.op = op;
+	strlcpy(frame.id, start->id, sizeof frame.id);
+	if (op == OP_DEL) {
+		bufferevent_write(todo_pending_writer, &frame, sizeof frame);
+		return;
+	}
+	frame.due = start->due;
+	frame.clock = start->clock;
+	frame.project_id = start->project_id;
+	frame.card = start->card;
+	frame.agent = start->agent;
+	frame.project = strlen(start->project) + 1;
+	if (start->project_dir != NULL)
+		frame.project_dir = strlen(start->project_dir) + 1;
+	if (start->model != NULL)
+		frame.model = strlen(start->model) + 1;
+	frame.by = strlen(start->by) + 1;
+	frame.message = strlen(start->message) + 1;
+	if (start->todo_uid != NULL)
+		frame.todo_uid = strlen(start->todo_uid) + 1;
+	bufferevent_write(todo_pending_writer, &frame, sizeof frame);
+	bufferevent_write(todo_pending_writer, start->project, frame.project);
+	if (frame.project_dir != 0)
+		bufferevent_write(todo_pending_writer, start->project_dir,
+		    frame.project_dir);
+	if (frame.model != 0)
+		bufferevent_write(todo_pending_writer, start->model, frame.model);
+	bufferevent_write(todo_pending_writer, start->by, frame.by);
+	bufferevent_write(todo_pending_writer, start->message, frame.message);
+	if (frame.todo_uid != 0)
+		bufferevent_write(todo_pending_writer, start->todo_uid, frame.todo_uid);
+}
+
+void
+todo_pending_flush(void)
+{
+	struct pollfd		 pfd;
+	struct bufferevent	*bev;
+	pid_t			 pid;
+	int			 status, n, writing, retried = 0;
+
+retry:
+	writing = 1;
+	if (todo_pending_writer_pid == -1 && todo_pending_dirty)
+		todo_pending_writer_spawn();
+	if ((pid = todo_pending_writer_pid) == -1)
+		return;
+	bev = todo_pending_writer;
+	bufferevent_disable(bev, EV_READ|EV_WRITE);
+#ifdef HAVE_EVENT2_EVENT_H
+	evbuffer_unfreeze(bev->output, 1);
+	evbuffer_unfreeze(bev->input, 0);
+#endif
+	pfd.fd = todo_pending_writer_fd;
+	for (;;) {
+		if (writing && EVBUFFER_LENGTH(bev->output) == 0) {
+			shutdown(pfd.fd, SHUT_WR);
+			writing = 0;
+		}
+		pfd.events = POLLIN | (writing ? POLLOUT : 0);
+		if (poll(&pfd, 1, -1) == -1) {
+			if (errno == EINTR)
+				continue;
+			break;
+		}
+		if (pfd.revents & (POLLIN|POLLHUP|POLLERR)) {
+			n = evbuffer_read(bev->input, pfd.fd, -1);
+			if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR))
+				break;
+			todo_pending_read(bev, &pfd);
+		}
+		if ((pfd.revents & POLLOUT) && evbuffer_write(bev->output,
+		    pfd.fd) == -1 && errno != EAGAIN && errno != EINTR)
+			break;
+	}
+	todo_pending_writer_close();
+	do {
+		n = waitpid(pid, &status, 0);
+	} while (n == -1 && errno == EINTR);
+	if (n == -1 && errno != ECHILD) {
+		server_add_message("could not wait for scheduled starts writer: %s",
+		    strerror(errno));
+		return;
+	}
+	if (todo_pending_dirty && !retried && (n == -1 || WIFSIGNALED(status) ||
+	    (WIFEXITED(status) && WEXITSTATUS(status) != 0))) {
+		retried = 1;
+		goto retry;
+	}
+}
+
+void
+todo_pending_todos_updated(int64_t project_id, struct todo_items *old_todos,
+    struct todo_items *new_todos)
+{
+	struct todo_pending_start *start, *next;
+	struct todo_project *other;
+
+	if (TAILQ_EMPTY(&todo_pending))
+		return;
+	TAILQ_FOREACH_SAFE(start, &todo_pending, entry, next) {
+		if (start->card.kind != TODO_CARD_TODO ||
+		    todo_item_find(old_todos, start->card.id) == NULL ||
+		    todo_item_find(new_todos, start->card.id) != NULL)
+			continue;
+		RB_FOREACH(other, todo_projects, &todo_projects) {
+			if (other->project_id != project_id &&
+			    todo_item_find(&other->todos, start->card.id) != NULL)
+				break;
+		}
+		if (other != NULL)
+			continue;
+		evtimer_del(&start->timer);
+		TAILQ_REMOVE(&todo_pending, start, entry);
+		todo_pending_changed(OP_DEL, start);
+		server_add_message("scheduled start %s cancelled: todo was removed",
+		    start->id);
+		todo_api_free_pending(start);
+	}
 }
 
 static void
@@ -1281,8 +2062,9 @@ todo_api_add_pending(struct api_call *call, struct todo_pending_start *start)
 	const char	*kind = todo_card_kind_names[start->card.kind];
 	const char	*agent = todo_agent_names[start->agent];
 
-	evbuffer_add_printf(json, "{\"id\":\"%s\",\"at\":\"%s\",\"project\":",
-	    start->id, start->at);
+	evbuffer_add(json, "{\"id\":", 6);
+	api_string(json, start->id);
+	evbuffer_add_printf(json, ",\"at\":\"%s\",\"project\":", start->at);
 	api_string(json, start->project);
 	evbuffer_add_printf(json, ",\"about\":\"%s:%lld\",\"agent\":", kind,
 	    (long long)start->card.id);
@@ -1322,6 +2104,7 @@ todo_api_session_cancel(struct cmdq_item *item, struct api_call *call)
 			continue;
 		evtimer_del(&start->timer);
 		TAILQ_REMOVE(&todo_pending, start, entry);
+		todo_pending_changed(OP_DEL, start);
 		todo_api_add_pending(call, start);
 		todo_api_free_pending(start);
 		return;
@@ -1351,7 +2134,7 @@ todo_api_session_start(struct cmdq_item *item, struct api_call *call)
 	const char		*name = api_get(call, "--agent");
 	const char		*requested = api_get(call, "--model");
 	const char		*model;
-	const char		*error, *value;
+	const char		*error, *value, *uid;
 	enum todo_agent		 agent;
 	char			*kind, *reason, *card_by = NULL;
 	u_int			 i;
@@ -1478,7 +2261,13 @@ todo_api_session_start(struct cmdq_item *item, struct api_call *call)
 		    ++next_id);
 		start->project_id = p->project_id;
 		start->project = xstrdup(p->name);
+		start->project_dir = xstrdup(p->dir);
 		start->card = card;
+		if (card.kind == TODO_CARD_TODO) {
+			uid = todo_todo_uid(p->project_id, card.id);
+			if (uid != NULL)
+				start->todo_uid = xstrdup(uid);
+		}
 		start->agent = agent;
 		start->by = xstrdup(by);
 		start->message = xstrdup(call->input);
@@ -1491,6 +2280,7 @@ todo_api_session_start(struct cmdq_item *item, struct api_call *call)
 			return;
 		}
 		TAILQ_INSERT_TAIL(&todo_pending, start, entry);
+		todo_pending_changed(OP_PUT, start);
 		todo_api_add_pending(call, start);
 		return;
 	}

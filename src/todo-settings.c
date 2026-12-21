@@ -1028,51 +1028,92 @@ char *
 todo_read_file(const char *path)
 {
 	FILE	*f;
-	char	*input;
+	char	*input = NULL;
 	long	 size;
-	size_t	 n;
+	int	 error;
 
 	f = fopen(path, "rb");
 	if (f == NULL)
 		return (NULL);
+	errno = 0;
 	if (fseek(f, 0, SEEK_END) != 0 || (size = ftell(f)) < 0 ||
-	    fseek(f, 0, SEEK_SET) != 0) {
-		fclose(f);
-		return (NULL);
-	}
+	    fseek(f, 0, SEEK_SET) != 0)
+		goto fail;
 	input = xmalloc((size_t)size + 1);
-	n = fread(input, 1, (size_t)size, f);
+	errno = 0;
+	if (fread(input, 1, size, f) != (size_t)size || ferror(f))
+		goto fail;
 	fclose(f);
-	input[n] = '\0';
+	input[size] = '\0';
 	return (input);
+
+fail:
+	error = errno ? errno : EIO;
+	fclose(f);
+	free(input);
+	errno = error;
+	return (NULL);
+}
+
+static int
+todo_write_file_common(const char *path, const char *data, int private_file)
+{
+	FILE	*f;
+	size_t	 len = strlen(data);
+	char	*tmp;
+	int	 fd, error = 0;
+
+	if (private_file) {
+		xasprintf(&tmp, "%s.XXXXXX", path);
+		if ((fd = mkstemp(tmp)) == -1)
+			goto fail;
+		if ((f = fdopen(fd, "wb")) == NULL) {
+			error = errno;
+			close(fd);
+			goto remove;
+		}
+	} else {
+		xasprintf(&tmp, "%s.amux", path);
+		if ((f = fopen(tmp, "wb")) == NULL)
+			goto fail;
+	}
+	errno = 0;
+	if (fwrite(data, 1, len, f) != len)
+		error = errno ? errno : EIO;
+	if (fclose(f) != 0 && !error)
+		error = errno ? errno : EIO;
+	if (!error && rename(tmp, path) != 0)
+		error = errno;
+	if (!error) {
+		free(tmp);
+		return (0);
+	}
+
+remove:
+	unlink(tmp);
+fail:
+	if (!error)
+		error = errno;
+	free(tmp);
+	errno = error;
+	return (-1);
 }
 
 int
 todo_write_file(const char *path, const char *data)
 {
-	FILE	*f;
-	size_t	 len = strlen(data);
-	char	*tmp, real[PATH_MAX];
-	int	 error;
+	char	 real[PATH_MAX];
 
 	/* A symlinked file, from dotfiles say, is written through the link. */
 	if (realpath(path, real) != NULL)
 		path = real;
-	/* Write beside it and rename, so a failed write keeps the old file. */
-	xasprintf(&tmp, "%s.amux", path);
-	if ((f = fopen(tmp, "wb")) == NULL) {
-		free(tmp);
-		return (-1);
-	}
-	error = (fwrite(data, 1, len, f) != len);
-	if (fclose(f) != 0)
-		error = 1;
-	if (!error && rename(tmp, path) != 0)
-		error = 1;
-	if (error)
-		unlink(tmp);
-	free(tmp);
-	return (error ? -1 : 0);
+	return (todo_write_file_common(path, data, 0));
+}
+
+int
+todo_write_private_file(const char *path, const char *data)
+{
+	return (todo_write_file_common(path, data, 1));
 }
 
 /* Make a directory and its parents, ignoring ones already there. */

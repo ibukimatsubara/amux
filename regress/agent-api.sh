@@ -89,6 +89,7 @@ cleanup()
 {
 	$AMUX kill-server 2>/dev/null
 	[ -n "$TODO_PID" ] && kill "$TODO_PID" 2>/dev/null
+	[ -f "$DIR/todo.pid" ] && kill "$(cat "$DIR/todo.pid")" 2>/dev/null
 	[ -n "$FAKE_PID" ] && kill "$FAKE_PID" 2>/dev/null
 	rm -rf "$DIR"
 }
@@ -152,8 +153,9 @@ $AMUX help --json | check 'd["api_version"] == 1 and
 # --- a project with a TODO, an issue and a PR ---
 
 cat >"$DIR/fake-github.py" <<'EOF'
-import socket, sys, threading
+import os, socket, sys, threading, time
 path = sys.argv[1]
+delay_file = sys.argv[2]
 cards = ('{"event":"cards","project":"1","banner":null,"cards":['
     '{"number":7,"kind":"issue","title":"Build the API","column":"implementation","issues":[],"pending":null,"failed":null,"state":"todo"},'
     '{"number":8,"kind":"pr","title":"Add the API","column":"review","issues":[7],"pending":null,"failed":null,"state":"review_waiting","ci":"success","conflict":"clean"},'
@@ -167,6 +169,8 @@ def serve(conn):
     try:
         for line in f:
             if b'"subscribe"' in line:
+                if os.path.exists(delay_file):
+                    time.sleep(float(open(delay_file).read().strip()))
                 f.write(cards)
             else:
                 f.write(b'{"ok":true}\n')
@@ -176,7 +180,7 @@ while True:
     c, _ = srv.accept()
     threading.Thread(target=serve, args=(c,), daemon=True).start()
 EOF
-python3 "$DIR/fake-github.py" "$AMUX_GITHUB_SOCKET" &
+python3 "$DIR/fake-github.py" "$AMUX_GITHUB_SOCKET" "$DIR/github-delay" &
 FAKE_PID=$!
 $TEST_AMUX_TODO serve &
 TODO_PID=$!
@@ -653,6 +657,737 @@ by = subprocess.check_output(cmd + ["list-windows", "-t", "proj", "-F", "#{@star
                              text=True).splitlines()
 assert by.count("scheduled-bot") == by.count("scheduler") == 1, by
 mcp("cancel", error=True, id=one["id"])
+EOF
+
+env -u AMUX -u TMUX -u AMUX_BY python3 - "$HOME" "$DIR" "$TEST_AMUX_TODO" "$SOCKET" "$TODO_PID" $AMUX <<'EOF' || fail "pending session persistence"
+import datetime, json, os, pathlib, signal, stat, subprocess, sys, time
+home, workdir, todo_bin, todo_sock, initial_todo_pid, *cmd = sys.argv[1:]
+home_path = pathlib.Path(home)
+delay_file = pathlib.Path(workdir) / "github-delay"
+todo_pid_file = pathlib.Path(workdir) / "todo.pid"
+todo_procs = []
+first_todo_pid = int(initial_todo_pid)
+
+def wait_pid_gone(pid):
+    for _ in range(100):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.05)
+
+def stop_todos():
+    global first_todo_pid
+    if first_todo_pid is not None:
+        try:
+            os.kill(first_todo_pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        wait_pid_gone(first_todo_pid)
+        first_todo_pid = None
+    while todo_procs:
+        proc = todo_procs.pop()
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+def run_amux(*args, check=True, input_text=None):
+    return subprocess.run(cmd + list(args), input=input_text, text=True,
+                          capture_output=True, check=check)
+
+def cli(*args, message=""):
+    return json.loads(subprocess.check_output(cmd + ["session", *args, "--json"],
+                                              input=message, text=True))
+
+def mcp(action, error=False, **args):
+    requests = [{"id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": {"name": "persist-mcp", "version": "1"}}},
+        {"method": "notifications/initialized"},
+        {"id": 2, "method": "tools/call", "params": {
+            "name": "session_" + action, "arguments": args}}]
+    data = "".join(json.dumps(dict(r, jsonrpc="2.0")) + "\n" for r in requests)
+    out = subprocess.check_output(cmd + ["mcp"], input=data, text=True)
+    result = json.loads(out.splitlines()[-1])["result"]
+    assert bool(result.get("isError")) == error, result
+    if not error:
+        return json.loads(result["content"][0]["text"])
+
+def restart():
+    run_amux("kill-server", check=False)
+    for _ in range(100):
+        if run_amux("has-session", check=False).returncode != 0:
+            break
+        time.sleep(0.05)
+    stop_todos()
+    pathlib.Path(todo_sock).unlink(missing_ok=True)
+    proc = subprocess.Popen([todo_bin, "serve"],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL)
+    todo_procs.append(proc)
+    todo_pid_file.write_text(str(proc.pid), encoding="utf-8")
+    for _ in range(100):
+        if os.path.exists(todo_sock):
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("restarted amux-todo did not create socket")
+    run_amux("new-session", "-d", "-s", "main", "-x", "170", "-y", "30", "exec sleep 100")
+    for _ in range(100):
+        if run_amux("has-session", "-t", "proj", check=False).returncode == 0:
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("proj session did not return after restart")
+
+def wait_until(pred, msg, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if pred():
+            return
+        time.sleep(0.05)
+    raise AssertionError(msg)
+
+def pending_file_path():
+    sock = run_amux("display", "-p", "#{socket_path}").stdout.strip()
+    assert sock, "empty socket_path"
+    return home_path / ".local/state/amux/pending" / (sock.encode("utf-8").hex() + ".json")
+
+def read_persisted(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+def starts(prefix, message):
+    return [p.read_text(encoding="utf-8") for p in home_path.glob(prefix + "*")
+            if message in p.read_text(encoding="utf-8")]
+
+def messages():
+    return run_amux("show-messages", check=False).stdout
+
+pending_path = pending_file_path()
+pending_dir = pending_path.parent
+other_path = pending_dir / (b"/tmp/other-amux-socket".hex() + ".json")
+other_body = json.dumps({"items": [{
+    "id": "other-server-1",
+    "due_sec": int(time.time()) + 3600,
+    "due_usec": 0,
+    "clock": "at",
+    "project_id": 1,
+    "project": "proj",
+    "kind": "issue",
+    "number": 7,
+    "agent": "codex",
+    "by": "other",
+    "message": "belongs to another server",
+}]})
+
+p_delay = cli("start", "--project", "proj", "--about", "issue:7", "--agent", "codex",
+              "--model", "gpt-test", "--by", "persist-bot", "--delay", "30m",
+              "--message-stdin", message="kept delay")
+p_at = cli("start", "--project", "proj", "--about", "issue:7", "--agent", "codex",
+           "--at", "2099-12-20T16:00+09:00", "--message-stdin", message="kept at null model")
+assert p_at["model"] is None, p_at
+rich_msg = "日本語の予約\n\"quote\" \\slash"
+p_mcp = mcp("start", project="proj", about="issue:7", agent="codex", model="gpt-test",
+            delay="3s", message=rich_msg)
+p_cancel = mcp("start", project="proj", about="issue:7", agent="codex", model="gpt-test",
+               delay="30m", message="cancelled before restart")
+cli("cancel", p_cancel["id"])
+
+route_file = home_path / ".dsh-tui/model.json"
+orig_route = route_file.read_text(encoding="utf-8")
+p_dsh = mcp("start", project="proj", about="issue:7", agent="dsh-tui",
+            model="deepseek-v4-pro", delay="3s", message="persisted dsh route", by="route-persist")
+route_file.write_text('{"provider":"another","model":"another"}', encoding="utf-8")
+
+wait_until(lambda: pending_path.exists() and len(read_persisted(pending_path)["items"]) == 4,
+           "pending file did not record 4 live reservations")
+assert stat.S_IMODE(pending_dir.stat().st_mode) == 0o700, oct(pending_dir.stat().st_mode)
+assert stat.S_IMODE(pending_path.stat().st_mode) == 0o600, oct(pending_path.stat().st_mode)
+other_path.write_text(other_body, encoding="utf-8")
+
+restart()
+restored = {r["id"]: r for r in cli("pending")["items"]}
+assert set(restored) == {p_delay["id"], p_at["id"], p_mcp["id"], p_dsh["id"]}, restored
+assert "other-server-1" not in restored
+assert restored[p_delay["id"]]["model"] == "gpt-test"
+assert restored[p_delay["id"]]["by"] == "persist-bot"
+assert restored[p_at["id"]]["model"] is None
+assert restored[p_at["id"]]["at"] == p_at["at"]
+assert restored[p_mcp["id"]]["by"] == "persist-mcp"
+assert other_path.read_text(encoding="utf-8") == other_body
+
+wait_until(lambda: starts("codex-args-", rich_msg) and starts("dsh-tui-args-", "persisted dsh route"),
+           "restored reservations did not launch")
+route_file.write_text(orig_route, encoding="utf-8")
+assert len(starts("codex-args-", rich_msg)) == 1, "rich message did not round-trip intact"
+dsh_argv = starts("dsh-tui-args-", "persisted dsh route")[0].splitlines()
+assert any('provider: "deepseek-official"' in pathlib.Path(dsh_argv[i + 1]).read_text()
+           for i, arg in enumerate(dsh_argv) if arg == "--patch"), "restored dsh provider changed"
+wait_until(lambda: {r["id"] for r in read_persisted(pending_path)["items"]} == {p_delay["id"], p_at["id"]},
+           "launched reservations were not deleted from pending file")
+
+restart()
+assert {r["id"] for r in cli("pending")["items"]} == {p_delay["id"], p_at["id"]}
+assert len(starts("codex-args-", rich_msg)) == 1, "launched reservation fired twice after restart"
+cli("cancel", p_delay["id"])
+cli("cancel", p_at["id"])
+wait_until(lambda: read_persisted(pending_path)["items"] == [],
+           "cancelled reservations were not removed from pending file")
+
+expired_id = "expired-persist-1"
+pending_path.write_text(json.dumps({"items": [{
+    "id": expired_id,
+    "due_sec": int(time.time()) - 60,
+    "due_usec": 0,
+    "clock": "at",
+    "project_id": 1,
+    "project": "proj",
+    "kind": "issue",
+    "number": 7,
+    "agent": "codex",
+    "by": "expire-test",
+    "message": "expired must not run",
+}]}), encoding="utf-8")
+os.chmod(pending_path, 0o600)
+restart()
+assert not cli("pending")["items"]
+assert not starts("codex-args-", "expired must not run")
+wait_until(lambda: read_persisted(pending_path)["items"] == [],
+           "expired reservation was not deleted from pending file")
+msgs = messages()
+assert expired_id in msgs and "expired" in msgs, msgs
+
+delay_file.write_text("2.5\n", encoding="utf-8")
+try:
+    p_sync = cli("start", "--project", "proj", "--about", "issue:7", "--agent", "codex",
+                 "--model", "gpt-test", "--delay", "1s", "--message-stdin",
+                 message="wait for github sync")
+    wait_until(lambda: any(r["id"] == p_sync["id"] for r in read_persisted(pending_path)["items"]),
+               "sync test reservation was not saved")
+    restart()
+    time.sleep(1.5)
+    assert any(r["id"] == p_sync["id"] for r in cli("pending")["items"]), \
+        "restored reservation was dropped before GitHub cards loaded"
+    wait_until(lambda: starts("codex-args-", "wait for github sync"),
+               "restored reservation did not launch after delayed GitHub sync", timeout=8.0)
+    wait_until(lambda: read_persisted(pending_path)["items"] == [],
+               "sync test reservation stayed in pending file after launch")
+finally:
+    delay_file.unlink(missing_ok=True)
+
+p_exit = cli("start", "--project", "proj", "--about", "issue:7", "--agent", "codex",
+             "--model", "gpt-test", "--delay", "1s", "--message-stdin",
+             message="must survive exiting server")
+wait_until(lambda: any(r["id"] == p_exit["id"] for r in read_persisted(pending_path)["items"]),
+           "exit test reservation was not saved")
+run_amux("run-shell", "-b", "sleep 2")
+run_amux("kill-server")
+for _ in range(100):
+    if run_amux("has-session", check=False).returncode != 0:
+        break
+    time.sleep(0.05)
+time.sleep(2.2)
+assert any(r["id"] == p_exit["id"] for r in read_persisted(pending_path)["items"]), \
+    "exiting server deleted pending reservation on timer tick"
+assert not starts("codex-args-", "must survive exiting server")
+restart()
+assert not cli("pending")["items"]
+assert p_exit["id"] in messages() and "expired" in messages(), messages()
+
+corrupt_backup = pathlib.Path(str(pending_path) + ".corrupt")
+corrupt_backup.unlink(missing_ok=True)
+pending_path.write_text("{broken", encoding="utf-8")
+os.chmod(pending_path, 0o600)
+restart()
+assert not cli("pending")["items"]
+assert corrupt_backup.read_text(encoding="utf-8") == "{broken"
+assert "could not load scheduled starts" in messages(), messages()
+
+if os.geteuid() != 0:
+    corrupt_backup.unlink(missing_ok=True)
+    pending_path.write_text('{"items":[]}', encoding="utf-8")
+    os.chmod(pending_path, 0o000)
+    try:
+        restart()
+        assert not cli("pending")["items"]
+        assert not corrupt_backup.exists(), "unreadable file was treated as corrupt"
+        assert "could not read scheduled starts" in messages(), messages()
+    finally:
+        os.chmod(pending_path, 0o600)
+
+    secret_msg = "do-not-leak-message-body"
+    p_fail = cli("start", "--project", "proj", "--about", "issue:7", "--agent", "codex",
+                 "--model", "gpt-test", "--delay", "30m", "--message-stdin",
+                 message=secret_msg)
+    wait_until(lambda: any(r["id"] == p_fail["id"] for r in read_persisted(pending_path)["items"]),
+               "save-failure test reservation was not saved")
+    os.chmod(pending_dir, 0o500)
+    try:
+        cli("cancel", p_fail["id"])
+        wait_until(lambda: "could not save scheduled starts" in messages(),
+                   "save failure was not logged")
+        assert secret_msg not in messages(), "message body leaked into show-messages"
+    finally:
+        os.chmod(pending_dir, 0o700)
+    restart()
+    assert not cli("pending")["items"], "cancelled reservation came back after save failure"
+    assert read_persisted(pending_path)["items"] == []
+
+def server_pid():
+    return int(run_amux("display", "-p", "#{pid}").stdout.strip())
+
+def writer_pids():
+    spid = server_pid()
+    try:
+        sexe = os.readlink(f"/proc/{spid}/exe")
+    except OSError:
+        return []
+    found = []
+    for entry in pathlib.Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        cpid = int(entry.name)
+        if cpid == spid:
+            continue
+        try:
+            stat_text = (entry / "stat").read_text(encoding="utf-8")
+            ppid = int(stat_text.rsplit(")", 1)[1].split()[1])
+            if ppid == spid and os.readlink(entry / "exe") == sexe:
+                found.append(cpid)
+        except OSError:
+            continue
+    return found
+
+def todo_rpc(req):
+    import socket as sock_mod
+    with sock_mod.socket(sock_mod.AF_UNIX, sock_mod.SOCK_STREAM) as s:
+        s.connect(todo_sock)
+        s.sendall((json.dumps(req) + "\n").encode("utf-8"))
+        buf = b""
+        while b"\n" not in buf:
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            buf += chunk
+    resp = json.loads(buf.decode("utf-8").splitlines()[0])
+    assert resp.get("ok"), (req, resp)
+    return resp
+
+def project_id(name):
+    for p in todo_rpc({"op": "list_projects"})["projects"]:
+        if p["name"] == name:
+            return p["id"]
+    raise AssertionError(f"project not found: {name}")
+
+if pathlib.Path("/proc").is_dir():
+    w_list = writer_pids()
+    assert len(w_list) == 1, f"expected one async pending writer child, got {w_list}"
+    wpid = w_list[0]
+    bulk_ids = []
+    os.kill(wpid, signal.SIGSTOP)
+    try:
+        for i in range(20):
+            body = f"bulk-{i}-" + ("x" * 1024)
+            p = cli("start", "--project", "proj", "--about", "issue:7", "--agent", "codex",
+                    "--model", "gpt-test", "--delay", "30m", "--message-stdin", message=body)
+            bulk_ids.append(p["id"])
+        listed = {r["id"] for r in cli("pending")["items"]}
+        assert set(bulk_ids).issubset(listed), listed
+        cli("cancel", bulk_ids.pop())
+    finally:
+        os.kill(wpid, signal.SIGCONT)
+    wait_until(lambda: set(bulk_ids).issubset({r["id"] for r in read_persisted(pending_path)["items"]}),
+               "paused writer did not flush bulk reservations after SIGCONT")
+    for bid in bulk_ids:
+        cli("cancel", bid)
+    wait_until(lambda: read_persisted(pending_path)["items"] == [],
+               "bulk cancelled reservations remained in pending file")
+
+if os.geteuid() != 0:
+    old_live = cli("start", "--project", "proj", "--about", "issue:7", "--agent", "codex",
+                   "--model", "gpt-test", "--delay", "8s", "--message-stdin",
+                   message="old live recovered without restart")
+    old_keep = cli("start", "--project", "proj", "--about", "issue:7", "--agent", "codex",
+                   "--model", "gpt-test", "--delay", "30m", "--message-stdin",
+                   message="old keep secret body")
+    wait_until(lambda: {r["id"] for r in read_persisted(pending_path)["items"]} ==
+               {old_live["id"], old_keep["id"]},
+               "old reservations were not saved before unreadable restart")
+    os.chmod(pending_path, 0o000)
+    try:
+        restart()
+        assert not cli("pending")["items"]
+        assert not corrupt_backup.exists()
+        new_blocked = cli("start", "--project", "proj", "--about", "issue:7", "--agent", "codex",
+                          "--model", "gpt-test", "--delay", "30m", "--message-stdin",
+                          message="new while unreadable secret")
+        wait_until(lambda: "could not save scheduled starts" in messages(),
+                   "save failure during unreadable file was not logged")
+        assert "new while unreadable secret" not in messages()
+    finally:
+        os.chmod(pending_path, 0o600)
+    saved_after_unreadable = {r["id"] for r in read_persisted(pending_path)["items"]}
+    assert {old_live["id"], old_keep["id"]}.issubset(saved_after_unreadable), saved_after_unreadable
+    wait_until(lambda: {old_keep["id"], new_blocked["id"]}.issubset(
+        {r["id"] for r in cli("pending")["items"]}),
+        "existing reservations were not restored into parent timers after permission recovery without new changes",
+        timeout=8.0)
+    new_ok = cli("start", "--project", "proj", "--about", "issue:7", "--agent", "codex",
+                 "--model", "gpt-test", "--delay", "30m", "--message-stdin",
+                 message="new after permission restored")
+    wait_until(lambda: {old_keep["id"], new_blocked["id"], new_ok["id"]}.issubset(
+        {r["id"] for r in cli("pending")["items"]}),
+        "existing reservations were not restored into parent timers after permission recovery")
+    wait_until(lambda: starts("codex-args-", "old live recovered without restart"),
+               "recovered reservation did not fire without another restart", timeout=14.0)
+    wait_until(lambda: {old_keep["id"], new_blocked["id"], new_ok["id"]} ==
+               {r["id"] for r in read_persisted(pending_path)["items"]},
+               "merged reservations were not persisted accurately")
+    for rid in (old_keep["id"], new_blocked["id"], new_ok["id"]):
+        cli("cancel", rid)
+    wait_until(lambda: read_persisted(pending_path)["items"] == [],
+               "recovered reservations were not deleted after cancel")
+
+if os.geteuid() != 0:
+    corrupt_backup.unlink(missing_ok=True)
+    pending_path.write_text("{broken-keep", encoding="utf-8")
+    os.chmod(pending_path, 0o600)
+    os.chmod(pending_dir, 0o500)
+    try:
+        restart()
+        assert not cli("pending")["items"]
+        assert not corrupt_backup.exists()
+        assert "could not load scheduled starts" in messages(), messages()
+        assert pending_path.read_text(encoding="utf-8") == "{broken-keep"
+    finally:
+        os.chmod(pending_dir, 0o700)
+    p_after_corrupt = cli("start", "--project", "proj", "--about", "issue:7", "--agent", "codex",
+                          "--model", "gpt-test", "--delay", "30m", "--message-stdin",
+                          message="saved after corrupt backup recovered")
+    wait_until(lambda: corrupt_backup.exists() and pending_path.exists() and any(
+        r["id"] == p_after_corrupt["id"] for r in read_persisted(pending_path)["items"]),
+        "writer did not move corrupt file aside and save new reservation after permission recovery",
+        timeout=8.0)
+    assert corrupt_backup.read_text(encoding="utf-8") == "{broken-keep"
+    restart()
+    assert any(r["id"] == p_after_corrupt["id"] for r in cli("pending")["items"]), \
+        "reservation saved after corrupt recovery vanished on restart"
+    cli("cancel", p_after_corrupt["id"])
+    wait_until(lambda: read_persisted(pending_path)["items"] == [],
+               "after-corrupt reservation was not removed on cancel")
+
+if pathlib.Path("/proc").is_dir():
+    p_kill = cli("start", "--project", "proj", "--about", "issue:7", "--agent", "codex",
+                 "--model", "gpt-test", "--delay", "30m", "--message-stdin",
+                 message="cancel after writer crash")
+    wait_until(lambda: any(r["id"] == p_kill["id"] for r in read_persisted(pending_path)["items"]),
+               "writer-crash reservation was not saved")
+    w_list = writer_pids()
+    assert len(w_list) == 1, w_list
+    os.kill(w_list[0], signal.SIGKILL)
+    wait_pid_gone(w_list[0])
+    wait_until(lambda: "writer exited unexpectedly" in messages(),
+               "writer crash was not logged")
+    cli("cancel", p_kill["id"])
+    restart()
+    assert not cli("pending")["items"], "cancelled reservation came back after writer crash"
+    assert read_persisted(pending_path)["items"] == []
+
+    p_flush_kill = cli("start", "--project", "proj", "--about", "issue:7", "--agent", "codex",
+                       "--model", "gpt-test", "--delay", "30m", "--message-stdin",
+                       message="cancel during flush writer crash")
+    wait_until(lambda: any(r["id"] == p_flush_kill["id"] for r in read_persisted(pending_path)["items"]),
+               "flush-crash reservation was not saved")
+    w_list = writer_pids()
+    assert len(w_list) == 1, w_list
+    wpid = w_list[0]
+    os.kill(wpid, signal.SIGSTOP)
+    cli("cancel", p_flush_kill["id"])
+    killer = subprocess.Popen(cmd + ["kill-server"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(0.2)
+    os.kill(wpid, signal.SIGKILL)
+    killer.wait(timeout=10)
+    restart()
+    assert not cli("pending")["items"], "cancelled reservation came back after writer died during flush"
+    assert read_persisted(pending_path)["items"] == []
+
+    old_f7 = cli("start", "--project", "proj", "--about", "issue:7", "--agent", "codex",
+                 "--model", "gpt-test", "--delay", "30m", "--message-stdin",
+                 message="must survive flush retry after L")
+    wait_until(lambda: any(r["id"] == old_f7["id"] for r in read_persisted(pending_path)["items"]),
+               "f7 old reservation was not saved")
+    os.chmod(pending_path, 0o000)
+    try:
+        restart()
+        assert not cli("pending")["items"]
+        w_list = writer_pids()
+        assert len(w_list) == 1, w_list
+        wpid = w_list[0]
+        os.kill(wpid, signal.SIGSTOP)
+        new_f7_ids = []
+        for i in range(60):
+            p = cli("start", "--project", "proj", "--about", "issue:7", "--agent", "codex",
+                    "--model", "gpt-test", "--delay", "30m", "--message-stdin",
+                    message=f"f7-new-{i}-" + ("z" * 4096))
+            new_f7_ids.append(p["id"])
+        os.chmod(pending_path, 0o600)
+        spid = server_pid()
+        orig_ino = pending_path.stat().st_ino
+        killer = subprocess.Popen(cmd + ["kill-server"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(0.15)
+        os.kill(wpid, signal.SIGCONT)
+        killed_mid_flush = False
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            try:
+                cur_ino = pending_path.stat().st_ino
+            except OSError:
+                continue
+            if cur_ino != orig_ino:
+                time.sleep(0.005)
+                try:
+                    os.kill(wpid, signal.SIGKILL)
+                    killed_mid_flush = True
+                except ProcessLookupError:
+                    pass
+                break
+            try:
+                os.kill(spid, 0)
+            except ProcessLookupError:
+                break
+        killer.wait(timeout=10)
+        wait_pid_gone(spid)
+    finally:
+        if pending_path.exists():
+            os.chmod(pending_path, 0o600)
+    assert killed_mid_flush, "did not hit mid-flush window after L recovery"
+    restart()
+    after_f7 = {r["id"] for r in cli("pending")["items"]}
+    assert old_f7["id"] in after_f7, f"old reservation lost on flush retry after L: {len(after_f7)} items"
+    for rid in list(after_f7):
+        cli("cancel", rid)
+    wait_until(lambda: read_persisted(pending_path)["items"] == [],
+               "f7 cleanup failed")
+
+if os.geteuid() != 0:
+    os.chmod(pending_dir, 0o500)
+    try:
+        for i in range(40):
+            p = cli("start", "--project", "proj", "--about", "issue:7", "--agent", "codex",
+                    "--model", "gpt-test", "--delay", "30m", "--message-stdin",
+                    message=f"err-flood-{i}-" + ("y" * 512))
+            cli("cancel", p["id"])
+        wait_until(lambda: "could not save scheduled starts" in messages(),
+                   "repeated save failure was not logged")
+        run_amux("kill-server")
+        for _ in range(100):
+            if run_amux("has-session", check=False).returncode != 0:
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("server deadlocked on shutdown after repeated save failures")
+    finally:
+        os.chmod(pending_dir, 0o700)
+    restart()
+
+proj_id = project_id("proj")
+proj2_dir = home_path / "proj2"
+proj2_dir.mkdir(exist_ok=True)
+run_amux("project", "add", str(proj2_dir))
+wait_until(lambda: any(p["name"] == "proj2" for p in todo_rpc({"op": "list_projects"})["projects"]),
+           "proj2 was not registered")
+proj2_id = project_id("proj2")
+
+moved = todo_rpc({"op": "add", "project_id": proj_id, "title": "move me"})["todo"]
+wait_until(lambda: any(t["id"] == str(moved["id"]) for t in json.loads(
+    run_amux("todo", "list", "--project", "proj", "--json").stdout)["items"]),
+    "movable TODO did not appear in proj")
+p_move = cli("start", "--project", "proj", "--about", f"todo:{moved['id']}", "--agent", "codex",
+             "--model", "gpt-test", "--delay", "30m", "--message-stdin",
+             message="survive project move")
+todo_rpc({"op": "set_project", "id": moved["id"], "project_id": proj2_id})
+wait_until(lambda: any(t["id"] == str(moved["id"]) for t in json.loads(
+    run_amux("todo", "list", "--project", "proj2", "--json").stdout)["items"]),
+    "movable TODO did not move to proj2")
+time.sleep(0.3)
+assert any(r["id"] == p_move["id"] for r in cli("pending")["items"]), \
+    "moving TODO to another project cancelled its reservation"
+todo_rpc({"op": "set_project", "id": moved["id"], "project_id": proj_id})
+wait_until(lambda: any(t["id"] == str(moved["id"]) for t in json.loads(
+    run_amux("todo", "list", "--project", "proj", "--json").stdout)["items"]),
+    "movable TODO did not move back to proj")
+cli("cancel", p_move["id"])
+
+w_move_del = todo_rpc({"op": "add", "project_id": proj_id, "title": "指示待ち", "waiting": True})["todo"]
+wait_until(lambda: any(t["id"] == str(w_move_del["id"]) for t in json.loads(
+    run_amux("todo", "list", "--project", "proj", "--json").stdout)["items"]),
+    "move-delete waiting TODO did not appear")
+p_move_del = cli("start", "--project", "proj", "--about", f"todo:{w_move_del['id']}", "--agent", "codex",
+                 "--model", "gpt-test", "--delay", "30m", "--message-stdin",
+                 message="cancel after move and delete")
+todo_rpc({"op": "set_project", "id": w_move_del["id"], "project_id": proj2_id})
+wait_until(lambda: any(t["id"] == str(w_move_del["id"]) for t in json.loads(
+    run_amux("todo", "list", "--project", "proj2", "--json").stdout)["items"]),
+    "move-delete TODO did not move to proj2")
+todo_rpc({"op": "discard_waiting", "id": w_move_del["id"]})
+wait_until(lambda: all(r["id"] != p_move_del["id"] for r in cli("pending")["items"]),
+           "discarding moved TODO in destination project did not cancel its reservation")
+assert p_move_del["id"] in messages() and "todo was removed" in messages(), messages()
+
+w_live = todo_rpc({"op": "add", "project_id": proj_id, "title": "指示待ち", "waiting": True})["todo"]
+wait_until(lambda: any(t["id"] == str(w_live["id"]) for t in json.loads(
+    run_amux("todo", "list", "--project", "proj", "--json").stdout)["items"]),
+    "live waiting TODO did not appear")
+p_live = cli("start", "--project", "proj", "--about", f"todo:{w_live['id']}", "--agent", "codex",
+             "--model", "gpt-test", "--delay", "30m", "--message-stdin",
+             message="cancel on live removal secret")
+todo_rpc({"op": "discard_waiting", "id": w_live["id"]})
+wait_until(lambda: all(r["id"] != p_live["id"] for r in cli("pending")["items"]),
+           "discarding waiting TODO did not cancel its reservation")
+assert p_live["id"] in messages() and "todo was removed" in messages(), messages()
+assert "cancel on live removal secret" not in messages()
+
+w_reuse = todo_rpc({"op": "add", "project_id": proj_id, "title": "指示待ち", "waiting": True})["todo"]
+wait_until(lambda: any(t["id"] == str(w_reuse["id"]) for t in json.loads(
+    run_amux("todo", "list", "--project", "proj", "--json").stdout)["items"]),
+    "reuse waiting TODO did not appear")
+p_reuse = cli("start", "--project", "proj", "--about", f"todo:{w_reuse['id']}", "--agent", "codex",
+              "--model", "gpt-test", "--delay", "6s", "--message-stdin",
+              message="must not run on replacement")
+wait_until(lambda: any(r["id"] == p_reuse["id"] for r in read_persisted(pending_path)["items"]),
+           "reuse test reservation was not saved")
+import socket as sock_mod
+holder = sock_mod.socket(sock_mod.AF_UNIX, sock_mod.SOCK_STREAM)
+holder.connect(todo_sock)
+holder.sendall(b'{"op":"subscribe"}\n')
+try:
+    run_amux("kill-server")
+    for _ in range(100):
+        if run_amux("has-session", check=False).returncode != 0:
+            break
+        time.sleep(0.05)
+    todo_rpc({"op": "discard_waiting", "id": w_reuse["id"]})
+    time.sleep(0.3)
+finally:
+    holder.close()
+stop_todos()
+pathlib.Path(todo_sock).unlink(missing_ok=True)
+proc = subprocess.Popen([todo_bin, "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+todo_procs.append(proc)
+todo_pid_file.write_text(str(proc.pid), encoding="utf-8")
+for _ in range(100):
+    if os.path.exists(todo_sock):
+        break
+    time.sleep(0.05)
+else:
+    raise AssertionError("restarted amux-todo did not create socket for reuse test")
+replacement = todo_rpc({"op": "add", "project_id": proj_id, "title": "Replacement"})["todo"]
+assert replacement["id"] > w_reuse["id"], (w_reuse, replacement)
+run_amux("new-session", "-d", "-s", "main", "-x", "170", "-y", "30", "exec sleep 100")
+for _ in range(100):
+    if run_amux("has-session", "-t", "proj", check=False).returncode == 0:
+        break
+    time.sleep(0.05)
+wait_until(lambda: all(r["id"] != p_reuse["id"] for r in cli("pending")["items"]),
+           "stale reservation after TODO removal was not cleared", timeout=12.0)
+assert not starts("codex-args-", "must not run on replacement")
+assert p_reuse["id"] in messages() and "todo_not_found" in messages(), messages()
+
+import sqlite3
+todo_db = home_path / ".local/state/amux/todo.db"
+lock_conn = sqlite3.connect(str(todo_db), isolation_level=None)
+try:
+    lock_conn.execute("BEGIN EXCLUSIVE")
+    w_unflushed = todo_rpc({"op": "add", "project_id": proj_id, "title": "指示待ち", "waiting": True})["todo"]
+    wait_until(lambda: any(t["id"] == str(w_unflushed["id"]) for t in json.loads(
+        run_amux("todo", "list", "--project", "proj", "--json").stdout)["items"]),
+        "unflushed waiting TODO did not appear")
+    p_unflushed = cli("start", "--project", "proj", "--about", f"todo:{w_unflushed['id']}", "--agent", "codex",
+                      "--model", "gpt-test", "--delay", "6s", "--message-stdin",
+                      message="must not run on unflushed replacement")
+    wait_until(lambda: any(r["id"] == p_unflushed["id"] for r in read_persisted(pending_path)["items"]),
+               "unflushed reuse reservation was not saved")
+    holder = sock_mod.socket(sock_mod.AF_UNIX, sock_mod.SOCK_STREAM)
+    holder.connect(todo_sock)
+    holder.sendall(b'{"op":"subscribe"}\n')
+    try:
+        run_amux("kill-server")
+        for _ in range(100):
+            if run_amux("has-session", check=False).returncode != 0:
+                break
+            time.sleep(0.05)
+        todo_rpc({"op": "discard_waiting", "id": w_unflushed["id"]})
+        if todo_pid_file.exists():
+            os.kill(int(todo_pid_file.read_text(encoding="utf-8")), signal.SIGKILL)
+        stop_todos()
+    finally:
+        holder.close()
+    lock_conn.execute("ROLLBACK")
+finally:
+    lock_conn.close()
+pathlib.Path(todo_sock).unlink(missing_ok=True)
+proc = subprocess.Popen([todo_bin, "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+todo_procs.append(proc)
+todo_pid_file.write_text(str(proc.pid), encoding="utf-8")
+for _ in range(100):
+    if os.path.exists(todo_sock):
+        break
+    time.sleep(0.05)
+else:
+    raise AssertionError("restarted amux-todo did not create socket for unflushed reuse test")
+unflushed_rep = todo_rpc({"op": "add", "project_id": proj_id, "title": "Unflushed Replacement"})["todo"]
+assert unflushed_rep["id"] == w_unflushed["id"], (w_unflushed, unflushed_rep)
+run_amux("new-session", "-d", "-s", "main", "-x", "170", "-y", "30", "exec sleep 100")
+for _ in range(100):
+    if run_amux("has-session", "-t", "proj", check=False).returncode == 0:
+        break
+    time.sleep(0.05)
+wait_until(lambda: all(r["id"] != p_unflushed["id"] for r in cli("pending")["items"]),
+           "stale reservation after unflushed ID reuse was not cleared", timeout=12.0)
+assert not starts("codex-args-", "must not run on unflushed replacement"), \
+    "stale reservation fired on a different TODO with reused id"
+assert p_unflushed["id"] in messages() and "todo was replaced" in messages(), messages()
+
+proj_real = str((home_path / "proj").resolve())
+p_proj_dir = cli("start", "--project", "proj", "--about", "issue:7", "--agent", "codex",
+                 "--model", "gpt-test", "--delay", "30m", "--message-stdin",
+                 message="records project dir")
+wait_until(lambda: any(r["id"] == p_proj_dir["id"] for r in read_persisted(pending_path)["items"]),
+           "project_dir reservation was not saved")
+saved_proj_dir = [r for r in read_persisted(pending_path)["items"] if r["id"] == p_proj_dir["id"]][0]
+assert saved_proj_dir.get("project_dir") == proj_real, saved_proj_dir
+cli("cancel", p_proj_dir["id"])
+wait_until(lambda: read_persisted(pending_path)["items"] == [],
+           "project_dir test reservation was not removed")
+
+wrong_proj_id = "wrong-project-dir-1"
+pending_path.write_text(json.dumps({"items": [{
+    "id": wrong_proj_id,
+    "due_sec": int(time.time()) + 3,
+    "due_usec": 0,
+    "clock": "at",
+    "project_id": proj_id,
+    "project": "proj",
+    "project_dir": str(home_path / "alpha"),
+    "kind": "issue",
+    "number": 7,
+    "agent": "codex",
+    "by": "proj-check",
+    "message": "must not run on wrong project dir",
+}]}), encoding="utf-8")
+os.chmod(pending_path, 0o600)
+restart()
+wait_until(lambda: all(r["id"] != wrong_proj_id for r in cli("pending")["items"]),
+           "wrong project_dir reservation was not cleared", timeout=10.0)
+assert not starts("codex-args-", "must not run on wrong project dir"), \
+    "reservation launched on a different project directory"
+assert wrong_proj_id in messages() and "project was replaced" in messages(), messages()
+
+assert other_path.read_text(encoding="utf-8") == other_body
+other_path.unlink(missing_ok=True)
 EOF
 
 # --- every agent picks its model per conversation, through CLI and MCP ---
