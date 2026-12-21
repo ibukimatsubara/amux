@@ -112,6 +112,25 @@ detached)
 	echo \$! >"\$state/detached.pid"
 	exit 3
 	;;
+inherit-0)
+	sleep 8 &
+	echo \$! >"\$state/inherit-0.pid"
+	echo "MATCH"
+	exit 0
+	;;
+inherit-3)
+	sleep 8 &
+	echo \$! >"\$state/inherit-3.pid"
+	echo "SKIP"
+	exit 3
+	;;
+wait-reload)
+	touch "\$state/wait-reload-started"
+	while [ ! -f "\$state/wait-reload-release" ]; do
+		sleep 0.05
+	done
+	exit 0
+	;;
 shutdown)
 	(sleep 60) &
 	echo \$! >"\$state/gc-exit.pid"
@@ -386,6 +405,72 @@ sleep 0.3
 DET_PID=$(cat "$DIR/state/detached.pid")
 kill -0 "$DET_PID" 2>/dev/null || fail "normal exit 3 killed detached background child"
 
+echo inherit-0 >"$DIR/state/mode-proj"
+rm -f "$DIR/state/inherit-0.pid" "$DIR"/state/args-*
+cat >"$CONF/schedules.json" <<EOF
+{"schedules": [
+ {"name": "watch-inherit-0", "projects": ["proj"],
+  "trigger": {"every": "1s"}, "precheck": "$DIR/check.sh",
+  "precheck_timeout": "2s", "prompt": "inherit-0-prompt"}
+]}
+EOF
+$INNER reload-settings || fail "reload inherit-0 failed"
+wait_for '[ -f "$DIR/state/inherit-0.pid" ]' "inherit-0 precheck did not run"
+wait_for '[ "$(prompt_count inherit-0-prompt)" -ge 1 ]' "exit 0 with stdout-inheriting child did not launch AI"
+messages | grep -q "schedule precheck failed (watch-inherit-0, proj)" && fail "exit 0 with stdout-inheriting child failed"
+
+echo inherit-3 >"$DIR/state/mode-proj"
+rm -f "$DIR/state/inherit-3.pid" "$DIR"/state/args-*
+cat >"$CONF/schedules.json" <<EOF
+{"schedules": [
+ {"name": "watch-inherit-3", "projects": ["proj"],
+  "trigger": {"every": "1s"}, "precheck": "$DIR/check.sh",
+  "precheck_timeout": "2s", "prompt": "inherit-3-prompt"}
+]}
+EOF
+$INNER reload-settings || fail "reload inherit-3 failed"
+wait_for '[ -f "$DIR/state/inherit-3.pid" ]' "inherit-3 precheck did not run"
+sleep 2.3
+messages | grep -q "schedule precheck failed (watch-inherit-3, proj)" && fail "exit 3 with stdout-inheriting child timed out or failed"
+[ "$(prompt_count inherit-3-prompt)" -eq 0 ] || fail "exit 3 with stdout-inheriting child launched AI"
+
+echo wait-reload >"$DIR/state/mode-proj"
+rm -f "$DIR/state/wait-reload-started" "$DIR/state/wait-reload-release" "$DIR"/state/args-*
+cat >"$CONF/schedules.json" <<EOF
+{"schedules": [
+ {"name": "watch-resched", "projects": ["proj"],
+  "trigger": {"every": "1s"}, "precheck": "$DIR/check.sh",
+  "precheck_timeout": "10s", "prompt": "old-resched-prompt"}
+]}
+EOF
+$INNER reload-settings || fail "reload resched failed"
+wait_for '[ -f "$DIR/state/wait-reload-started" ]' "watch-resched did not start"
+printf 'new-resched-prompt\n' | $INNER schedule edit watch-resched --every 720h --prompt-stdin >/dev/null || fail "schedule edit watch-resched failed"
+touch "$DIR/state/wait-reload-release"
+sleep 0.4
+[ "$(prompt_count new-resched-prompt)" -eq 0 ] || fail "reloaded schedule ran early with new prompt from old precheck"
+
+rm -f "$DIR/state/wait-reload-started" "$DIR/state/wait-reload-release" "$DIR"/state/args-*
+cat >"$CONF/schedules.json" <<EOF
+{"schedules": [
+ {"name": "dup-watch", "projects": ["proj"],
+  "trigger": {"every": "1s"}, "precheck": "$DIR/check.sh",
+  "precheck_timeout": "10s", "prompt": "dup-first-prompt"},
+ {"name": "dup-watch", "projects": ["proj"],
+  "trigger": {"every": "1s"}, "precheck": "$DIR/check.sh",
+  "precheck_timeout": "10s", "prompt": "dup-second-prompt"}
+]}
+EOF
+$INNER reload-settings || fail "reload dup-watch failed"
+wait_for '[ -f "$DIR/state/wait-reload-started" ]' "dup-watch did not start"
+sleep 0.2
+$INNER reload-settings || fail "second reload dup-watch failed"
+touch "$DIR/state/wait-reload-release"
+wait_for '[ "$(prompt_count dup-first-prompt)" -ge 1 ] && [ "$(prompt_count dup-second-prompt)" -ge 1 ]' "duplicate schedule checks did not transfer 1-to-1"
+sleep 0.3
+echo 3 >"$DIR/state/mode-proj"
+[ "$(prompt_count dup-first-prompt)" -eq 1 ] && [ "$(prompt_count dup-second-prompt)" -eq 1 ] || fail "duplicate schedule checks collapsed: first=$(prompt_count dup-first-prompt) second=$(prompt_count dup-second-prompt)"
+
 rmdir "$HOME/proj3" || exit 1
 rm -f "$DIR/state/badcwd-ran"
 cat >"$CONF/schedules.json" <<EOF
@@ -423,9 +508,29 @@ messages | grep -q "bad-github" || fail "bad-github ignore message missing"
 messages | grep -q "bad-timeout-fmt" || fail "bad-timeout-fmt ignore message missing"
 messages | grep -q "bad-timeout-alone" || fail "bad-timeout-alone ignore message missing"
 $INNER schedule enable bad-timeout-fmt --project proj >/dev/null 2>&1 && fail "schedule enable allowed invalid precheck_timeout"
+$INNER schedule edit bad-timeout-fmt --project proj >/dev/null 2>&1 && fail "schedule edit --project allowed invalid precheck_timeout"
 $INNER schedule edit valid-quote --github issue_opened >/dev/null 2>&1 && fail "schedule edit allowed github trigger with precheck"
 $INNER schedule edit valid-quote --rename valid-quote-2 >/dev/null || fail "schedule edit rename failed"
 $INNER schedule show valid-quote-2 --json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["precheck"] == "printf \x27%s\x27 \"ok\" >/dev/null; exit 3", d' || fail "precheck quoting was corrupted by edit"
+
+echo 1 >"$DIR/state/mode-proj2"
+cat >"$CONF/schedules.json" <<EOF
+{"schedules": [
+ {"name": "watch-archive", "projects": ["proj2"],
+  "trigger": {"every": "1s"}, "precheck": "$DIR/check.sh",
+  "precheck_timeout": "2s", "prompt": "archive-prompt"}
+]}
+EOF
+$INNER reload-settings || fail "reload watch-archive failed"
+wait_for 'header | grep -q "事前チェック失敗"' "header did not show proj2 failure before removal"
+$OUTER send-keys -t outer ,
+sleep 0.2
+$OUTER send-keys -t outer j l j d
+sleep 0.2
+$OUTER send-keys -t outer y Enter
+sleep 0.2
+$OUTER send-keys -t outer Escape
+wait_for '! header | grep -q "事前チェック失敗"' "header kept failure count after removing project"
 
 echo shutdown >"$DIR/state/mode-proj"
 rm -f "$DIR/state/shutdown-started" "$DIR/state/gc-exit.pid"
