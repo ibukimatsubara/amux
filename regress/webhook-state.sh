@@ -2,9 +2,9 @@
 
 # amux posts a card's state changes to each matching URL in settings.json's webhooks:
 # a conversation starting to wait for confirmation or replying, and a PR moving
-# to review_waiting or fix_waiting. Each change is told once, with the amux
-# server it came from. A URL that does not answer does not stop the others, and
-# working is not sent.
+# to review_waiting, fix_waiting, or merge_waiting. Each change is told once,
+# with the amux server it came from. A URL that does not answer does not stop
+# the others, and working is not sent.
 
 PATH=/bin:/usr/bin
 TERM=screen
@@ -94,9 +94,9 @@ EOF
 # The state change carries the amux server, project, and card title.
 check()
 {
-	python3 - "$1" "$2" "$3" "$4" "$5" <<'EOF'
+	python3 - "$1" "$2" "$3" "$4" "$5" "${6:-}" <<'EOF'
 import json, sys
-log, kind, to, socket, title = sys.argv[1:6]
+log, kind, to, socket, title, prev = sys.argv[1:7]
 for line in open(log):
 	try:
 		b = json.loads(line)
@@ -107,6 +107,8 @@ for line in open(log):
 		continue
 	if b.get("to") != to:
 		continue
+	if prev and b.get("from") != prev:
+		sys.exit(1)
 	if b.get("server_socket") != socket:
 		sys.exit(1)
 	if (b.get("project") or {}).get("name") != "proj":
@@ -164,6 +166,11 @@ cat >"$HOME/.config/amux/settings.json" <<EOF
   {"url":"$HOOK1/todo","projects":["other","proj"],"kinds":["todo"],"events":["waiting"]},
   {"url":"$HOOK1","events":["waiting"]},
   {"url":"$HOOK1/pr","kinds":["pr"],"events":["fix_waiting"]},
+  {"url":"$HOOK1/merge","events":["merge_waiting"]},
+  {"url":"$HOOK1/merge-all","projects":["proj"],"kinds":["pr"],"events":["merge_waiting"]},
+  {"url":"$HOOK1/merge-other","projects":["other"],"events":["merge_waiting"]},
+  {"url":"$HOOK1/merge-issue","kinds":["issue"],"events":["merge_waiting"]},
+  {"url":"$HOOK1","events":["merge_waiting"]},
   {"url":"$HOOK1/other","projects":["other"]},
   {"url":"$HOOK1/issue","kinds":["issue"]},
   {"url":"$HOOK1/empty","events":[]}
@@ -180,8 +187,8 @@ cards()
 
 gh()
 {
-	printf '{"number":%s,"kind":"pr","title":"%s","column":"review","issues":[],"pending":null,"failed":null,"state":"%s","author":"me","author_trusted":true,"assignees":[]}' \
-	    "$1" "$2" "$3"
+	printf '{"number":%s,"kind":"pr","title":"%s","column":"%s","issues":[],"pending":null,"failed":null,"state":"%s","author":"me","author_trusted":true,"assignees":[]}' \
+	    "$1" "$2" "${4:-review}" "$3"
 }
 
 cat >"$DIR/fake-github.py" <<'EOF'
@@ -222,7 +229,7 @@ EOF
 
 : >"$LOG1"
 : >"$LOG2"
-cards "$(gh 10 "Old pr" reviewing)"
+cards "$(gh 10 "Old pr" reviewing),$(gh 11 "Already waiting" merge_waiting approved)"
 python3 "$DIR/fake-github.py" "$AMUX_GITHUB_SOCKET" "$DIR/event.json" &
 GH_PID=$!
 $TEST_AMUX_TODO serve &
@@ -282,7 +289,9 @@ $INNER has-session -t proj 2>/dev/null ||
 [ "$(count "$LOG2" session waiting)" -eq 1 ] ||
 	fail "the stopped hook received the change"
 
-# A PR going into review_waiting and then fix_waiting is sent once each.
+# A PR going into review_waiting, fix_waiting, and merge_waiting is sent once each.
+[ "$(count "$LOG1" card merge_waiting)" -eq 0 ] ||
+	fail "initial merge_waiting was sent"
 cards "$(gh 10 "Old pr" review_waiting)"
 wait_for '[ "$(count "$LOG1" card review_waiting)" -eq 1 ]' \
     "review_waiting was not sent"
@@ -297,10 +306,25 @@ cards "$(gh 10 "Old pr" fix_waiting)"
 sleep 0.3
 [ "$(count "$LOG1" card fix_waiting)" -eq 1 ] ||
 	fail "a state that did not change was sent again"
+cards "$(gh 10 "Old pr" merge_waiting approved),$(gh 11 "Already waiting" merge_waiting approved)"
+wait_for '[ "$(count "$LOG1" card merge_waiting)" -eq 1 ]' \
+    "merge_waiting was not sent"
+check "$LOG1" card merge_waiting "$INNER_SOCKET" "Old pr" fix_waiting ||
+	fail "the merge_waiting body is not right"
+cards "$(gh 10 "Old pr resynced" merge_waiting approved),$(gh 11 "Already waiting" merge_waiting approved)"
+wait_for '$INNER pr show 10 --project proj | grep -q "Old pr resynced"' \
+    "merge_waiting resync was not processed"
+sleep 0.3
+[ "$(count "$LOG1" card merge_waiting)" -eq 1 ] ||
+	fail "merge_waiting was sent again"
 
-wait_for 'grep -q "^/hook/pr fix_waiting$" "$LOG1.filtered"' \
+wait_for 'grep -q "^/hook/pr fix_waiting$" "$LOG1.filtered" &&
+    grep -q "^/hook/merge merge_waiting$" "$LOG1.filtered" &&
+    grep -q "^/hook/merge-all merge_waiting$" "$LOG1.filtered"' \
     "filtered PR notification missing"
-[ "$(sort "$LOG1.filtered")" = "/hook/pr fix_waiting
+[ "$(sort "$LOG1.filtered")" = "/hook/merge merge_waiting
+/hook/merge-all merge_waiting
+/hook/pr fix_waiting
 /hook/todo waiting
 /hook/todo waiting" ] ||
     fail "unexpected filtered deliveries: $(cat "$LOG1.filtered")"
