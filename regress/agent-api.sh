@@ -1067,7 +1067,7 @@ if os.geteuid() != 0:
     p_after_corrupt = cli("start", "--project", "proj", "--about", "issue:7", "--agent", "codex",
                           "--model", "gpt-test", "--delay", "30m", "--message-stdin",
                           message="saved after corrupt backup recovered")
-    wait_until(lambda: corrupt_backup.exists() and any(
+    wait_until(lambda: corrupt_backup.exists() and pending_path.exists() and any(
         r["id"] == p_after_corrupt["id"] for r in read_persisted(pending_path)["items"]),
         "writer did not move corrupt file aside and save new reservation after permission recovery",
         timeout=8.0)
