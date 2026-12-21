@@ -3057,6 +3057,7 @@ typedef void (*job_free_cb) (void *);
 #define JOB_SHOWSTDERR 0x10
 #define JOB_PGROUP 0x20
 #define JOB_REQUIRE_CWD 0x40
+#define JOB_DEVNULL 0x80
 struct job	*job_run(const char *, int, char **, struct environ *,
 		     struct session *, const char *, job_update_cb,
 		     job_complete_cb, job_free_cb, void *, int, int, int);

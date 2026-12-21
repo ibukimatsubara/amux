@@ -160,7 +160,16 @@ job_run(const char *cmd, int argc, char **argv, struct environ *e,
 		environ_push(env);
 		environ_free(env);
 
-		if (~flags & JOB_PTY) {
+		if ((~flags & JOB_PTY) && (flags & JOB_DEVNULL)) {
+			close(out[0]);
+			close(out[1]);
+			nullfd = open(_PATH_DEVNULL, O_RDWR);
+			if (nullfd == -1 ||
+			    dup2(nullfd, STDIN_FILENO) == -1 ||
+			    dup2(nullfd, STDOUT_FILENO) == -1 ||
+			    dup2(nullfd, STDERR_FILENO) == -1)
+				_exit(1);
+		} else if (~flags & JOB_PTY) {
 			if (dup2(out[1], STDIN_FILENO) == -1)
 				_exit(1);
 			do_close = do_close && out[1] != STDIN_FILENO;

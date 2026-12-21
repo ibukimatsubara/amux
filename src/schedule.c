@@ -1004,7 +1004,8 @@ schedule_precheck_failures(void)
 
 	for (i = 0; i < schedule_count; i++) {
 		LIST_FOREACH(check, &schedules[i].checks, entry) {
-			if (check->result >= CHECK_EXIT_ERROR)
+			if (check->result >= CHECK_EXIT_ERROR &&
+			    schedule_has_project(&schedules[i], check->project_id))
 				failures++;
 		}
 	}
@@ -1102,14 +1103,6 @@ schedule_check_record(struct schedule_check *check,
 }
 
 static void
-schedule_check_read(struct job *job)
-{
-	struct evbuffer	*input = job_get_event(job)->input;
-
-	evbuffer_drain(input, EVBUFFER_LENGTH(input));
-}
-
-static void
 schedule_check_done(struct job *job)
 {
 	struct schedule_check	*check = job_get_data(job);
@@ -1178,8 +1171,9 @@ schedule_time_run(struct schedule *sc)
 			continue;
 		}
 		check->job = job_run(sc->precheck, 0, NULL, NULL, s, p->dir,
-		    schedule_check_read, schedule_check_done, NULL, check,
-		    JOB_NOWAIT|JOB_PGROUP|JOB_REQUIRE_CWD, -1, -1);
+		    NULL, schedule_check_done, NULL, check,
+		    JOB_NOWAIT|JOB_PGROUP|JOB_REQUIRE_CWD|JOB_DEVNULL,
+		    -1, -1);
 		if (check->job == NULL) {
 			schedule_check_record(check, CHECK_START_ERROR, 0);
 			continue;
@@ -1748,6 +1742,26 @@ schedule_todo_failure(int64_t project_id, int64_t number)
 	return (schedule_state(project_id, SCHEDULE_CARD_TODO, number, 1));
 }
 
+static int
+schedule_same_config(const struct schedule *a, const struct schedule *b)
+{
+	return (strcmp(a->name, b->name) == 0 &&
+	    ((a->precheck == NULL && b->precheck == NULL) ||
+	    (a->precheck != NULL && b->precheck != NULL &&
+	    strcmp(a->precheck, b->precheck) == 0)) &&
+	    a->precheck_timeout == b->precheck_timeout &&
+	    a->trigger == b->trigger && a->interval == b->interval &&
+	    a->hour == b->hour && a->minute == b->minute &&
+	    a->weekday == b->weekday && a->monthday == b->monthday &&
+	    strcmp(a->prompt, b->prompt) == 0 && a->agent == b->agent &&
+	    ((a->model == NULL && b->model == NULL) ||
+	    (a->model != NULL && b->model != NULL &&
+	    strcmp(a->model, b->model) == 0)) &&
+	    ((a->effort == NULL && b->effort == NULL) ||
+	    (a->effort != NULL && b->effort != NULL &&
+	    strcmp(a->effort, b->effort) == 0)) && a->mark == b->mark);
+}
+
 /* Read schedules.json again, as after saving a schedule. */
 static void
 schedule_reload(void)
@@ -1755,32 +1769,35 @@ schedule_reload(void)
 	struct schedule		*old = schedules, *sc;
 	struct schedule_check	*check, *next;
 	u_int			 count = schedule_count, i, j;
+	int			*matched = NULL;
 
 	if (!schedule_started)
 		return;
 	schedules = NULL;
 	schedule_count = 0;
 	schedule_load();
+	if (schedule_count != 0)
+		matched = xcalloc(schedule_count, sizeof *matched);
 	for (i = 0; i < count; i++) {
-		for (check = LIST_FIRST(&old[i].checks); check != NULL;
-		    check = next) {
-			next = LIST_NEXT(check, entry);
-			for (j = 0; j < schedule_count; j++) {
-				sc = &schedules[j];
-				if (sc->precheck == NULL ||
-				    strcmp(old[i].name, sc->name) != 0 ||
-				    strcmp(old[i].precheck, sc->precheck) != 0 ||
-				    old[i].precheck_timeout != sc->precheck_timeout ||
-				    !schedule_has_project(sc, check->project_id))
+		for (j = 0; j < schedule_count; j++) {
+			sc = &schedules[j];
+			if (matched[j] || !schedule_same_config(&old[i], sc))
+				continue;
+			matched[j] = 1;
+			for (check = LIST_FIRST(&old[i].checks); check != NULL;
+			    check = next) {
+				next = LIST_NEXT(check, entry);
+				if (!schedule_has_project(sc, check->project_id))
 					continue;
 				LIST_REMOVE(check, entry);
 				check->owner = sc;
 				LIST_INSERT_HEAD(&sc->checks, check, entry);
-				break;
 			}
+			break;
 		}
 		schedule_free(&old[i]);
 	}
+	free(matched);
 	free(old);
 	todo_redraw_clients();
 	for (i = 0; i < schedule_count; i++) {
@@ -3143,12 +3160,17 @@ void
 schedule_api_edit(struct cmdq_item *item, struct api_call *call)
 {
 	struct json_node	*root, *node;
+	char			*error;
 
 	if ((root = schedule_api_load(item, call, &node)) == NULL)
 		return;
-	if (schedule_api_apply(item, call, root, node) == 0 &&
-	    schedule_api_save(item, call, root) == 0)
-		schedule_api_reply(call, node);
+	if (schedule_api_apply(item, call, root, node) == 0) {
+		if (schedule_check_json(node, "edited", &error) != 0) {
+			api_error(item, call, "invalid_argument", "%s", error);
+			free(error);
+		} else if (schedule_api_save(item, call, root) == 0)
+			schedule_api_reply(call, node);
+	}
 	json_destroy_node(root);
 }
 
