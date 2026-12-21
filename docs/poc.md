@@ -156,6 +156,19 @@ JSON として読めないときは前の設定のまま動き、いちばん上
 右の行で `Enter` を押すと、その場で値が変わってすぐ保存され、`reload-settings` をしなくても画面に出ます。
 スケジュールでは、`e` で選んだ行のスケジュールを、`a` で新しいスケジュールを `$EDITOR` で編集します。エディタを何も変えずに閉じたときや 0 以外で終わったときは保存しません。名前・きっかけ・prompt が欠けた編集も保存せず、理由と、編集内容を残した一時ファイルのパスを出します。
 `schedules.json` のスケジュールには `agent`（`claude`・`codex`・`pi`・`agy`・`dsh-tui`）と `model` と `effort` を書けます。`agent` を省くと Claude Code、`model` を省くとそのエージェントの既定のモデル、`effort` を省くとそのエージェントの既定の reasoning で動きます。エージェントごとにモデルと effort の渡し方が違い、Claude Code は `--effort`、Codex は `-c model_reasoning_effort="..."`、Pi は `--thinking`、agy は `--effort` で渡し、dsh-tui には渡しません。スケジュールの Codex は、hook の信頼確認で止まらないように `--dangerously-bypass-hook-trust` 付きで起動します。答える人がいないためで、カードから始める会話には付けません。このため、スケジュールで Codex を使うには Codex 0.135.0 以降が要ります。このオプションは amux の hook に限らず、有効な hook をすべて確認なしで動かすので、スケジュールで Codex を使う前に `~/.codex/hooks.json` などの hook の出所を確かめてください。
+
+時刻スケジュール（`every`・`daily`・`weekly`・`monthly`）には、任意の `precheck`（コマンド文字列）と `precheck_timeout`（`30s`・`1m` など、既定 `30s`）を書けます。`precheck` はプロジェクトの登録フォルダで非同期に実行され、終了コードが `0` のときだけ TODO を作って AI を起動し、`3` のときは対象なしとして何もせずに終えます。それ以外の終了コード・シグナル終了・起動失敗・時間切れは判定失敗として AI を起動せず、ヘッダー（`!事前チェック失敗 N件`）、設定画面のスケジュール一覧、および `amux show-messages` に出します。通常の取得・解析エラー（`jq` の構文エラーや `amux` の `project_not_found` など）が終了コード `3` を返す場合があるため、コマンド内では先にエラーを `exit 1` などへ返し、正常に判定できて対象なしだったときだけ `exit 3` を返してください。`precheck` と `precheck_timeout` は `github`・`hook` のスケジュールには指定できず、不正な設定は読み込み時に `amux show-messages` へ理由を記録して無視します（`schedule enable` も拒否します）。時間切れや設定変更でチェックを取り消したときは、そのチェックのプロセスグループ全体を終了します。
+
+```json
+{
+  "name": "新着の確認",
+  "projects": ["example"],
+  "trigger": {"every": "15m"},
+  "precheck": "out=$(./check-updates) || exit 1; [ -n \"$out\" ] || exit 3",
+  "precheck_timeout": "30s",
+  "prompt": "新着を確認して対応してください"
+}
+```
 `settings.json` に `claude_command`（文字列）を書くと、amux が Claude Code を起動するすべての場面で `claude` の代わりにそのコマンドで起動します。あわせて `claude_models`（`{"id": "...", "name": "..."}` の配列）を書くと、そのコマンドのモデルとして Claude Code 自身の一覧のあとに並びます。
 
 | 分類 | 右の行で変えられるもの |
