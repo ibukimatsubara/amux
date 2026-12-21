@@ -471,6 +471,38 @@ sleep 0.3
 echo 3 >"$DIR/state/mode-proj"
 [ "$(prompt_count dup-first-prompt)" -eq 1 ] && [ "$(prompt_count dup-second-prompt)" -eq 1 ] || fail "duplicate schedule checks collapsed: first=$(prompt_count dup-first-prompt) second=$(prompt_count dup-second-prompt)"
 
+echo wait-reload >"$DIR/state/mode-proj"
+echo wait-reload >"$DIR/state/mode-proj2"
+rm -f "$DIR/state/wait-reload-started" "$DIR/state/wait-reload-release" "$DIR/state/count-proj" "$DIR/state/count-proj2" "$DIR"/state/args-*
+cat >"$CONF/schedules.json" <<EOF
+{"schedules": [
+ {"name": "dup-swap", "projects": ["proj"],
+  "trigger": {"every": "1s"}, "precheck": "$DIR/check.sh",
+  "precheck_timeout": "10s", "prompt": "dup-swap-prompt"},
+ {"name": "dup-swap", "projects": ["proj2"],
+  "trigger": {"every": "1s"}, "precheck": "$DIR/check.sh",
+  "precheck_timeout": "10s", "prompt": "dup-swap-prompt"}
+]}
+EOF
+$INNER reload-settings || fail "reload dup-swap failed"
+wait_for '[ -f "$DIR/state/count-proj" ] && [ -f "$DIR/state/count-proj2" ]' "dup-swap did not start on both projects"
+cat >"$CONF/schedules.json" <<EOF
+{"schedules": [
+ {"name": "dup-swap", "projects": ["proj2"],
+  "trigger": {"every": "1s"}, "precheck": "$DIR/check.sh",
+  "precheck_timeout": "10s", "prompt": "dup-swap-prompt"},
+ {"name": "dup-swap", "projects": ["proj"],
+  "trigger": {"every": "1s"}, "precheck": "$DIR/check.sh",
+  "precheck_timeout": "10s", "prompt": "dup-swap-prompt"}
+]}
+EOF
+$INNER reload-settings || fail "second reload dup-swap failed"
+touch "$DIR/state/wait-reload-release"
+wait_for '[ "$(prompt_count dup-swap-prompt)" -ge 2 ]' "swapped duplicate schedules cancelled unchanged checks"
+echo 3 >"$DIR/state/mode-proj"
+echo 3 >"$DIR/state/mode-proj2"
+messages | grep -q "schedule precheck cancelled (dup-swap" && fail "swapped duplicate schedules logged cancellation"
+
 rmdir "$HOME/proj3" || exit 1
 rm -f "$DIR/state/badcwd-ran"
 cat >"$CONF/schedules.json" <<EOF
