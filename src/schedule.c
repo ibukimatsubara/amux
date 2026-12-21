@@ -54,7 +54,32 @@ enum schedule_card_kind {
 	SCHEDULE_CARD_PR
 };
 
+enum schedule_check_result {
+	CHECK_PENDING,
+	CHECK_RUN,
+	CHECK_SKIP,
+	CHECK_EXIT_ERROR,
+	CHECK_SIGNAL,
+	CHECK_TIMEOUT,
+	CHECK_START_ERROR,
+	CHECK_NO_CWD
+};
+
+struct schedule_check {
+	struct schedule		*owner;
+	int64_t			 project_id;
+	char			*project;
+	struct job		*job;
+	struct event		 timer;
+	enum schedule_check_result result;
+	int			 detail;
+	LIST_ENTRY(schedule_check) entry;
+};
+
 struct schedule {
+	char			*precheck;
+	int			 precheck_timeout;
+	LIST_HEAD(, schedule_check) checks;
 	u_int			 index;	/* in the file's array */
 	char			*name;
 	int			 save_projects;
@@ -150,7 +175,6 @@ static int		 schedule_started;
 static struct events_sink *schedule_unlinked_sink;
 static struct event	 schedule_save_timer;
 
-static void	schedule_free_schedules(void);
 static void	schedule_load(void);
 static void	schedule_reload(void);
 static void	schedule_timer_callback(int, short, void *);
@@ -565,12 +589,30 @@ schedule_mark_name(enum schedule_mark mark)
 }
 
 static void
+schedule_check_free(struct schedule_check *check, const char *reason)
+{
+	LIST_REMOVE(check, entry);
+	if (check->job != NULL) {
+		evtimer_del(&check->timer);
+		job_kill_group(check->job);
+		job_free(check->job);
+		server_add_message("schedule precheck cancelled (%s, %s): %s",
+		    check->owner->name, check->project, reason);
+	}
+	free(check->project);
+	free(check);
+}
+
+static void
 schedule_free(struct schedule *sc)
 {
 	u_int	i;
 
 	if (sc->timer_added)
 		evtimer_del(&sc->timer);
+	while (!LIST_EMPTY(&sc->checks))
+		schedule_check_free(LIST_FIRST(&sc->checks), "reloaded");
+	free(sc->precheck);
 	for (i = 0; i < sc->nprojects; i++)
 		free(sc->projects[i]);
 	free(sc->projects);
@@ -581,18 +623,6 @@ schedule_free(struct schedule *sc)
 	free(sc->prompt);
 	free(sc->model);
 	free(sc->effort);
-}
-
-static void
-schedule_free_schedules(void)
-{
-	u_int	i;
-
-	for (i = 0; i < schedule_count; i++)
-		schedule_free(&schedules[i]);
-	free(schedules);
-	schedules = NULL;
-	schedule_count = 0;
 }
 
 static int
@@ -630,6 +660,38 @@ schedule_parse_agent(const char *value, enum todo_agent *agent)
 	return (-1);
 }
 
+static const char *
+schedule_parse_precheck(struct json_node *node, struct schedule *sc)
+{
+	const char	*value;
+	char		*timeout;
+	int		 valid;
+
+	if (json_find(node, "precheck") == NULL) {
+		if (json_find(node, "precheck_timeout") != NULL)
+			return ("a precheck_timeout without a precheck");
+		return (NULL);
+	}
+	if (!schedule_is_time(sc))
+		return ("a precheck without a time trigger");
+	if (json_find_string(node, "precheck", &value, NULL) != 0)
+		return ("an invalid precheck");
+	sc->precheck = json_decode_string(value);
+	if (sc->precheck[strspn(sc->precheck, " \t\r\n\v\f")] == '\0')
+		return ("an empty precheck");
+	sc->precheck_timeout = 30;
+	if (json_find(node, "precheck_timeout") == NULL)
+		return (NULL);
+	if (json_find_string(node, "precheck_timeout", &value, NULL) != 0)
+		return ("an invalid precheck_timeout");
+	timeout = json_decode_string(value);
+	valid = schedule_parse_every(timeout, &sc->precheck_timeout);
+	free(timeout);
+	if (valid != 0)
+		return ("an invalid precheck_timeout");
+	return (NULL);
+}
+
 /*
  * Parse one schedule as loading does. Returns 0 and fills out, or -1 with
  * reason set when loading would discard it. The caller owns out.
@@ -646,18 +708,19 @@ schedule_parse_schedule(struct json_node *node, u_int index,
 	sc.index = index;
 	sc.agent = TODO_AGENT_CLAUDE;
 	if (json_find_string(node, "name", &value, NULL) != 0) {
-		if (reason != NULL)
-			*reason = "no name";
+		*reason = "no name";
 		goto fail;
 	}
 	sc.name = json_decode_string(value);
 	schedule_parse_strings(node, "projects", &sc.projects, &sc.nprojects);
 	if (json_find_object(node, "trigger", &trigger, NULL) != 0 ||
 	    schedule_parse_trigger(trigger, &sc) != 0) {
-		if (reason != NULL)
-			*reason = "an invalid trigger";
+		*reason = "an invalid trigger";
 		goto fail;
 	}
+	*reason = schedule_parse_precheck(node, &sc);
+	if (*reason != NULL)
+		goto fail;
 	if (sc.trigger == SCHEDULE_GITHUB || sc.trigger == SCHEDULE_HOOK)
 		sc.when_author_trusted = 1;
 	if (json_find_object(node, "when", &when, NULL) == 0)
@@ -666,8 +729,7 @@ schedule_parse_schedule(struct json_node *node, u_int index,
 		sc.mark = schedule_mark_parse(value);
 	if (json_find_string(node, "agent", &value, NULL) == 0) {
 		if (schedule_parse_agent(value, &sc.agent) != 0) {
-			if (reason != NULL)
-				*reason = "an unsupported agent";
+			*reason = "an unsupported agent";
 			goto fail;
 		}
 	}
@@ -680,8 +742,7 @@ schedule_parse_schedule(struct json_node *node, u_int index,
 			sc.effort = json_decode_string(value);
 	}
 	if (json_find_string(node, "prompt", &value, NULL) != 0) {
-		if (reason != NULL)
-			*reason = "no prompt";
+		*reason = "no prompt";
 		goto fail;
 	}
 	sc.prompt = json_decode_string(value);
@@ -733,6 +794,8 @@ schedule_load(void)
 {
 	struct schedule		 sc;
 	struct json_node	*root, *array, *node;
+	const char		*value, *reason;
+	char			*name;
 	int64_t			 max_fix_runs;
 	u_int			 index = 0;
 
@@ -746,8 +809,18 @@ schedule_load(void)
 		for (node = json_array_first(array); node != NULL;
 		    node = json_array_next(node)) {
 			if (schedule_parse_schedule(node, index, &sc,
-			    NULL) == 0)
+			    &reason) == 0)
 				schedule_add_parsed(&sc);
+			else {
+				if (json_find_string(node, "name", &value,
+				    NULL) == 0)
+					name = json_decode_string(value);
+				else
+					xasprintf(&name, "#%u", index);
+				server_add_message("schedule %s ignored: %s",
+				    name, reason);
+				free(name);
+			}
 			index++;
 		}
 	}
@@ -886,33 +959,227 @@ schedule_find_reserved(int64_t project_id, int create)
 }
 
 static void
-schedule_time_run(struct schedule *sc)
+schedule_time_enqueue(struct schedule *sc, int64_t project_id)
 {
 	struct schedule_pending	*p;
 	struct schedule_reserved *r;
-	int64_t			 project_id, last;
+	int64_t			 last;
+
+	p = xcalloc(1, sizeof *p);
+	p->project_id = project_id;
+	p->title = xstrdup(sc->name);
+	p->prompt = xstrdup(sc->prompt);
+	p->agent = sc->agent;
+	if (sc->model != NULL)
+		p->model = xstrdup(sc->model);
+	if (sc->effort != NULL)
+		p->effort = xstrdup(sc->effort);
+	p->mark = sc->mark;
+	r = schedule_find_reserved(project_id, 1);
+	last = todo_todo_last_id(project_id);
+	if (last >= r->next)
+		r->next = last + 1;
+	p->after = r->next++;
+	TAILQ_INSERT_TAIL(&schedule_pending, p, entry);
+	todo_add(project_id, sc->name);
+}
+
+static struct schedule_check *
+schedule_check_find(struct schedule *sc, int64_t project_id)
+{
+	struct schedule_check	*check;
+
+	LIST_FOREACH(check, &sc->checks, entry) {
+		if (check->project_id == project_id)
+			return (check);
+	}
+	return (NULL);
+}
+
+u_int
+schedule_precheck_failures(void)
+{
+	struct schedule_check	*check;
+	u_int			 i, failures = 0;
+
+	for (i = 0; i < schedule_count; i++) {
+		LIST_FOREACH(check, &schedules[i].checks, entry) {
+			if (check->result >= CHECK_EXIT_ERROR &&
+			    schedule_has_project(&schedules[i], check->project_id))
+				failures++;
+		}
+	}
+	return (failures);
+}
+
+char *
+schedule_precheck_status(u_int i, u_int j)
+{
+	static const enum todo_message messages[] = {
+		[CHECK_PENDING] = MSG_PRECHECK_PENDING,
+		[CHECK_RUN] = MSG_PRECHECK_RUN,
+		[CHECK_SKIP] = MSG_PRECHECK_SKIP,
+		[CHECK_EXIT_ERROR] = MSG_PRECHECK_EXIT,
+		[CHECK_SIGNAL] = MSG_PRECHECK_SIGNAL,
+		[CHECK_TIMEOUT] = MSG_PRECHECK_TIMEOUT,
+		[CHECK_START_ERROR] = MSG_PRECHECK_START,
+		[CHECK_NO_CWD] = MSG_PRECHECK_CWD
+	};
+	struct schedule		*sc;
+	struct schedule_check	*check = NULL;
+	const char		*project, *status;
+	char			*out, *reason = NULL;
+	int			 checking;
+	int64_t			 project_id;
+
+	if (i >= schedule_count)
+		return (NULL);
+	sc = &schedules[i];
+	if (sc->precheck == NULL || j >= sc->nprojects)
+		return (NULL);
+	project = sc->projects[j];
+	if (todo_project_id_by_name(project, &project_id))
+		check = schedule_check_find(sc, project_id);
+	checking = check != NULL && check->job != NULL;
+	if (check == NULL)
+		status = tr(MSG_PRECHECK_PENDING);
+	else if (checking && check->result < CHECK_EXIT_ERROR) {
+		status = tr(MSG_PRECHECK_CHECKING);
+		checking = 0;
+	} else {
+		status = tr(messages[check->result]);
+		if (check->result == CHECK_TIMEOUT)
+			xasprintf(&reason, "%s (%ds)", status, check->detail);
+		else if (check->result == CHECK_EXIT_ERROR ||
+		    check->result == CHECK_SIGNAL)
+			xasprintf(&reason, "%s %d", status, check->detail);
+	}
+	xasprintf(&out, "    %s  %s%s%s", project,
+	    reason != NULL ? reason : status, checking ? "  " : "",
+	    checking ? tr(MSG_PRECHECK_CHECKING) : "");
+	free(reason);
+	return (out);
+}
+
+static void
+schedule_check_record(struct schedule_check *check,
+    enum schedule_check_result result, int detail)
+{
+	const char	*name = check->owner->name;
+	char		 reason[64];
+
+	if (result >= CHECK_EXIT_ERROR &&
+	    (check->result != result || check->detail != detail)) {
+		switch (result) {
+		case CHECK_EXIT_ERROR:
+			xsnprintf(reason, sizeof reason, "exit code %d", detail);
+			break;
+		case CHECK_SIGNAL:
+			xsnprintf(reason, sizeof reason, "signal %d", detail);
+			break;
+		case CHECK_TIMEOUT:
+			xsnprintf(reason, sizeof reason, "timed out after %ds",
+			    detail);
+			break;
+		case CHECK_START_ERROR:
+			strlcpy(reason, "failed to start", sizeof reason);
+			break;
+		default:
+			strlcpy(reason, "project directory unavailable",
+			    sizeof reason);
+			break;
+		}
+		server_add_message("schedule precheck failed (%s, %s): %s",
+		    name, check->project, reason);
+	} else if (result < CHECK_EXIT_ERROR && check->result >= CHECK_EXIT_ERROR)
+		server_add_message("schedule precheck recovered (%s, %s)",
+		    name, check->project);
+	check->result = result;
+	check->detail = detail;
+	todo_redraw_clients();
+	if (result == CHECK_RUN &&
+	    schedule_has_project(check->owner, check->project_id))
+		schedule_time_enqueue(check->owner, check->project_id);
+}
+
+static void
+schedule_check_done(struct job *job)
+{
+	struct schedule_check	*check = job_get_data(job);
+	int			 status = job_get_status(job), code;
+
+	evtimer_del(&check->timer);
+	check->job = NULL;
+	if (WIFSIGNALED(status))
+		schedule_check_record(check, CHECK_SIGNAL, WTERMSIG(status));
+	else if (WIFEXITED(status)) {
+		code = WEXITSTATUS(status);
+		if (code == 0)
+			schedule_check_record(check, CHECK_RUN, 0);
+		else if (code == 3)
+			schedule_check_record(check, CHECK_SKIP, 0);
+		else
+			schedule_check_record(check, CHECK_EXIT_ERROR, code);
+	}
+}
+
+static void
+schedule_check_timeout(__unused int fd, __unused short events, void *data)
+{
+	struct schedule_check	*check = data;
+	struct job		*job = check->job;
+
+	check->job = NULL;
+	job_kill_group(job);
+	job_free(job);
+	schedule_check_record(check, CHECK_TIMEOUT,
+	    check->owner->precheck_timeout);
+}
+
+static void
+schedule_time_run(struct schedule *sc)
+{
+	struct schedule_check	*check;
+	struct todo_project	*p;
+	struct session		*s;
+	struct timeval		 tv = { sc->precheck_timeout, 0 };
+	int64_t			 project_id;
 	u_int			 i;
 
 	for (i = 0; i < sc->nprojects; i++) {
 		if (!todo_project_id_by_name(sc->projects[i], &project_id))
 			continue;
-		p = xcalloc(1, sizeof *p);
-		p->project_id = project_id;
-		p->title = xstrdup(sc->name);
-		p->prompt = xstrdup(sc->prompt);
-		p->agent = sc->agent;
-		if (sc->model != NULL)
-			p->model = xstrdup(sc->model);
-		if (sc->effort != NULL)
-			p->effort = xstrdup(sc->effort);
-		p->mark = sc->mark;
-		r = schedule_find_reserved(project_id, 1);
-		last = todo_todo_last_id(project_id);
-		if (last >= r->next)
-			r->next = last + 1;
-		p->after = r->next++;
-		TAILQ_INSERT_TAIL(&schedule_pending, p, entry);
-		todo_add(project_id, sc->name);
+		if (sc->precheck == NULL) {
+			schedule_time_enqueue(sc, project_id);
+			continue;
+		}
+		check = schedule_check_find(sc, project_id);
+		if (check == NULL) {
+			check = xcalloc(1, sizeof *check);
+			check->owner = sc;
+			check->project_id = project_id;
+			check->project = xstrdup(sc->projects[i]);
+			evtimer_set(&check->timer, schedule_check_timeout, check);
+			LIST_INSERT_HEAD(&sc->checks, check, entry);
+		}
+		if (check->job != NULL)
+			continue;
+		p = todo_find_project(project_id);
+		s = todo_project_session(project_id);
+		if (p == NULL || p->dir == NULL || s == NULL) {
+			schedule_check_record(check, CHECK_NO_CWD, 0);
+			continue;
+		}
+		check->job = job_run(sc->precheck, 0, NULL, NULL, s, p->dir,
+		    NULL, schedule_check_done, NULL, check,
+		    JOB_NOWAIT|JOB_PGROUP|JOB_REQUIRE_CWD|JOB_DEVNULL,
+		    -1, -1);
+		if (check->job == NULL) {
+			schedule_check_record(check, CHECK_START_ERROR, 0);
+			continue;
+		}
+		evtimer_add(&check->timer, &tv);
+		todo_redraw_clients();
 	}
 }
 
@@ -1475,16 +1742,60 @@ schedule_todo_failure(int64_t project_id, int64_t number)
 	return (schedule_state(project_id, SCHEDULE_CARD_TODO, number, 1));
 }
 
+static int
+schedule_same_config(const struct schedule *a, const struct schedule *b)
+{
+	return (strcmp(a->name, b->name) == 0 &&
+	    ((a->precheck == NULL && b->precheck == NULL) ||
+	    (a->precheck != NULL && b->precheck != NULL &&
+	    strcmp(a->precheck, b->precheck) == 0)) &&
+	    a->precheck_timeout == b->precheck_timeout &&
+	    a->trigger == b->trigger && a->interval == b->interval &&
+	    a->hour == b->hour && a->minute == b->minute &&
+	    a->weekday == b->weekday && a->monthday == b->monthday &&
+	    strcmp(a->prompt, b->prompt) == 0 && a->agent == b->agent &&
+	    ((a->model == NULL && b->model == NULL) ||
+	    (a->model != NULL && b->model != NULL &&
+	    strcmp(a->model, b->model) == 0)) &&
+	    ((a->effort == NULL && b->effort == NULL) ||
+	    (a->effort != NULL && b->effort != NULL &&
+	    strcmp(a->effort, b->effort) == 0)) && a->mark == b->mark);
+}
+
 /* Read schedules.json again, as after saving a schedule. */
 static void
 schedule_reload(void)
 {
-	u_int	i;
+	struct schedule		*old = schedules, *sc;
+	struct schedule_check	*check, *next;
+	u_int			 count = schedule_count, i, j;
 
 	if (!schedule_started)
 		return;
-	schedule_free_schedules();
+	schedules = NULL;
+	schedule_count = 0;
 	schedule_load();
+	for (i = 0; i < count; i++) {
+		for (check = LIST_FIRST(&old[i].checks); check != NULL;
+		    check = next) {
+			next = LIST_NEXT(check, entry);
+			for (j = 0; j < schedule_count; j++) {
+				sc = &schedules[j];
+				if (!schedule_same_config(&old[i], sc) ||
+				    sc->precheck == NULL ||
+				    !schedule_has_project(sc, check->project_id) ||
+				    schedule_check_find(sc, check->project_id) != NULL)
+					continue;
+				LIST_REMOVE(check, entry);
+				check->owner = sc;
+				LIST_INSERT_HEAD(&sc->checks, check, entry);
+				break;
+			}
+		}
+		schedule_free(&old[i]);
+	}
+	free(old);
+	todo_redraw_clients();
 	for (i = 0; i < schedule_count; i++) {
 		if (!schedule_is_time(&schedules[i]))
 			continue;
@@ -1714,6 +2025,7 @@ schedule_lists_project(u_int i, int64_t project_id)
 void
 schedule_toggle_project(u_int i, const char *name)
 {
+	struct schedule_check *check;
 	struct schedule	*sc;
 	struct timeval	 tv = { 0 };
 	u_int		 j;
@@ -1737,6 +2049,14 @@ schedule_toggle_project(u_int i, const char *name)
 		sc->projects = xreallocarray(sc->projects, sc->nprojects + 1,
 		    sizeof *sc->projects);
 		sc->projects[sc->nprojects++] = xstrdup(name);
+	} else if (sc->precheck != NULL) {
+		LIST_FOREACH(check, &sc->checks, entry) {
+			if (strcmp(check->project, name) == 0) {
+				schedule_check_free(check, "disabled");
+				break;
+			}
+		}
+		todo_redraw_clients();
 	}
 	sc->save_projects = 1;
 	if (!evtimer_pending(&schedule_save_timer, NULL))
@@ -2637,6 +2957,12 @@ schedule_api_apply(struct cmdq_item *item, struct api_call *call,
 			    "bad %s: %s", option, flag);
 			return (-1);
 		}
+		value = schedule_parse_precheck(node, &sc);
+		schedule_free(&sc);
+		if (value != NULL) {
+			api_error(item, call, "invalid_argument", "%s", value);
+			return (-1);
+		}
 		flag = schedule_api_triggers[i];
 	}
 	if ((value = api_get(call, "--project")) != NULL) {
@@ -2830,12 +3156,17 @@ void
 schedule_api_edit(struct cmdq_item *item, struct api_call *call)
 {
 	struct json_node	*root, *node;
+	char			*error;
 
 	if ((root = schedule_api_load(item, call, &node)) == NULL)
 		return;
-	if (schedule_api_apply(item, call, root, node) == 0 &&
-	    schedule_api_save(item, call, root) == 0)
-		schedule_api_reply(call, node);
+	if (schedule_api_apply(item, call, root, node) == 0) {
+		if (schedule_check_json(node, "edited", &error) != 0) {
+			api_error(item, call, "invalid_argument", "%s", error);
+			free(error);
+		} else if (schedule_api_save(item, call, root) == 0)
+			schedule_api_reply(call, node);
+	}
 	json_destroy_node(root);
 }
 
@@ -2856,6 +3187,12 @@ schedule_api_turn(struct cmdq_item *item, struct api_call *call, int on)
 		return;
 	}
 	if (on) {
+		if (schedule_check_json(node, "selected", &decoded) != 0) {
+			api_error(item, call, "invalid_argument", "%s", decoded);
+			free(decoded);
+			json_destroy_node(root);
+			return;
+		}
 		if (json_find_array(node, "projects", &projects, NULL) != 0)
 			projects = json_add_array(node, "projects");
 		if (!schedule_api_has_project(node, project))

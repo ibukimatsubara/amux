@@ -1605,16 +1605,29 @@ todo_project_tabs(struct client *c, struct session *s)
 char *
 todo_header(void)
 {
-	char	*out;
+	char	*out, *warning = NULL;
+	u_int	 failures = schedule_precheck_failures();
 
-	if (!todo_settings_broken) {
+	if (failures != 0) {
+		if (todo_settings.language == LANG_JA)
+			xasprintf(&warning, "%s %u件", tr(MSG_PRECHECK_FAILED),
+			    failures);
+		else
+			xasprintf(&warning, "%s (%u)", tr(MSG_PRECHECK_FAILED),
+			    failures);
+	}
+	if (!todo_settings_broken && warning == NULL) {
 		xasprintf(&out, "#[fg=%s]amux v" AMUX_VERSION "#[default]",
 		    todo_colour(TODO_ROLE_TEXT_DIM));
 		return (out);
 	}
 	xasprintf(&out, "#[fg=%s]amux v" AMUX_VERSION "#[default]  "
-	    "#[fg=%s]%s#[default]", todo_colour(TODO_ROLE_TEXT_DIM),
-	    todo_colour(TODO_ROLE_ERROR), tr(MSG_SETTINGS_BROKEN));
+	    "#[fg=%s]%s%s%s#[default]", todo_colour(TODO_ROLE_TEXT_DIM),
+	    todo_colour(TODO_ROLE_ERROR),
+	    todo_settings_broken ? tr(MSG_SETTINGS_BROKEN) : "",
+	    todo_settings_broken && warning != NULL ? "  " : "",
+	    warning != NULL ? warning : "");
+	free(warning);
 	return (out);
 }
 
