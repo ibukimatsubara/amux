@@ -1,11 +1,5 @@
 #!/bin/sh
 
-# amux posts a card's state changes to each matching URL in settings.json's webhooks:
-# a conversation starting to wait for confirmation or replying, and a PR moving
-# to review_waiting, fix_waiting, or merge_waiting. Each change is told once,
-# with the amux server it came from. A URL that does not answer does not stop
-# the others, and working is not sent.
-
 PATH=/bin:/usr/bin
 TERM=screen
 LC_ALL=C.UTF-8
@@ -289,7 +283,6 @@ $INNER has-session -t proj 2>/dev/null ||
 [ "$(count "$LOG2" session waiting)" -eq 1 ] ||
 	fail "the stopped hook received the change"
 
-# A PR going into review_waiting, fix_waiting, and merge_waiting is sent once each.
 [ "$(count "$LOG1" card merge_waiting)" -eq 0 ] ||
 	fail "initial merge_waiting was sent"
 cards "$(gh 10 "Old pr" review_waiting)"
