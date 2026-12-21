@@ -1101,7 +1101,7 @@ struct todo_pending_start {
 	char			 id[64];
 	char			 at[21];
 	int64_t			 project_id;
-	char			 *project;
+	char			 *project, *project_dir;
 	struct todo_card	 card;
 	enum todo_agent		 agent;
 	char			 *model, *by, *message, *todo_uid;
@@ -1120,7 +1120,8 @@ struct todo_pending_frame {
 	int64_t			 project_id;
 	struct todo_card	 card;
 	enum todo_agent		 agent;
-	size_t			 project, model, by, message, todo_uid;
+	size_t			 project, project_dir;
+	size_t			 model, by, message, todo_uid;
 };
 
 struct todo_pending_deleted {
@@ -1196,6 +1197,10 @@ todo_pending_json(struct evbuffer *json, struct todo_pending_start *start)
 	evbuffer_add_printf(json, ",\"project_id\":%lld,\"project\":",
 	    (long long)start->project_id);
 	api_string(json, start->project);
+	if (start->project_dir != NULL) {
+		evbuffer_add(json, ",\"project_dir\":", 15);
+		api_string(json, start->project_dir);
+	}
 	if (start->todo_uid != NULL) {
 		evbuffer_add(json, ",\"todo_uid\":", 12);
 		api_string(json, start->todo_uid);
@@ -1345,6 +1350,7 @@ static void
 todo_api_free_pending(struct todo_pending_start *start)
 {
 	free(start->project);
+	free(start->project_dir);
 	free(start->todo_uid);
 	free(start->model);
 	free(start->by);
@@ -1399,6 +1405,9 @@ todo_api_start_timer(__unused int fd, __unused short events, void *data)
 	}
 	if (p == NULL)
 		error = "project not found";
+	else if (start->project_dir != NULL && (p->dir == NULL ||
+	    strcmp(p->dir, start->project_dir) != 0))
+		error = "project was replaced";
 	else if (s == NULL)
 		error = "project has no session";
 	else {
@@ -1501,6 +1510,11 @@ todo_pending_parse(struct json_node *item)
 	start->message = todo_pending_string(item, "message");
 	if (start->project == NULL || start->by == NULL || start->message == NULL)
 		goto invalid;
+	if (json_find(item, "project_dir") != NULL) {
+		start->project_dir = todo_pending_string(item, "project_dir");
+		if (start->project_dir == NULL)
+			goto invalid;
+	}
 	if (json_find(item, "todo_uid") != NULL) {
 		start->todo_uid = todo_pending_string(item, "todo_uid");
 		if (start->todo_uid == NULL)
@@ -1783,6 +1797,8 @@ todo_pending_writer_loop(int fd)
 			start->card = frame.card;
 			start->agent = frame.agent;
 			start->project = todo_pending_receive(fd, frame.project);
+			start->project_dir = todo_pending_receive(fd,
+			    frame.project_dir);
 			start->model = todo_pending_receive(fd, frame.model);
 			start->by = todo_pending_receive(fd, frame.by);
 			start->message = todo_pending_receive(fd, frame.message);
@@ -1808,7 +1824,8 @@ todo_pending_read(struct bufferevent *bev, void *flushing)
 	while ((line = evbuffer_readln(bev->input, NULL, EVBUFFER_EOL_LF)) != NULL) {
 		if (strncmp(line, "E ", 2) == 0)
 			server_add_message("%s", line + 2);
-		else if (strcmp(line, "L") == 0)
+		else if (strcmp(line, "L") == 0 && flushing == NULL &&
+		    !server_is_exiting())
 			todo_pending_loaded();
 		else if (strncmp(line, "S ", 2) == 0) {
 			if (strtoull(line + 2, NULL, 10) >= todo_pending_gen)
@@ -1929,6 +1946,8 @@ todo_pending_changed(enum todo_pending_op op, struct todo_pending_start *start)
 	frame.card = start->card;
 	frame.agent = start->agent;
 	frame.project = strlen(start->project) + 1;
+	if (start->project_dir != NULL)
+		frame.project_dir = strlen(start->project_dir) + 1;
 	if (start->model != NULL)
 		frame.model = strlen(start->model) + 1;
 	frame.by = strlen(start->by) + 1;
@@ -1937,6 +1956,9 @@ todo_pending_changed(enum todo_pending_op op, struct todo_pending_start *start)
 		frame.todo_uid = strlen(start->todo_uid) + 1;
 	bufferevent_write(todo_pending_writer, &frame, sizeof frame);
 	bufferevent_write(todo_pending_writer, start->project, frame.project);
+	if (frame.project_dir != 0)
+		bufferevent_write(todo_pending_writer, start->project_dir,
+		    frame.project_dir);
 	if (frame.model != 0)
 		bufferevent_write(todo_pending_writer, start->model, frame.model);
 	bufferevent_write(todo_pending_writer, start->by, frame.by);
@@ -2239,6 +2261,7 @@ todo_api_session_start(struct cmdq_item *item, struct api_call *call)
 		    ++next_id);
 		start->project_id = p->project_id;
 		start->project = xstrdup(p->name);
+		start->project_dir = xstrdup(p->dir);
 		start->card = card;
 		if (card.kind == TODO_CARD_TODO) {
 			uid = todo_todo_uid(p->project_id, card.id);
